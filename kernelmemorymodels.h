@@ -226,7 +226,7 @@ const struct flashblock fblocks_SH7058_1block[] = {
 const struct flashblock fblocks_SH72531[] = {
     {0x00000000,    0x00008000},
     {0x00008000,    0x00137F00},
-    {0x00137F00,    0x00000100},
+    {0x0013FF00,    0x00000100},
     };
 
 const struct flashblock fblocks_N83M_4MB[] = {
