@@ -2620,6 +2620,16 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
                 chksumModuleAvailable = true;
                 ecuCalDef->FullRomData = ChecksumTcuSubaruDensoSH7055::calculate_checksum(ecuCalDef->FullRomData);
             }
+            else if (flashMethod.startsWith("sub_tcu_denso_sh7055_kline"))
+            {
+                chksumModuleAvailable = true;
+                ecuCalDef->FullRomData = ChecksumTcuSubaruDensoSH7055::calculate_checksum(ecuCalDef->FullRomData, true);
+            }
+            else if (flashMethod.startsWith("sub_tcu_denso_sh7054_kline"))
+            {
+                chksumModuleAvailable = true;
+                ecuCalDef->FullRomData = ChecksumTcuSubaruDensoSH7054::calculate_checksum(ecuCalDef->FullRomData);
+            }
             else if (flashMethod.startsWith("sub_tcu_denso_sh7058_can"))
             {
                 chksumModuleAvailable = true;

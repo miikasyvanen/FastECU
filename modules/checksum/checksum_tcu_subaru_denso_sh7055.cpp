@@ -10,7 +10,7 @@ ChecksumTcuSubaruDensoSH7055::~ChecksumTcuSubaruDensoSH7055()
 
 }
 
-QByteArray ChecksumTcuSubaruDensoSH7055::calculate_checksum(QByteArray romData)
+QByteArray ChecksumTcuSubaruDensoSH7055::calculate_checksum(QByteArray romData, bool kline)
 {
     /*******************
      *
@@ -31,6 +31,10 @@ QByteArray ChecksumTcuSubaruDensoSH7055::calculate_checksum(QByteArray romData)
                                     "0x5f024","0x83f8",
                                     "0x6f814","0x8174",
                                     "0x7fb80","0x0240" };
+    // The K-line 4EAT TCUs (86FE7WA1, 63FE2TA2, 87FE7WA2, 86D12WA1, 86D17WF0, 23E50WA1) sum two more words from 0x6F814 (their own check table has
+    // 0x8176 there); with the CAN count their balance word would end up 2 off.
+    if (kline)
+        checksum_areas[21] = "0x8176";
     QString msg;
     uint16_t checksum = 0;
     bool ok = false;
