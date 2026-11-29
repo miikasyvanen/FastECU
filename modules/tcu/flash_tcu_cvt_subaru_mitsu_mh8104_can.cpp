@@ -157,22 +157,31 @@ int FlashTcuCvtSubaruMitsuMH8104Can::connect_bootloader_subaru_tcu_mitsu_can()
     send_log_window_message("Checking if kernel is already running...", true, true);
     qDebug() << "Checking if kernel is already running...";
 
-    // Check if kernel already alive
+    // Check if kernel already alive. The on-board kernel (boot block 0x0-0x7FFF) answers only 31 / 34 / 35 / 37 / B6 / B7 (other services get no
+    // reply at all) and its 31 needs 31 01 ..., so the old probe 31 02 02 01 was always refused. The application passes 34 to the same handler but
+    // refuses it there (7F 34 22: not in the kernel state), so only a running kernel answers 34 04 33 000000 080000 with 74 20 01 04. The request only
+    // sets the transfer window (start clamped to 0x8000, 0x78000 bytes), the same one the read's 35 and the write's 34 use.
+    // (Traced in the TR690 CVT TCU ROM B2B3E16000: kernel 34 handler 0x2578, application dispatcher 0x3C6E8; FastECU-RE RE_FINDINGS_B2B3E16000.md.)
     output.clear();
     output.append((uint8_t)0x00);
     output.append((uint8_t)0x00);
     output.append((uint8_t)0x07);
     output.append((uint8_t)0xE1);
-    output.append((uint8_t)0x31);
-    output.append((uint8_t)0x02);
-    output.append((uint8_t)0x02);
-    output.append((uint8_t)0x01);
+    output.append((uint8_t)0x34);
+    output.append((uint8_t)0x04);
+    output.append((uint8_t)0x33);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x08);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
     send_log_window_message("Send msg: " + parse_message_to_hex(output), true, true);
     serial->write_serial_data_echo_check(output);
     delay(200);
     received = serial->read_serial_data(200);
     send_log_window_message("Received msg: " + parse_message_to_hex(received), true, true);
-    if ((uint8_t)received.at(4) == 0x71 && (uint8_t)received.at(5) == 0x02 && (uint8_t)received.at(6) == 0x02 && (uint8_t)received.at(7) == 0x03)
+    if (received.length() > 7 && (uint8_t)received.at(4) == 0x74 && (uint8_t)received.at(5) == 0x20 && (uint8_t)received.at(6) == 0x01 && (uint8_t)received.at(7) == 0x04)
     {
         send_log_window_message("Kernel already running", true, true);
 
@@ -383,12 +392,16 @@ int FlashTcuCvtSubaruMitsuMH8104Can::connect_bootloader_subaru_tcu_mitsu_can()
     delay(200);
     received = serial->read_serial_data(200);
     send_log_window_message("Received msg: " + parse_message_to_hex(received), true, true);
-    if ((uint8_t)received.at(4) != 0x74 && (uint8_t)received.at(5) != 0x20 && (uint8_t)received.at(6) != 0x01 && (uint8_t)received.at(7) != 0x04)
+    if (received.length() > 7 && (uint8_t)received.at(4) == 0x74 && (uint8_t)received.at(5) == 0x20 && (uint8_t)received.at(6) == 0x01 && (uint8_t)received.at(7) == 0x04)
     {
         send_log_window_message("Kernel verified to be running", true, true);
 
         kernel_alive = true;
         //return STATUS_SUCCESS;
+    }
+    else
+    {
+        send_log_window_message("Kernel not verified to be running: " + parse_message_to_hex(received), true, true);
     }
 
     send_log_window_message("Test script complete", true, true);
