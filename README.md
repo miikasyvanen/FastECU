@@ -34,9 +34,15 @@ https://www.paypal.com/paypalme/miikasyvanen
 I can also be reached via email: info@fastecu.fi
 Support forum found here: https://www.fastecu.fi/forum/
 
-### Flashing with OBD
+### Reading and writing over OBD
+Read only where marked (the write is not implemented or not yet validated for those).
+
 - **Supported ECU models**
+  - Subaru Impreza, Legacy, SVX 1992-1998 SSM1 (Unisia Jecs) - read only
   - Subaru Forester, Impreza, Legacy Turbo 1999-2000 K-Line (UJ WA12212920/128KB)
+  - Subaru Forester, Impreza, Legacy 2000-2002 K-Line (UJ WA12212930/256KB)
+  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212940/384KB) - read only
+  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212970/512KB) - read only
   - Forester/Impreza/Legacy 16bit Denso 2001-2005 K-Line (Denso HC16 ROM/160KB TPU/4KB)
   - Subaru Forester JDM Cross Sports (Denso SH7055/512KB)
   - Subaru Legacy JDM GT MY03+ (Denso SH7055/512KB)
@@ -45,39 +51,44 @@ Support forum found here: https://www.fastecu.fi/forum/
   - Subaru Impreza WRX/STi MY08+ (Denso SH7058S/1MB)
   - Subaru Impreza, Legacy Diesel MY07+ EURO4 (Denso SH7058S/1MB)
   - Subaru Impreza, Legacy Diesel MY11+ EURO5 CAN (Denso SH7059/1536KB)
-  - Subaru Forester, Impreza, Legacy 2000-2002 K-Line (UJ WA12212930/256KB)
-  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212940/384KB)
-  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212970/512KB)
+  - Subaru Impreza, Legacy Diesel MY17+ EURO6 CAN (Denso SH72543/2MB)
   - Subaru Forester 2006, Impreza 2006-2007 K-Line (Hitachi WA12212970WWW/512KB)
   - Subaru Forester 2007-2008, Impreza 2008+, Legacy 2006+ CAN (Hitachi WA12212970WWW/512KB)
   - Subaru Forester 2009-2011/Legacy 2010-2011 CAN (Hitachi SH7058/1MB)
   - Subaru Forester, Impreza, Legacy, BRZ 2013+ CAN-bus (Denso SH72531/1.25MB)
-  - Subaru Forester 2013+ CAN (Hitachi SH72543/2MB)
+  - Subaru Forester 2013+ CAN (Hitachi SH72543R/2MB)
+  - Subaru 2.0 DIT 2019+ CAN (Hitachi SH72544R/2.5MB)
+  - Subaru Forester/XV 2018+ CAN (Denso 1N83M/4MB)
+  - Subaru Forester/XV 1.6L, 2.0L 2018-2021 CAN (Denso 1N83M/1.5MB)
+  - Subaru DIT 2022+ CAN (Renesas RH850/4MB) - read only
+  - ECU K-Line (Mitsubishi M32R/512KB)
 
 - **Supported TCU models**
   - CAN (Denso SH7055/512KB)
-  - CAN (Denso SH7058/1MB)
-  - CVT CAN (Hitachi M32176F4/512KB)
-  - K-Line (Hitachi M32176F4/512KB)
+  - CAN (Denso SH7058/1MB), e.g. Tribeca (USDM) 2009-2014
+  - K-Line 4EAT (Denso SH7055/512KB) - read only, not yet tested
+  - Early 2000s K-Line 4EAT (Denso SH7054/384KB) - read only, not yet tested
+  - K-Line (Hitachi M32176F4/512KB), e.g. Legacy/Outback 2003-2007
   - CAN (Hitachi M32176F4/512KB)
-  - TCU CVT CAN (Mitsubishi MH8104/512KB)
-  - TCU CVT CAN (Mitsubishi MH8111/1.5MB)
+  - CVT CAN (Hitachi M32176F4/512KB)
+  - CVT CAN (Mitsubishi MH8104/512KB), e.g. Legacy 2010-2014
+  - CVT CAN (Mitsubishi MH8111/1.5MB)
 
-- **ECU models currently under development**
-  - Subaru Impreza, Legacy Diesel MY17+ EURO6 CAN (SH72543/2MB)
+- **EEPROM read**
+  - Denso SH7055 / SH7058 K-Line and CAN (also SH7058 EURO4 Diesel) - read only
 
 - **ECU models planned**
   - Subaru Forester 2013+ CAN (Hitachi SH7059/1.5MB)
 
 ### Unbrick with FastECU (bench flash)
 - **BDM**
-  - Forester/Impreza/Legacy 16bit Denso 2001-2005 BDM/K-Line (HC16/160KB) **ROM implemented, TPU also coming**
- 
+  - Forester/Impreza/Legacy 16bit Denso 2001-2005 BDM/K-Line (HC16/160KB) - ROM read and write, TPU read
+
 - **Bootmode**
   - Subaru Forester, Impreza, Legacy Turbo MY99-00 (UJ WA12212920/128KB)
-  - Subaru Forester, Impreza, Legacy 2000-2002 K-Line (UJ WA12212920/128KB) 
+  - Subaru Forester, Impreza, Legacy 2000-2002 K-Line (UJ WA12212920/128KB)
   - Subaru Forester, Impreza, Legacy 2000-2002 K-Line (UJ WA12212930/256KB)
 
 - **ECU models currently under development**
-  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212940/384KB) 
+  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212940/384KB)
   - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212970/512KB)
