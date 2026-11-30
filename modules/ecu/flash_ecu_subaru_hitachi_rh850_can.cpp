@@ -133,10 +133,10 @@ void FlashEcuSubaruHitachiRH850Can::run()
     if (connect_ecu() != STATUS_SUCCESS) { emit external_logger("Finished"); return; }
 
     if (cmd_type == "read") {
-        emit LOG_I("Reading RH850 DI ROM via UDS 0x23", true, true);
+        emit LOG_I("Reading Hitachi RH850 ROM via UDS 0x23", true, true);
         result = read_mem(FLASH_START, FLASH_END - FLASH_START);
     } else if (cmd_type == "write" || cmd_type == "test_write") {
-        emit LOG_I(QString("Writing RH850 DI ROM via UDS (test=%1)").arg(test_write), true, true);
+        emit LOG_I(QString("Writing Hitachi RH850 ROM via UDS (test=%1)").arg(test_write), true, true);
         result = write_mem(test_write);
     } else {
         emit LOG_D("Unknown operation selected!", true, true);

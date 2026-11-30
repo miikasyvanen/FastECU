@@ -42,8 +42,8 @@ QByteArray ChecksumEcuSubaruHitachiRh850::calculate_checksum(QByteArray romData)
 
     if (romData.length() != image_size)
     {
-        qDebug() << "RH850 DI checksum: image size" << romData.length() << "is not" << image_size;
-        QMessageBox::warning(nullptr, QObject::tr("Subaru RH850 DI ECU Checksum"),
+        qDebug() << "Hitachi RH850 checksum: image size" << romData.length() << "is not" << image_size;
+        QMessageBox::warning(nullptr, QObject::tr("Hitachi RH850 ECU Checksum"),
                              QString("Image size is 0x%1 bytes, expected 0x%2 (CPU 0x10000-0x3FFFFF). Checksum not changed.")
                              .arg(romData.length(), 0, 16).arg(image_size, 0, 16));
         return romData;
@@ -81,7 +81,7 @@ QByteArray ChecksumEcuSubaruHitachiRh850::calculate_checksum(QByteArray romData)
         romData.replace(balance_value_array_start, balance_value_array.length(), balance_value_array);
 
         qDebug() << "Checksums corrected";
-        QMessageBox::information(nullptr, QObject::tr("Subaru RH850 DI ECU Checksum"), "Checksums corrected");
+        QMessageBox::information(nullptr, QObject::tr("Hitachi RH850 ECU Checksum"), "Checksums corrected");
     }
 
     return romData;

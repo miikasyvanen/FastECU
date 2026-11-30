@@ -2681,7 +2681,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
                 ecuCalDef->FullRomData = ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(ecuCalDef->FullRomData);
             }
             /*
-            * Renesas RH850 DI (2022+ Subaru DIT, LHB* calibrations)
+            * Hitachi RH850 (2022+ Subaru DIT, LHB* calibrations)
             */
             else if (flashMethod.startsWith("sub_ecu_hitachi_rh850_can"))
             {

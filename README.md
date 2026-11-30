@@ -60,7 +60,7 @@ Read only where marked (the write is not implemented or not yet validated for th
   - Subaru 2.0 DIT 2019+ CAN (Hitachi SH72544R/2.5MB)
   - Subaru Forester/XV 2018+ CAN (Denso 1N83M/4MB)
   - Subaru Forester/XV 1.6L, 2.0L 2018-2021 CAN (Denso 1N83M/1.5MB)
-  - Subaru DIT 2022+ CAN (Renesas RH850/4MB) - read only
+  - Subaru DIT 2022+ CAN (Hitachi RH850/4MB) - read only
   - ECU K-Line (Mitsubishi M32R/512KB)
 
 - **Supported TCU models**
