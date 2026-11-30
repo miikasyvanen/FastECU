@@ -1,4 +1,4 @@
-#include "flash_ecu_subaru_rh850_di_can.h"
+#include "flash_ecu_subaru_hitachi_rh850_can.h"
 #include "serial_port_actions.h"
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -98,7 +98,7 @@ static uint32_t feistel_enc_sym(uint32_t cleartext, const uint16_t keys[4]) {
     return local_c;
 }
 
-FlashEcuSubaruRH850DICan::FlashEcuSubaruRH850DICan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
+FlashEcuSubaruHitachiRH850Can::FlashEcuSubaruHitachiRH850Can(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
     : QDialog(parent), ecuCalDef(ecuCalDef), cmd_type(cmd_type), serial(serial)
 {
     if (cmd_type == "test_write")      this->setWindowTitle("Test write ROM " + ecuCalDef->FileName + " to ECU");
@@ -106,9 +106,9 @@ FlashEcuSubaruRH850DICan::FlashEcuSubaruRH850DICan(SerialPortActions *serial, Fi
     else if (cmd_type == "read")       this->setWindowTitle("Read ROM from ECU");
 }
 
-FlashEcuSubaruRH850DICan::~FlashEcuSubaruRH850DICan() { }
+FlashEcuSubaruHitachiRH850Can::~FlashEcuSubaruHitachiRH850Can() { }
 
-void FlashEcuSubaruRH850DICan::run()
+void FlashEcuSubaruHitachiRH850Can::run()
 {
     result = STATUS_ERROR;
     flash_method = ecuCalDef->FlashMethod;
@@ -145,14 +145,14 @@ void FlashEcuSubaruRH850DICan::run()
 }
 
 // Open session, identify, disarm gateway. Engine security is taken per-operation.
-int FlashEcuSubaruRH850DICan::connect_ecu()
+int FlashEcuSubaruHitachiRH850Can::connect_ecu()
 {
     if (identify() != STATUS_SUCCESS) return STATUS_ERROR;
     if (gateway_disarm() != STATUS_SUCCESS) return STATUS_ERROR;
     return STATUS_SUCCESS;
 }
 
-int FlashEcuSubaruRH850DICan::identify()
+int FlashEcuSubaruHitachiRH850Can::identify()
 {
     emit LOG_I("Requesting CAL ID...", true, true);
     // ReadDataByIdentifier of the CAL ID DID on the OBD channel.
@@ -168,7 +168,7 @@ int FlashEcuSubaruRH850DICan::identify()
     return STATUS_SUCCESS;
 }
 
-int FlashEcuSubaruRH850DICan::gateway_disarm()
+int FlashEcuSubaruHitachiRH850Can::gateway_disarm()
 {
     emit LOG_I("Disarming central gateway (0x763)...", true, true);
     // Extended session
@@ -204,7 +204,7 @@ int FlashEcuSubaruRH850DICan::gateway_disarm()
 
 // Generic AES SecurityAccess. seed_level = 0x05/0x01 (engine) or 0x07 (gateway).
 // Targets the gateway component for SEC_GATEWAY, otherwise the engine component.
-int FlashEcuSubaruRH850DICan::engine_security(uint8_t seed_level, const uint8_t *aes_key)
+int FlashEcuSubaruHitachiRH850Can::engine_security(uint8_t seed_level, const uint8_t *aes_key)
 {
     uint32_t tx = (seed_level == SEC_GATEWAY) ? CAN_GATEWAY_TX : CAN_ENGINE_TX;
     uint32_t rx = (seed_level == SEC_GATEWAY) ? CAN_GATEWAY_RX : CAN_ENGINE_RX;
@@ -241,7 +241,7 @@ int FlashEcuSubaruRH850DICan::engine_security(uint8_t seed_level, const uint8_t 
     return STATUS_SUCCESS;
 }
 
-int FlashEcuSubaruRH850DICan::read_mem(uint32_t start_addr, uint32_t length)
+int FlashEcuSubaruHitachiRH850Can::read_mem(uint32_t start_addr, uint32_t length)
 {
     if (engine_security(SEC_READ, aes_read_key) != STATUS_SUCCESS) return STATUS_ERROR;
 
@@ -274,7 +274,7 @@ int FlashEcuSubaruRH850DICan::read_mem(uint32_t start_addr, uint32_t length)
     return STATUS_SUCCESS;
 }
 
-int FlashEcuSubaruRH850DICan::erase_mem(uint32_t start_addr, uint32_t length)
+int FlashEcuSubaruHitachiRH850Can::erase_mem(uint32_t start_addr, uint32_t length)
 {
     // RoutineControl START 0xFF00, ALFID 0x44, addr(4), size(4)
     QByteArray r;
@@ -291,7 +291,7 @@ int FlashEcuSubaruRH850DICan::erase_mem(uint32_t start_addr, uint32_t length)
     return STATUS_SUCCESS;
 }
 
-int FlashEcuSubaruRH850DICan::write_mem(bool test_write)
+int FlashEcuSubaruHitachiRH850Can::write_mem(bool test_write)
 {
     if (ecuCalDef->FullRomData.length() != (int)(FLASH_END - FLASH_START)) {
         emit LOG_E("ROM size is not 0x3F0000; refusing to write.", true, true);
@@ -354,13 +354,13 @@ int FlashEcuSubaruRH850DICan::write_mem(bool test_write)
 
 // ---- helpers ----
 
-bool FlashEcuSubaruRH850DICan::is_zero_key(const uint8_t *k)
+bool FlashEcuSubaruHitachiRH850Can::is_zero_key(const uint8_t *k)
 {
     for (int i = 0; i < 16; i++) if (k[i]) return false;
     return true;
 }
 
-QByteArray FlashEcuSubaruRH850DICan::uds_request(uint32_t tx_id, uint32_t rx_id, QByteArray payload, uint16_t timeout, bool expect_reply)
+QByteArray FlashEcuSubaruHitachiRH850Can::uds_request(uint32_t tx_id, uint32_t rx_id, QByteArray payload, uint16_t timeout, bool expect_reply)
 {
     serial->set_iso15765_source_address(tx_id);
     serial->set_iso15765_destination_address(rx_id);
@@ -376,7 +376,7 @@ QByteArray FlashEcuSubaruRH850DICan::uds_request(uint32_t tx_id, uint32_t rx_id,
     return QByteArray();
 }
 
-bool FlashEcuSubaruRH850DICan::positive(QByteArray reply, uint8_t req_sid)
+bool FlashEcuSubaruHitachiRH850Can::positive(QByteArray reply, uint8_t req_sid)
 {
     if (reply.length() < 1) return false;
     if ((uint8_t)reply.at(0) == (uint8_t)(req_sid + 0x40)) return true;
@@ -385,7 +385,7 @@ bool FlashEcuSubaruRH850DICan::positive(QByteArray reply, uint8_t req_sid)
     return false;
 }
 
-QByteArray FlashEcuSubaruRH850DICan::aes128_answer(const uint8_t key[16], QByteArray seed16)
+QByteArray FlashEcuSubaruHitachiRH850Can::aes128_answer(const uint8_t key[16], QByteArray seed16)
 {
     uint8_t in[16], out[16];
     for (int i=0;i<16;i++) in[i] = (i < seed16.length()) ? (uint8_t)seed16.at(i) : 0;
@@ -393,7 +393,7 @@ QByteArray FlashEcuSubaruRH850DICan::aes128_answer(const uint8_t key[16], QByteA
     QByteArray a; for (int i=0;i<16;i++) a.append((char)out[i]); return a;
 }
 
-QByteArray FlashEcuSubaruRH850DICan::feistel_encrypt_block(QByteArray plain)
+QByteArray FlashEcuSubaruHitachiRH850Can::feistel_encrypt_block(QByteArray plain)
 {
     QByteArray out; out.reserve(plain.length());
     for (int i=0;i+4<=plain.length(); i+=4) {
@@ -405,7 +405,7 @@ QByteArray FlashEcuSubaruRH850DICan::feistel_encrypt_block(QByteArray plain)
     return out;
 }
 
-QByteArray FlashEcuSubaruRH850DICan::feistel_decrypt_block(QByteArray cipher)
+QByteArray FlashEcuSubaruHitachiRH850Can::feistel_decrypt_block(QByteArray cipher)
 {
     QByteArray out; out.reserve(cipher.length());
     for (int i=0;i+4<=cipher.length(); i+=4) {
@@ -417,20 +417,20 @@ QByteArray FlashEcuSubaruRH850DICan::feistel_decrypt_block(QByteArray cipher)
     return out;
 }
 
-QString FlashEcuSubaruRH850DICan::parse_message_to_hex(QByteArray received)
+QString FlashEcuSubaruHitachiRH850Can::parse_message_to_hex(QByteArray received)
 {
     QString msg;
     for (int i=0;i<received.length();i++) msg.append(QString("%1 ").arg((uint8_t)received.at(i),2,16,QLatin1Char('0')));
     return msg;
 }
 
-void FlashEcuSubaruRH850DICan::set_progressbar_value(int value) { emit external_logger(value); }
+void FlashEcuSubaruHitachiRH850Can::set_progressbar_value(int value) { emit external_logger(value); }
 
-void FlashEcuSubaruRH850DICan::delay(int timeout)
+void FlashEcuSubaruHitachiRH850Can::delay(int timeout)
 {
     QTime dieTime = QTime::currentTime().addMSecs(timeout);
     while (QTime::currentTime() < dieTime)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
 }
 
-void FlashEcuSubaruRH850DICan::closeEvent(QCloseEvent *event) { kill_process = true; event->accept(); }
+void FlashEcuSubaruHitachiRH850Can::closeEvent(QCloseEvent *event) { kill_process = true; event->accept(); }

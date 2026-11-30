@@ -1,16 +1,16 @@
-#include "checksum_ecu_subaru_rh850_di.h"
+#include "checksum_ecu_subaru_hitachi_rh850.h"
 
-ChecksumEcuSubaruRh850Di::ChecksumEcuSubaruRh850Di()
+ChecksumEcuSubaruHitachiRh850::ChecksumEcuSubaruHitachiRh850()
 {
 
 }
 
-ChecksumEcuSubaruRh850Di::~ChecksumEcuSubaruRh850Di()
+ChecksumEcuSubaruHitachiRh850::~ChecksumEcuSubaruHitachiRh850()
 {
 
 }
 
-QByteArray ChecksumEcuSubaruRh850Di::calculate_checksum(QByteArray romData)
+QByteArray ChecksumEcuSubaruHitachiRh850::calculate_checksum(QByteArray romData)
 {
     /*******************
      *

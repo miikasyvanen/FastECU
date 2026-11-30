@@ -1,5 +1,5 @@
-#ifndef FLASH_ECU_SUBARU_RH850_DI_CAN_H
-#define FLASH_ECU_SUBARU_RH850_DI_CAN_H
+#ifndef FLASH_ECU_SUBARU_HITACHI_RH850_CAN_H
+#define FLASH_ECU_SUBARU_HITACHI_RH850_CAN_H
 
 #include <QApplication>
 #include <QByteArray>
@@ -41,13 +41,13 @@ QT_END_NAMESPACE
  *             Feistel transport), TransferData 0x36 (<=0xFFE), TransferExit 0x37,
  *             checksum verify RoutineControl 0xFF01.
  */
-class FlashEcuSubaruRH850DICan : public QDialog
+class FlashEcuSubaruHitachiRH850Can : public QDialog
 {
     Q_OBJECT
 
 public:
-    explicit FlashEcuSubaruRH850DICan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent = nullptr);
-    ~FlashEcuSubaruRH850DICan();
+    explicit FlashEcuSubaruHitachiRH850Can(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent = nullptr);
+    ~FlashEcuSubaruHitachiRH850Can();
 
     void run();
 
@@ -157,4 +157,4 @@ private:
     Ui::EcuOperationsWindow *ui;
 };
 
-#endif // FLASH_ECU_SUBARU_RH850_DI_CAN_H
+#endif // FLASH_ECU_SUBARU_HITACHI_RH850_CAN_H
