@@ -39,8 +39,26 @@ void FlashEcuSubaruUnisiaJecsM32r::run()
             break;
         mcu_type_index++;
     }
+    if (flashdevices[mcu_type_index].name == 0)
+    {
+        emit LOG_E("Unknown memory model '" + mcu_type_string + "' for this flash method", true, true);
+        QMessageBox::warning(this, tr("ECU Operation"), "Unknown memory model '" + mcu_type_string + "' for this flash method!");
+        return;
+    }
     QString mcu_name = flashdevices[mcu_type_index].name;
     emit LOG_D("MCU type: " + mcu_name + " " + mcu_type_string + " and index: " + QString::number(mcu_type_index), true, true);
+
+    // UJ20 / UJ30 / UJ40 / UJ70 share the protocol and differ only in flash size (kernelmemorymodels.h: 128 / 256 / 384 / 512 KB). The read
+    // length and the size sent with the flash mode request come from the memory model, the written data from the ROM: refuse a ROM of
+    // another size before anything is sent, so a wrong file or protocol choice never erases the flash.
+    if (cmd_type == "write" && (uint32_t)ecuCalDef->FullRomData.length() != flashdevices[mcu_type_index].romsize)
+    {
+        QString msg = QString("ROM size is %1 bytes, but %2 needs exactly %3 bytes. Check the ROM file and the selected protocol.")
+                          .arg(ecuCalDef->FullRomData.length()).arg(mcu_name).arg(flashdevices[mcu_type_index].romsize);
+        emit LOG_E(msg, true, true);
+        QMessageBox::warning(this, tr("ECU Operation"), msg);
+        return;
+    }
 
     flash_method = ecuCalDef->FlashMethod;
 

@@ -41,8 +41,8 @@ Read only where marked (the write is not implemented or not yet validated for th
   - Subaru Impreza, Legacy, SVX 1992-1998 SSM1 (Unisia Jecs) - read only
   - Subaru Forester, Impreza, Legacy Turbo 1999-2000 K-Line (UJ WA12212920/128KB)
   - Subaru Forester, Impreza, Legacy 2000-2002 K-Line (UJ WA12212930/256KB)
-  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212940/384KB) - read only
-  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212970/512KB) - read only
+  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212940/384KB)
+  - Subaru Forester, Impreza, Legacy 2002-2005 K-Line (UJ/Hitachi WA12212970/512KB)
   - Forester/Impreza/Legacy 16bit Denso 2001-2005 K-Line (Denso HC16 ROM/160KB TPU/4KB)
   - Subaru Forester JDM Cross Sports (Denso SH7055/512KB)
   - Subaru Legacy JDM GT MY03+ (Denso SH7055/512KB)
