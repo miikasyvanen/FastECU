@@ -159,6 +159,13 @@ public:
     QByteArray write_serial_data(QByteArray output);
     QByteArray write_serial_data_echo_check(QByteArray output);
 
+    // Checked local acquisition/release. QtRO lacks an ownership contract.
+    bool open_serial_port_checked(QString &error);
+    bool release_serial_port_checked();
+    // Checked direct-transport I/O of already framed bytes; no implicit logging or battery poll.
+    bool write_serial_frame_checked(const QByteArray &frame);
+    bool read_serial_frame_checked(uint16_t timeout, QByteArray &frame);
+
     int clear_rx_buffer(void);
     int clear_tx_buffer(void);
 
@@ -198,6 +205,8 @@ private:
 
     QAtomicInteger<bool> is_read_vbatt = false;
     QAtomicInteger<bool> is_comm_busy = false;
+    // Same-thread reentrancy guard for checked operations, not a global session lease.
+    bool checked_operation_active = false;
     unsigned long vBatt = 0;
 
 private slots:

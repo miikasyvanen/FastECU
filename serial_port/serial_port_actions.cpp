@@ -1,4 +1,5 @@
 #include "serial_port_actions.h"
+#include <QScopedValueRollback>
 #include "qdialog.h"
 #include "qtrohelper.hpp"
 #include "rep_serial_port_actions_replica.h"
@@ -1067,6 +1068,63 @@ QByteArray SerialPortActions::write_serial_data_echo_check(QByteArray output)
         return serial_direct->write_serial_data_echo_check(output);
     else
         return qtrohelper::slot_sync(serial_remote->write_serial_data_echo_check(output));
+}
+
+bool SerialPortActions::open_serial_port_checked(QString &error)
+{
+    error.clear();
+    if (checked_operation_active)
+    {
+        error = tr("An interface operation is already in progress.");
+        return false;
+    }
+    if (!isDirectConnection())
+    {
+        error = tr("Remote checked acquisition requires server-side session ownership.");
+        return false;
+    }
+    if (is_serial_port_open())
+    {
+        error = tr("An interface connection is already active. Release it first.");
+        return false;
+    }
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->open_serial_port_checked(error);
+    set_comm_busy(false);
+    return ok;
+}
+
+bool SerialPortActions::release_serial_port_checked()
+{
+    if (checked_operation_active || !isDirectConnection()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->release_serial_port_checked();
+    set_comm_busy(false);
+    return ok;
+}
+
+// Terminal uses its own full-frame log and no implicit battery poll.
+bool SerialPortActions::write_serial_frame_checked(const QByteArray &frame)
+{
+    if (checked_operation_active || !isDirectConnection() || frame.isEmpty() || !is_serial_port_open()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->write_serial_frame_checked(frame);
+    set_comm_busy(false);
+    return ok && is_serial_port_open();
+}
+
+bool SerialPortActions::read_serial_frame_checked(uint16_t timeout, QByteArray &frame)
+{
+    frame.clear();
+    if (checked_operation_active || !isDirectConnection() || !is_serial_port_open()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->read_serial_frame_checked(timeout, frame);
+    set_comm_busy(false);
+    return ok && is_serial_port_open();
 }
 
 bool SerialPortActions::get_is_tx_done()
