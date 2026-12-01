@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_hitachi_sh72543r_can.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 //QT_CHARTS_USE_NAMESPACE
@@ -802,9 +803,23 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
         {
             output.append((uint8_t)(newdata[i + blockaddr] & 0xFF));
         }
-        serial->write_serial_data_echo_check(output);
-        delay(10);
-        received = serial->read_serial_data(serial_read_timeout);
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
+        {
+            PageWriteRetry::Options o;
+            o.sid = 0xB6;
+            o.address = blockaddr;
+            o.answer_ms = serial_read_timeout;
+            o.unit = "ECU";
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); delay(10); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
+        }
         
         //received = serial->read_serial_data(200, serial_read_short_timeout);
         //
@@ -899,12 +914,22 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
     {
         serial->write_serial_data_echo_check(output);
         received = serial->read_serial_data(serial_read_timeout);
+        // 7F 31 78 = response pending: the kernel is still summing the flash, the result follows (not asked again).
+        for (int i = 0; i < 30 && received.length() > 6 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x31 && (uint8_t)received.at(6) == 0x78; i++)
+            received = serial->read_serial_data(serial_read_timeout);
         if (received.length() > 6)
         {
             if ((uint8_t)received.at(4) == 0x71 && (uint8_t)received.at(5) == 0x01 && (uint8_t)received.at(6) == 0x02)
             {
                 emit LOG_I("Checksum verified...", true, true);
                 return STATUS_SUCCESS;
+            }
+            // 7F 31 22 is the kernel's "the flash does not add up to 0x5AA5" (routine 0x0202, LF79100P 0x319E /
+            // LF9F000R 0x313A): asking again cannot change it.
+            else if ((uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x31 && (uint8_t)received.at(6) == 0x22)
+            {
+                emit LOG_E("ROM checksum error: the flash does not add up (" + FileActions::parse_nrc_message(received.mid(4, received.length()-1)) + ")", true, true);
+                return STATUS_ERROR;
             }
             else
             {

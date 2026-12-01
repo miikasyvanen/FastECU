@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_hitachi_sh7058_can.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 //QT_CHARTS_USE_NAMESPACE
@@ -512,11 +513,10 @@ int FlashEcuSubaruHitachiSH7058Can::connect_bootloader_subaru_ecu_hitachi_can()
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
+    if (received.length() < 10 || (uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
     {
-        emit LOG_I("Bad response to seed request", true, true);
-
-        //return STATUS_ERROR;
+        emit LOG_E("Bad response to seed request. Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     emit LOG_I("Seed request ok", true, true);
@@ -544,11 +544,10 @@ int FlashEcuSubaruHitachiSH7058Can::connect_bootloader_subaru_ecu_hitachi_can()
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
+    if (received.length() < 6 || (uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
     {
-        emit LOG_I("Bad response to seed request", true, true);
-
-        //return STATUS_ERROR;
+        emit LOG_E("Bad response to seed key. Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     emit LOG_I("Seed key ok", true, true);
@@ -654,13 +653,14 @@ int FlashEcuSubaruHitachiSH7058Can::connect_bootloader_subaru_ecu_hitachi_can()
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x74 && (uint8_t)received.at(5) != 0x20 && (uint8_t)received.at(6) != 0x01 && (uint8_t)received.at(7) != 0x04)
+    // The kernel answers the window request with 74 20 01 04; anything else (or nothing) is no kernel.
+    if (received.length() < 5 || (uint8_t)received.at(4) != 0x74)
     {
-        emit LOG_I("Kernel not verified to be running!", true, true);
-
-        kernel_alive = true;
+        emit LOG_E("Kernel not verified to be running! Response: " + parse_message_to_hex(received), true, true);
         return STATUS_ERROR;
     }
+    emit LOG_I("Kernel verified to be running", true, true);
+    kernel_alive = true;
 
     emit LOG_I("Test script complete", true, true);
     return STATUS_SUCCESS;
@@ -686,11 +686,11 @@ else
     received = serial->read_serial_data(200);
     
 
-    if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x43)
+    // Every step is required (it used to be logged only, and the erase was sent anyway).
+    if (received.length() < 6 || (uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x43)
     {
-        emit LOG_I("Failed to initialise bootloader", true, true);
-
-        //return STATUS_ERROR;
+        emit LOG_E("Failed to initialise bootloader. Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     emit LOG_I("Starting seed request...", true, true);
@@ -702,11 +702,10 @@ else
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
+    if (received.length() < 10 || (uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
     {
-        emit LOG_I("Bad response to seed request", true, true);
-
-        //return STATUS_ERROR;
+        emit LOG_E("Bad response to seed request. Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     emit LOG_I("Seed request ok", true, true);
@@ -729,11 +728,10 @@ else
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
+    if (received.length() < 6 || (uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
     {
-        emit LOG_I("Bad response to seed request", true, true);
-
-        //return STATUS_ERROR;
+        emit LOG_E("Bad response to seed key. Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     emit LOG_I("Seed key ok", true, true);
@@ -752,11 +750,10 @@ else
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x42)
+    if (received.length() < 6 || (uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x42)
     {
-        emit LOG_I("Bad response to jumping to onboard kernel", true, true);
-
-        //return STATUS_ERROR;
+        emit LOG_E("Bad response to jumping to onboard kernel. Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     emit LOG_I("Jump to kernel ok", true, true);
@@ -777,13 +774,13 @@ else
     delay(200);
     received = serial->read_serial_data(200);
     
-    if ((uint8_t)received.at(4) != 0x74 && (uint8_t)received.at(5) != 0x20 && (uint8_t)received.at(6) != 0x01 && (uint8_t)received.at(7) != 0x04)
+    if (received.length() < 5 || (uint8_t)received.at(4) != 0x74)
     {
-        emit LOG_I("Kernel verified to be running", true, true);
-
-        kernel_alive = true;
-        //return STATUS_SUCCESS;
+        emit LOG_E("Kernel not verified to be running! Response: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
+    emit LOG_I("Kernel verified to be running", true, true);
+    kernel_alive = true;
 }
 
 
@@ -1170,13 +1167,22 @@ int FlashEcuSubaruHitachiSH7058Can::reflash_block_subaru_ecu_hitachi_can(const u
         {
             output.append((uint8_t)(newdata[i + blockaddr] & 0xFF));
         }
-        serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(5000);
-        
-        if (received.length() < 5 || (uint8_t)received.at(4) != 0xF6)
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
         {
-            emit LOG_I("Write data failed!", true, true);
-            return STATUS_ERROR;
+            PageWriteRetry::Options o;
+            o.sid = 0xB6;
+            o.address = blockaddr;
+            o.answer_ms = 5000;
+            o.unit = "ECU";
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
         }
 
         float pleft = (float)blockctr / (float)maxblocks * 100;

@@ -1,4 +1,5 @@
 #include "flash_tcu_cvt_subaru_mitsu_mh8104_can.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 FlashTcuCvtSubaruMitsuMH8104Can::FlashTcuCvtSubaruMitsuMH8104Can(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -401,7 +402,9 @@ int FlashTcuCvtSubaruMitsuMH8104Can::connect_bootloader_subaru_tcu_mitsu_can()
     }
     else
     {
+        // Nothing is erased without a kernel that answers (this used to be logged only).
         send_log_window_message("Kernel not verified to be running: " + parse_message_to_hex(received), true, true);
+        return STATUS_ERROR;
     }
 
     send_log_window_message("Test script complete", true, true);
@@ -798,12 +801,23 @@ int FlashTcuCvtSubaruMitsuMH8104Can::reflash_block_subaru_tcu_mitsu_can(const ui
         }
         data_len -= 128;
 
-        serial->write_serial_data_echo_check(output);
-        send_log_window_message("Sent: " + parse_message_to_hex(output), true, true);
-        qDebug() << "Kernel data:" << parse_message_to_hex(output);
-        //delay(20);
-        delay(20);
-        received = serial->read_serial_data(receive_timeout);
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
+        {
+            PageWriteRetry::Options o;
+            o.sid = 0xB6;
+            o.address = blockaddr;
+            o.answer_ms = receive_timeout;
+            o.unit = "TCU";
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); send_log_window_message("Sent: " + parse_message_to_hex(output), true, true); qDebug() << "Kernel data:" << parse_message_to_hex(output); delay(20); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
+        }
 
         float pleft = (float)blockctr / (float)maxblocks * 100;
         set_progressbar_value(pleft);
