@@ -897,8 +897,14 @@ void MainWindow::show_hex_editor()
 
 void MainWindow::show_preferences_window()
 {
+    const auto oldEcuFlashDir = configValues->ecuflash_definition_files_directory;
+    const auto oldRomRaiderFiles = configValues->romraider_definition_files;
     Settings settings(configValues);
     settings.exec();
+    if (oldEcuFlashDir != configValues->ecuflash_definition_files_directory)
+        fileActions->create_ecuflash_def_id_list(configValues);
+    if (oldRomRaiderFiles != configValues->romraider_definition_files)
+        fileActions->create_romraider_def_id_list(configValues);
     //fileActions->save_config_file();
 
 }

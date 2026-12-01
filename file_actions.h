@@ -115,10 +115,12 @@ public:
 
         QStringList ecuflash_def_cal_id;
         QStringList ecuflash_def_cal_id_addr;
+        QStringList ecuflash_def_internal_id;
         QStringList ecuflash_def_ecu_id;
         QStringList ecuflash_def_filename;
         QStringList romraider_def_cal_id;
         QStringList romraider_def_cal_id_addr;
+        QStringList romraider_def_internal_id;
         QStringList romraider_def_ecu_id;
         QStringList romraider_def_filename;
 
@@ -488,23 +490,21 @@ public:
      * Search and read RomRaider ECU definition from file
      *****************************************************/
     ConfigValuesStructure *create_romraider_def_id_list(ConfigValuesStructure *configValues);
-    EcuCalDefStructure *read_romraider_ecu_base_def(FileActions::EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *read_romraider_ecu_def(FileActions::EcuCalDefStructure *ecuCalDef, QString ecuId);
-    EcuCalDefStructure *add_romraider_def_list_item(EcuCalDefStructure *ecuCalDef);
 
     /*****************************************************
      * Search and read RomRaider ECU definition from file
      *****************************************************/
     QString convert_value_format(QString value_format);
     ConfigValuesStructure *create_ecuflash_def_id_list(ConfigValuesStructure *configValues);
-    //EcuCalDefStructure *read_ecuflash_ecu_base_def(FileActions::EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *read_ecuflash_ecu_def(FileActions::EcuCalDefStructure *ecuCalDef, QString cal_id);
-    EcuCalDefStructure *parse_ecuflash_def_scalings(EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *add_ecuflash_def_list_item(EcuCalDefStructure *ecuCalDef);
 
-    //EcuCalDefStructure *read_ecuflash_ecu_def_test(FileActions::EcuCalDefStructure *ecuCalDef, QString cal_id);
+    void index_definition_file(ConfigValuesStructure *cfg,const QString &path,bool rr);
+    EcuCalDefStructure *read_resolved_ecu_def(EcuCalDefStructure *cal,const QString &id,bool rr);
+    EcuCalDefStructure *identify_definition(EcuCalDefStructure *cal,bool rr);
+    bool load_calibration_definition(EcuCalDefStructure *cal);
 
-    QString parse_hex_ecuid(uint8_t byte);
     EcuCalDefStructure *parse_ecuid_ecuflash_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii);
     EcuCalDefStructure *parse_ecuid_romraider_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii);
 
