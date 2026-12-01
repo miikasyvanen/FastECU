@@ -864,6 +864,8 @@ void MainWindow::check_serial_ports()
 
 void MainWindow::open_serial_port()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     if (serial_ports.length() > 0)
     {
         //QStringList serial_port = serial_ports.at(serial_port_list->currentIndex()).split(" - ");
@@ -1001,6 +1003,8 @@ bool MainWindow::flash_protocol_test_write_allowed()
 
 int MainWindow::start_ecu_operations(QString cmd_type)
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return 0;
     if (cmd_type == "test_write" && !flash_protocol_test_write_allowed())
     {
         emit LOG_E("Test write is not supported with flash method '" + configValues->flash_protocol_selected_protocol_name + "'", true, true);
@@ -2359,6 +2363,8 @@ void MainWindow::send_message_to_log_window(QString msg)
 
 void MainWindow::update_vbatt()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     unsigned long vBatt = 0;
 
     if (!serial->get_use_openport2_adapter())

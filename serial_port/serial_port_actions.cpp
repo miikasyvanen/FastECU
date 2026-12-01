@@ -101,6 +101,21 @@ bool SerialPortActions::isDirectConnection(void)
     return (peerAddress == "");
 }
 
+bool SerialPortActions::set_responsive_j2534_reads(bool enabled)
+{
+#if defined(_WIN32)
+    return isDirectConnection() && serial_direct ? serial_direct->set_responsive_j2534_reads(enabled) : false;
+#else
+    Q_UNUSED(enabled);
+    return false;
+#endif
+}
+
+bool SerialPortActions::responsive_j2534_wait_enabled()
+{
+    return isDirectConnection() && serial_direct && serial_direct->responsive_j2534_wait_enabled();
+}
+
 void SerialPortActions::websocket_connected(void)
 {
     //Run client node after socket is up
@@ -1008,6 +1023,8 @@ bool SerialPortActions::reset_connection()
 QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)
 {
     QByteArray response;
+    if (responsive_j2534_wait_enabled())
+        set_comm_busy(true);
     if (isDirectConnection())
     {
         response = serial_direct->read_serial_obd_data(timeout);
@@ -1021,6 +1038,8 @@ QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)
 QByteArray SerialPortActions::read_serial_data(uint16_t timeout)
 {
     QByteArray response;
+    if (responsive_j2534_wait_enabled())
+        set_comm_busy(true);
     if (isDirectConnection())
     {
         response = serial_direct->read_serial_data(timeout);

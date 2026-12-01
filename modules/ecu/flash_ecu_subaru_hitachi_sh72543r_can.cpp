@@ -21,6 +21,13 @@ FlashEcuSubaruHitachiSH72543rCan::FlashEcuSubaruHitachiSH72543rCan(SerialPortAct
 
 void FlashEcuSubaruHitachiSH72543rCan::run()
 {
+    // Prevent main-window commands while this dialog owns the transport.
+    // Do not change the existing command sequence or allow cancellation in
+    // the middle of a synchronous IPC transaction.
+#if defined(_WIN32)
+    SerialPortActions::ResponsiveJ2534Wait responsiveWait(*serial);
+    setWindowModality(Qt::ApplicationModal);
+#endif
     this->show();
 
     if (cmd_type != "read" && cmd_type != "write")

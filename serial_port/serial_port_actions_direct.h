@@ -152,6 +152,13 @@ public:
     int set_j2534_ioctl(unsigned long parameter, int value);
 
     bool get_is_tx_done();
+    bool responsive_j2534_wait_enabled() const { return responsive_j2534_reads; }
+    bool set_responsive_j2534_reads(bool enabled)
+    {
+        const bool previous = responsive_j2534_reads;
+        responsive_j2534_reads = enabled;
+        return previous;
+    }
 
 private:
 #ifndef ARRAYSIZE
@@ -243,12 +250,13 @@ private:
     QByteArray append_iso14230_header(QByteArray output);
     int write_j2534_data(QByteArray output);
     QByteArray read_j2534_data(unsigned long timeout);
+    bool responsive_j2534_reads = false;
+    bool j2534_read_active = false;
     QString parse_message_to_hex(QByteArray received);
 
 #ifdef WIN32
     QMap<QString, QString> getAllJ2534DriversNames();
 #endif
-    QStringList check_j2534_devices(QMap<QString, QString> installed_drivers);
 
 private slots:
 
