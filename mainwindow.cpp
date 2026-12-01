@@ -1,6 +1,12 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include <QSplashScreen>
+#include <QCloseEvent>
+#include <QKeySequence>
+#include <QSaveFile>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
+#include <memory>
 #include "serial_port_actions.h"
 
 const QColor MainWindow::RED_LIGHT_OFF = QColor(96, 32, 32);
@@ -170,6 +176,38 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
 #elif QT_VERSION >=0x050000
     connect(mapper, SIGNAL(mapped(QString)), this, SLOT(menu_action_triggered(QString)));
 #endif
+    // menu.cfg is copied only once. Register history actions even for existing installations.
+    for (auto *menu : ui->menubar->findChildren<QMenu *>())
+    {
+        if (menu->title().remove('&') != QStringLiteral("Edit")) continue;
+        const auto actions = menu->actions();
+        QAction *before = actions.isEmpty() ? nullptr : actions.first();
+        bool haveUndo = false, haveRedo = false;
+        for (auto *action : actions)
+        {
+            haveUndo |= action->objectName() == "undo";
+            haveRedo |= action->objectName() == "redo";
+        }
+        if (!haveUndo)
+        {
+            auto *undo = new QAction(tr("Undo ROM edit"), menu);
+            undo->setObjectName("undo");
+            undo->setShortcut(QKeySequence(QKeySequence::Undo));
+            connect(undo, &QAction::triggered, this, [this]{ menu_action_triggered("undo"); });
+            menu->insertAction(before, undo);
+        }
+        if (!haveRedo)
+        {
+            auto *redo = new QAction(tr("Redo ROM edit"), menu);
+            redo->setObjectName("redo");
+            redo->setShortcut(QKeySequence(QKeySequence::Redo));
+            connect(redo, &QAction::triggered, this, [this]{ menu_action_triggered("redo"); });
+            menu->insertAction(before, redo);
+        }
+        if (!haveUndo && !haveRedo) menu->insertSeparator(before);
+        break;
+    }
+
 
 /*
     for (int i = 0; i < configValues->calibration_files.count(); i++)
@@ -201,6 +239,11 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     connect(ui->calibrationDataTreeWidget, SIGNAL(itemExpanded(QTreeWidgetItem*)), this, SLOT(calibration_data_treewidget_item_expanded(QTreeWidgetItem*)));
     connect(ui->calibrationDataTreeWidget, SIGNAL(itemCollapsed(QTreeWidgetItem*)), this, SLOT(calibration_data_treewidget_item_collapsed(QTreeWidgetItem*)));
     connect(calibrationTreeWidget, SIGNAL(closeRom()), this, SLOT(close_calibration()));
+    connect(ui->mdiArea, &QMdiArea::subWindowActivated, this, [this](QMdiSubWindow *window) {
+        if (documentDialogActive || workspaceClosing || !window) return;
+        const int index = document_index(window->objectName().section(',', 0, 0).toULongLong());
+        if (index >= 0 && selected_document() != index) select_document(index);
+    });
 
     setSplashScreenProgress("Setting up statusbar...", 10);
     status_bar_connection_label->setMargin(5);
@@ -498,6 +541,16 @@ MainWindow::~MainWindow()
     }
     //ssm_init_poll_timer->stop();
     //serial_poll_timer->stop();
+    workspaceClosing = true;
+    disconnect(ui->mdiArea, nullptr, this, nullptr);
+    for (auto *window : ui->mdiArea->findChildren<QMdiSubWindow *>())
+    {
+        disconnect(window, nullptr, this, nullptr);
+        if (window->widget()) disconnect(window->widget(), nullptr, this, nullptr);
+    }
+    for (int i = 0; i < ecuCalDefIndex; ++i) close_document_maps(i);
+    for (int i = 0; i < ecuCalDefIndex; ++i) delete ecuCalDef[i];
+    ecuCalDefIndex = 0;
     delete ui;
 }
 
@@ -647,6 +700,7 @@ QStringList MainWindow::create_log_transports_list()
 
 void MainWindow::select_protocol()
 {
+    if (documentDialogActive || workspaceClosing) return;
     //emit LOG_D("Select protocol", true, true);
     ProtocolSelect protocolSelect(configValues);
     connect(&protocolSelect, SIGNAL(finished (int)), this, SLOT(select_protocol_finished(int)));
@@ -681,6 +735,7 @@ void MainWindow::select_protocol_finished(int result)
 
 void MainWindow::select_vehicle()
 {
+    if (documentDialogActive || workspaceClosing) return;
     //emit LOG_D("Select protocol";
     VehicleSelect vehicleSelect(configValues);
     connect(&vehicleSelect, SIGNAL(finished (int)), this, SLOT(select_vehicle_finished(int)));
@@ -1008,13 +1063,20 @@ int MainWindow::start_ecu_operations(QString cmd_type)
         return 0;
     }
 
+    if (documentDialogActive || workspaceClosing) return 0;
+    if (cmd_type == "read" && !document_capacity_available())
+    {
+        QMessageBox::warning(this, tr("ROM workspace"), tr("Too many open ROM files."));
+        return 0;
+    }
+    QScopedValueRollback<bool> workspaceBusy(documentDialogActive, true);
+
     set_realtime_state(false);
     toggle_realtime();
 
     int rom_number = 0;
 
-    QTreeWidgetItem *selectedItem = NULL;
-    int item_count = ui->calibrationFilesTreeWidget->selectedItems().count();
+    const int writeDocument = selected_document();
 
     QComboBox *serial_port_list = ui->toolBar->findChild<QComboBox*>("serial_port_list");
     if (serial_port_list->currentText() == "")
@@ -1058,11 +1120,8 @@ int MainWindow::start_ecu_operations(QString cmd_type)
 
         if (cmd_type == "test_write" || cmd_type == "write")
         {
-            if (item_count > 0)
-            {
-                selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-                rom_number = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
-            }
+            if (writeDocument >= 0)
+                rom_number = writeDocument;
             else
             {
                 QMessageBox::warning(this, tr("Write ROM"), "No file selected!");
@@ -1437,15 +1496,28 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                     ecuCalDef[ecuCalDefIndex]->FileName = "read_image_" + dateTimeString + ".bin";
 
                 //emit LOG_D("Checking definitions, please wait...";
-                fileActions->open_subaru_rom_file(ecuCalDef[ecuCalDefIndex], ecuCalDef[ecuCalDefIndex]->FileName);
-                update_protocol_info(ecuCalDefIndex);
-
-                //emit LOG_D("Building treewidget, please wait...";
-                calibrationTreeWidget->buildCalibrationFilesTree(ecuCalDefIndex, ui->calibrationFilesTreeWidget, ecuCalDef[ecuCalDefIndex]);
-                calibrationTreeWidget->buildCalibrationDataTree(ui->calibrationDataTreeWidget, ecuCalDef[ecuCalDefIndex]);
-
-                ecuCalDefIndex++;
-                save_calibration_file_as();
+                auto *readback = ecuCalDef[ecuCalDefIndex];
+                if (fileActions->open_subaru_rom_file(readback, readback->FileName))
+                {
+                    const int index = ecuCalDefIndex;
+                    readback->FullFileName.clear();
+                    initialize_document(index, false);
+                    ++ecuCalDefIndex;
+                    calibrationTreeWidget->buildCalibrationFilesTree(index, ui->calibrationFilesTreeWidget, readback);
+                    select_document(index);
+                    refresh_document_views(index, false);
+                    { QScopedValueRollback<bool> allowSave(documentDialogActive, false); save_document(index, true); }
+                }
+                else
+                {
+                    delete readback;
+                    ecuCalDef[ecuCalDefIndex] = nullptr;
+                }
+            }
+            else
+            {
+                delete ecuCalDef[ecuCalDefIndex];
+                ecuCalDef[ecuCalDefIndex] = nullptr;
             }
         }
         else
@@ -1470,368 +1542,400 @@ int MainWindow::start_ecu_operations(QString cmd_type)
     return 0;
 }
 
+namespace {
+QString documentPath(const QString &path)
+{
+    if (path.isEmpty()) return QString();
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+}
+
+bool sameDocumentPath(const QString &left, const QString &right)
+{
+    if (left.isEmpty() || right.isEmpty()) return false;
+#ifdef Q_OS_WIN
+    return documentPath(left).compare(documentPath(right), Qt::CaseInsensitive) == 0;
+#else
+    return documentPath(left) == documentPath(right);
+#endif
+}
+}
+
+int MainWindow::selected_document() const
+{
+    const auto items = ui->calibrationFilesTreeWidget->selectedItems();
+    if (items.isEmpty()) return -1;
+    QTreeWidgetItem *item = items.first();
+    while (item->parent()) item = item->parent();
+    const int index = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(item);
+    return index >= 0 && index < ecuCalDefIndex ? index : -1;
+}
+
+int MainWindow::document_index(quint64 id) const
+{
+    if (id)
+        for (int i = 0; i < ecuCalDefIndex; ++i)
+            if (ecuCalDef[i] && ecuCalDef[i]->documentId == id) return i;
+    return -1;
+}
+
+bool MainWindow::document_capacity_available() const
+{
+    return ecuCalDefIndex < int(sizeof(ecuCalDef) / sizeof(ecuCalDef[0]));
+}
+
+void MainWindow::initialize_document(int index, bool persisted)
+{
+    auto *cal = ecuCalDef[index];
+    cal->documentId = nextDocumentId++;
+    cal->documentHistory.initialize(cal->FullRomData, persisted);
+}
+
+void MainWindow::select_document(int index)
+{
+    if (index < 0 || index >= ecuCalDefIndex) return;
+    QSignalBlocker files(ui->calibrationFilesTreeWidget);
+    QSignalBlocker maps(ui->calibrationDataTreeWidget);
+    for (int i = 0; i < ecuCalDefIndex; ++i)
+    {
+        auto *item = ui->calibrationFilesTreeWidget->topLevelItem(i);
+        item->setSelected(i == index);
+        item->setCheckState(0, i == index ? Qt::Checked : Qt::Unchecked);
+    }
+    ui->calibrationFilesTreeWidget->setCurrentItem(ui->calibrationFilesTreeWidget->topLevelItem(index));
+    {
+        QSignalBlocker mdi(ui->mdiArea);
+        const auto id = ecuCalDef[index]->documentId;
+        auto *active = ui->mdiArea->activeSubWindow();
+        if (active && active->objectName().section(',', 0, 0).toULongLong() != id)
+        {
+            QMdiSubWindow *target = nullptr;
+            for (auto *window : ui->mdiArea->subWindowList())
+                if (window->isVisible() && window->objectName().section(',', 0, 0).toULongLong() == id)
+                { target = window; break; }
+            ui->mdiArea->setActiveSubWindow(target);
+        }
+    }
+    calibrationTreeWidget->buildCalibrationDataTree(ui->calibrationDataTreeWidget, ecuCalDef[index]);
+    update_protocol_info(index);
+}
+
 void MainWindow::custom_menu_requested(QPoint pos)
 {
-    if (ecuCalDefIndex == 0){
-        emit LOG_D("No calibration to select!", true, true);
-        return;
-    }
-    QModelIndex index = ui->calibrationFilesTreeWidget->indexAt(pos);
-    emit ui->calibrationFilesTreeWidget->clicked(index);
-
-    QMenu *menu = new QMenu(this);
-    //menu->addAction("Sync with ECU", this, SLOT(syncCalWithEcu()));
-    menu->addAction("Close selected ROM", this, SLOT(close_calibration()));
-    menu->popup(ui->calibrationFilesTreeWidget->viewport()->mapToGlobal(pos));
-
+    if (documentDialogActive) return;
+    auto *item = ui->calibrationFilesTreeWidget->itemAt(pos);
+    if (!item) return;
+    while (item->parent()) item = item->parent();
+    select_document(ui->calibrationFilesTreeWidget->indexOfTopLevelItem(item));
+    QMenu menu(this);
+    menu.addAction(tr("Close selected ROM"), this, SLOT(close_calibration()));
+    menu.exec(ui->calibrationFilesTreeWidget->viewport()->mapToGlobal(pos));
 }
 
 bool MainWindow::open_calibration_file(QString filename)
 {
-    ecuCalDef[ecuCalDefIndex] = new FileActions::EcuCalDefStructure;
-
-    while (ecuCalDef[ecuCalDefIndex]->RomInfo.length() < ecuCalDef[ecuCalDefIndex]->RomInfoStrings.length())
-        ecuCalDef[ecuCalDefIndex]->RomInfo.append(" ");
-
-    ecuCalDef[ecuCalDefIndex] = fileActions->open_subaru_rom_file(ecuCalDef[ecuCalDefIndex], filename);
-    if(ecuCalDef[ecuCalDefIndex] != NULL)
+    if (documentDialogActive) return true;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    if (filename.isEmpty())
+        filename = QFileDialog::getOpenFileName(this, tr("Open ROM file"), configValues->calibration_files_directory, tr("Calibration file (*.bin *.hex)"));
+    if (filename.isEmpty()) return true;
+    filename = documentPath(filename);
+    for (int i = 0; i < ecuCalDefIndex; ++i)
+        if (sameDocumentPath(filename, ecuCalDef[i]->FullFileName))
+        {
+            select_document(i);
+            return false;
+        }
+    if (!document_capacity_available())
     {
-        update_protocol_info(ecuCalDefIndex);
-
-        calibrationTreeWidget->buildCalibrationFilesTree(ecuCalDefIndex, ui->calibrationFilesTreeWidget, ecuCalDef[ecuCalDefIndex]);
-        calibrationTreeWidget->buildCalibrationDataTree(ui->calibrationDataTreeWidget, ecuCalDef[ecuCalDefIndex]);
-
-        ecuCalDefIndex++;
+        QMessageBox::warning(this, tr("ROM workspace"), tr("Too many open ROM files."));
+        return true;
     }
-    else
+    std::unique_ptr<FileActions::EcuCalDefStructure> cal(new FileActions::EcuCalDefStructure{});
+    while (cal->RomInfo.size() < cal->RomInfoStrings.size()) cal->RomInfo.append(" ");
+    if (!fileActions->open_subaru_rom_file(cal.get(), filename)) return true;
+    const int index = ecuCalDefIndex;
+    ecuCalDef[index] = cal.release();
+    initialize_document(index, true);
+    ++ecuCalDefIndex;
     {
-        //emit LOG_D("Failed!!";
-        ecuCalDef[ecuCalDefIndex] = {};
-        return 1;
+        QSignalBlocker files(ui->calibrationFilesTreeWidget);
+        calibrationTreeWidget->buildCalibrationFilesTree(index, ui->calibrationFilesTreeWidget, ecuCalDef[index]);
     }
-    return 0;
+    select_document(index);
+    refresh_document_views(index, false);
+    return false;
+}
+
+void MainWindow::refresh_document_views(int index, bool bytesChanged)
+{
+    if (index < 0 || index >= ecuCalDefIndex) return;
+    auto *cal = ecuCalDef[index];
+    if (bytesChanged)
+        fileActions->refresh_calibration_values(cal, cal->documentHistory.changedFirst, cal->documentHistory.changedEnd);
+    for (auto *window : ui->mdiArea->subWindowList())
+        if (window->isVisible() && window->objectName().section(',', 0, 0).toULongLong() == cal->documentId)
+        {
+            if (bytesChanged) set_maptablewidget_items(window);
+            const int map = window->objectName().section(',', 1, 1).toInt();
+            if (map >= 0 && map < cal->NameList.size())
+            {
+                const QString title = cal->NameList.at(map) + " - " + cal->FileName;
+                window->setWindowTitle(title);
+                if (window->widget()) window->widget()->setWindowTitle(title);
+            }
+        }
+    if (auto *item = ui->calibrationFilesTreeWidget->topLevelItem(index))
+    {
+        item->setText(0, cal->FileName + (cal->documentHistory.modified() ? QStringLiteral(" *") : QString()));
+        item->setToolTip(0, cal->FullFileName);
+    }
+    emit romDocumentsChanged();
+}
+
+void MainWindow::record_rom_edit(int index)
+{
+    if (index < 0 || index >= ecuCalDefIndex) return;
+    auto *cal = ecuCalDef[index];
+    // The full bytes, not a formatted cell value, are the source of truth.
+    cal->documentHistory.record(cal->FullRomData);
+    refresh_document_views(index, true);
+}
+
+qint64 MainWindow::document_history(int index, bool redo)
+{
+    if (documentDialogActive || index < 0 || index >= ecuCalDefIndex) return -1;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    auto *cal = ecuCalDef[index];
+    auto &journal = cal->documentHistory;
+    if (!(redo ? journal.redo() : journal.undo())) return -1;
+    cal->FullRomData = journal.current;
+    refresh_document_views(index, true);
+    return journal.changedFirst;
+}
+
+bool MainWindow::save_document(int index, bool saveAs)
+{
+    if (documentDialogActive || index < 0 || index >= ecuCalDefIndex) return false;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    auto *cal = ecuCalDef[index];
+    QString path = cal->FullFileName;
+    if (saveAs || path.isEmpty())
+    {
+        path = QFileDialog::getSaveFileName(this, tr("Save calibration file"), QDir(configValues->calibration_files_directory).filePath(cal->FileName), tr("Calibration file (*.bin)"));
+        if (path.isEmpty()) return false;
+        if (!path.endsWith(".bin", Qt::CaseInsensitive)) path += ".bin";
+    }
+    path = documentPath(path);
+    for (int i = 0; i < ecuCalDefIndex; ++i)
+        if (i != index && sameDocumentPath(path, ecuCalDef[i]->FullFileName))
+        {
+            QMessageBox::warning(this, tr("Save ROM"), tr("Another open ROM uses this path."));
+            return false;
+        }
+    // Run the existing checksum routine on a copy. Cancel or I/O failure
+    // must not change the live document, its path, or its saved baseline.
+    FileActions::EcuCalDefStructure output = *cal;
+    const QString method = cal->RomInfo.value(fileActions->FlashMethod).trimmed();
+    if ((!method.isEmpty() && method != configValues->flash_protocol_selected_protocol_name) ||
+        (!cal->McuType.trimmed().isEmpty() && cal->McuType != configValues->flash_protocol_selected_mcu))
+    {
+        if (QMessageBox::question(this, tr("Checksum selection"), tr("The selected protocol or MCU differs from this ROM. Save without checksum correction?"), QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Save)
+            return false;
+    }
+    else if (!fileActions->checksum_correction(&output, true))
+        return false;
+    if (output.FullRomData.size() != cal->FullRomData.size())
+    {
+        QMessageBox::warning(this, tr("Save ROM"), tr("Checksum output has a different size."));
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(output.FullRomData) != output.FullRomData.size() || !file.commit())
+    {
+        QMessageBox::warning(this, tr("Save ROM"), file.errorString());
+        return false;
+    }
+    const bool changed = cal->documentHistory.record(output.FullRomData);
+    cal->FullRomData = output.FullRomData;
+    cal->documentHistory.markSaved();
+    cal->FullFileName = path;
+    cal->FileName = QFileInfo(path).fileName();
+    refresh_document_views(index, changed);
+    return true;
 }
 
 void MainWindow::save_calibration_file()
 {
-    if (ecuCalDefIndex == 0){
-        QMessageBox::information(this, tr("Calibration file"), "No calibration to save!");
-        return;
-    }
-
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-
-    int rom_number = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
-
-    QByteArray fullRomDataTmp = ecuCalDef[rom_number]->FullRomData;
-
-    //update_protocol_info(rom_number);
-/*
-    if (!ecuCalDef[rom_number]->use_romraider_definition && !ecuCalDef[rom_number]->use_ecuflash_definition)
-    {
-        QMessageBox msgBox;
-        msgBox.setIcon(QMessageBox::Warning);
-        msgBox.setWindowTitle("Calibration file");
-        msgBox.setText("WARNING! No definition file linked to selected ROM, checksums are not calculated!\n\n"
-                        "If you are sure that right protocol is selected and want to correct checksums anyway, press 'DO IT!' -button");
-        QPushButton *okButton = msgBox.addButton(QMessageBox::Ok);
-        QPushButton *doItButton = msgBox.addButton(tr("DO IT!"), QMessageBox::NoRole);
-        msgBox.exec();
-
-        if (msgBox.clickedButton() == doItButton)
-            ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
-    }
-    else
-        ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
-*/
-    ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
-
-    if (ecuCalDef[rom_number] != NULL)
-        fileActions->save_subaru_rom_file(ecuCalDef[rom_number], ecuCalDef[rom_number]->FullFileName);
-
-    emit LOG_D("ecuCalDef->FileName: " + ecuCalDef[rom_number]->FileName, true, true);
-    emit LOG_D("ecuCalDef->FullFileName: " + ecuCalDef[rom_number]->FullFileName, true, true);
-
-    ecuCalDef[rom_number]->FullRomData = fullRomDataTmp;
+    save_document(selected_document(), false);
 }
 
 void MainWindow::save_calibration_file_as()
 {
-    if (ecuCalDefIndex == 0){
-        QMessageBox::information(this, tr("Calibration file"), "No calibration to save!");
-        return;
-    }
+    save_document(selected_document(), true);
+}
 
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-
-    emit LOG_D("Save as: Check selected ROM number", true, true);
-    int rom_number = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
-
-    QByteArray fullRomDataTmp = ecuCalDef[rom_number]->FullRomData;
-
-    //update_protocol_info(rom_number);
-/*
-    if (!ecuCalDef[rom_number]->use_romraider_definition && !ecuCalDef[rom_number]->use_ecuflash_definition)
+bool MainWindow::confirm_document_close(int index)
+{
+    if (index < 0 || index >= ecuCalDefIndex) return true;
+    auto *cal = ecuCalDef[index];
+    if (!cal->documentHistory.modified()) return true;
+    QMessageBox::StandardButton choice;
     {
-        QMessageBox msgBox;
-        msgBox.setIcon(QMessageBox::Warning);
-        msgBox.setWindowTitle("Calibration file");
-        msgBox.setText("WARNING! No definition file linked to selected ROM, checksums are not calculated!\n\n"
-                            "If you are sure that right protocol is selected and want to correct checksums anyway, press 'DO IT!' -button");
-        QPushButton *okButton = msgBox.addButton(QMessageBox::Ok);
-        QPushButton *doItButton = msgBox.addButton(tr("DO IT!"), QMessageBox::NoRole);
-        msgBox.exec();
-
-        if (msgBox.clickedButton() == doItButton)
-            ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
+        QScopedValueRollback<bool> busy(documentDialogActive, true);
+        choice = QMessageBox::question(this, tr("Unsaved ROM"), tr("Save changes to %1?").arg(cal->FileName), QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
     }
-    else
-        ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
-*/
-    ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
-
-    if (ecuCalDef[rom_number] != NULL)
+    if (choice == QMessageBox::Save)
     {
-        QString filename = ui->calibrationFilesTreeWidget->selectedItems().at(0)->text(0);
-        //QString filename = "";
+        // Use the ordinary document-selection path before the legacy checksum call.
+        select_document(index);
+        return save_document(index, cal->FullFileName.isEmpty());
+    }
+    return choice == QMessageBox::Discard;
+}
 
-        QFileDialog saveDialog;
-        saveDialog.setDefaultSuffix("bin");
-        emit LOG_D("Save as: Check if OEM ECU file", true, true);
-
-        filename = QFileDialog::getSaveFileName(this, tr("Save calibration file"), configValues->calibration_files_directory + filename, tr("Calibration file (*.bin)"));
-
-        if (filename.isEmpty()){
-            //ecuCalDef[rom_number]->FileName = "No name.bin";
-            ui->calibrationFilesTreeWidget->selectedItems().at(0)->setText(0, ecuCalDef[rom_number]->FileName);
-            QMessageBox::information(this, tr("Calibration file"), "No file name selected");
-            ecuCalDef[rom_number]->FullRomData = fullRomDataTmp;
-            return;
+void MainWindow::close_document_maps(int index)
+{
+    if (index < 0 || index >= ecuCalDefIndex) return;
+    const quint64 id = ecuCalDef[index]->documentId;
+    for (auto *window : ui->mdiArea->subWindowList())
+        if (window->objectName().section(',', 0, 0).toULongLong() == id)
+        {
+            // No delayed destroyed callback may act on a removed document.
+            disconnect(window, &QObject::destroyed, this, &MainWindow::close_calibration_map);
+            if (window->widget()) disconnect(window->widget(), nullptr, this, nullptr);
+            window->close();
         }
-
-        if(filename.endsWith(QString(".")))
-            filename.remove(filename.length() - 1, 1);
-        if(!filename.endsWith(QString(".bin")))
-             filename.append(QString(".bin"));
-
-        fileActions->save_subaru_rom_file(ecuCalDef[rom_number], filename);
-        ui->calibrationFilesTreeWidget->selectedItems().at(0)->setText(0, ecuCalDef[rom_number]->FileName);
-        emit LOG_D("ecuCalDef->FileName: " + ecuCalDef[rom_number]->FileName, true, true);
-        emit LOG_D("ecuCalDef->FullFileName: " + ecuCalDef[rom_number]->FullFileName, true, true);
-    }
-    ecuCalDef[rom_number]->FullRomData = fullRomDataTmp;
+    for (auto &visible : ecuCalDef[index]->VisibleList) visible = "0";
 }
 
 void MainWindow::selectable_combobox_item_changed(QString item)
 {
-    int mapRomNumber = 0;
-    int mapNumber = 0;
-    bool bStatus = false;
-
-    //bool ok = false;
-
-    QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
-    if (w)
+    if (documentDialogActive || workspaceClosing) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    auto *widget = qobject_cast<CalibrationMaps *>(sender());
+    if (!widget) return;
+    const auto ids = widget->objectName().split(',');
+    if (ids.size() < 2) return;
+    const int rom = document_index(ids.at(0).toULongLong());
+    const int map = ids.at(1).toInt();
+    if (rom < 0 || map < 0 || map >= ecuCalDef[rom]->NameList.size()) return;
+    auto *cal = ecuCalDef[rom];
+    if (cal->StorageTypeList.value(map) == "bloblist")
     {
-        QStringList mapWindowString = w->objectName().split(",");
-        mapRomNumber = mapWindowString.at(0).toInt();
-        mapNumber = mapWindowString.at(1).toInt();
-
-        QTableWidget* mapTableWidget = w->findChild<QTableWidget*>(w->objectName());
-        if (mapTableWidget)
-        {
-            QStringList selectionsNameList = ecuCalDef[mapRomNumber]->SelectionsNameList.at(mapNumber).split(",");
-            QStringList selectionsValueList = ecuCalDef[mapRomNumber]->SelectionsValueList.at(mapNumber).split(",");
-
-            for (int j = 0; j < selectionsNameList.length(); j++){
-                if (selectionsNameList.at(j) == item)
-                {
-                    //emit LOG_D("Old selectable value was: " + ecuCalDef[mapRomNumber]->MapData.at(mapNumber), true, true);
-                    ecuCalDef[mapRomNumber]->MapData.replace(mapNumber, selectionsValueList.at(j));
-                    //emit LOG_D("New selectable value is: " + ecuCalDef[mapRomNumber]->MapData.at(mapNumber), true, true);
-
-                    if (ecuCalDef[mapRomNumber]->StorageTypeList.at(mapNumber) == "bloblist")
-                    {
-                        uint8_t storagesize = 0;
-                        uint8_t dataByte = 0;
-                        uint32_t byteAddress = ecuCalDef[mapRomNumber]->AddressList.at(mapNumber).toUInt(&bStatus,16);
-                        storagesize = ecuCalDef[mapRomNumber]->SelectionsValueList.at(mapNumber).split(",").at(0).length() / 2;
-                        for (int k = 0; k < storagesize; k++)
-                        {
-                            dataByte = ecuCalDef[mapRomNumber]->MapData.at(mapNumber).mid(k*2, 2).toUInt(&bStatus, 16);
-                            ecuCalDef[mapRomNumber]->FullRomData[byteAddress+k] = dataByte;
-                        }
-                    }
-                }
-            }
-        }
+        const int option = cal->SelectionsNameList.value(map).split(',').indexOf(item);
+        const QByteArray text = cal->SelectionsValueList.value(map).split(',').value(option).toLatin1();
+        const QByteArray bytes = QByteArray::fromHex(text);
+        bool ok = false;
+        const quint64 address = cal->AddressList.value(map).toULongLong(&ok, 16);
+        const int width = cal->SelectionsValueList.value(map).split(',').value(0).size() / 2;
+        if (option >= 0 && ok && !bytes.isEmpty() && bytes.size() == width && bytes.toHex().toUpper() == text.toUpper() &&
+            address <= (quint64)cal->FullRomData.size() && (quint64)bytes.size() <= (quint64)cal->FullRomData.size() - address)
+            cal->FullRomData.replace(address, bytes.size(), bytes);
     }
+    // Unsupported legacy selections are not recorded as fictitious byte edits.
+    if (selected_document() != rom) select_document(rom);
+    record_rom_edit(rom);
 }
 
 void MainWindow::checkbox_state_changed(int state)
 {
-
-    bool bStatus;
-
-    int map_rom_number = 0;
-    int map_number = 0;
-
-    QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
-    if (w)
-    {
-        QStringList mapWindowString = w->objectName().split(",");
-        map_rom_number = mapWindowString.at(0).toInt();
-        map_number = mapWindowString.at(1).toInt();
-
-        QTableWidget* mapTableWidget = w->findChild<QTableWidget*>(w->objectName());
-        if (mapTableWidget)
+    if (documentDialogActive || workspaceClosing) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    auto *widget = qobject_cast<CalibrationMaps *>(sender());
+    if (!widget) return;
+    const auto ids = widget->objectName().split(',');
+    if (ids.size() < 2) return;
+    const int rom = document_index(ids.at(0).toULongLong());
+    const int map = ids.at(1).toInt();
+    if (rom < 0 || map < 0 || map >= ecuCalDef[rom]->NameList.size()) return;
+    auto *cal = ecuCalDef[rom];
+    const QStringList states = cal->StateList.value(map).split(',');
+    bool ok = false;
+    quint64 address = cal->AddressList.value(map).toULongLong(&ok, 16);
+    if (cal->RomInfo.value(fileActions->FlashMethod) == "wrx02" && cal->FileSize.toUInt() < (170 * 1024) && address > 0x27FFF)
+        address -= 0x8000;
+    if (ok)
+        for (int i = 0; i + 1 < states.size(); i += 2)
         {
-            QStringList switch_states = ecuCalDef[map_rom_number]->StateList.at(map_number).split(",");
-            int switch_states_length = (switch_states.length() - 1);
-            for (int i = 0; i < switch_states_length; i += 2)
+            const QString name = states.at(i);
+            if (!((state == Qt::Checked && (name == "on" || name == "enabled")) ||
+                  (state == Qt::Unchecked && (name == "off" || name == "disabled")))) continue;
+            const QStringList tokens = states.at(i + 1).simplified().split(' ');
+            QByteArray bytes;
+            for (const auto &token : tokens)
             {
-                QStringList switch_data = switch_states.at(i + 1).split(" ");
-                uint32_t byte_address = ecuCalDef[map_rom_number]->AddressList.at(map_number).toUInt(&bStatus, 16);
-                if (ecuCalDef[map_rom_number]->RomInfo.at(fileActions->FlashMethod) == "wrx02" && ecuCalDef[map_rom_number]->FileSize.toUInt() < (170 * 1024) && byte_address > 0x27FFF)
-                    byte_address -= 0x8000;
-                if ((switch_states.at(i) == "off" || switch_states.at(i) == "disabled") && state == 0)
-                {
-                    for (int j = 0; j < switch_data.length(); j++)
-                    {
-                        emit LOG_D("Old switch value " + QString::number(j) + " is: " + ecuCalDef[map_rom_number]->FullRomData[byte_address + j], true, true);
-                        ecuCalDef[map_rom_number]->FullRomData[byte_address + j] = (uint8_t)switch_data.at(j).toUInt();
-                        emit LOG_D("New switch value " + QString::number(j) + " is: " + ecuCalDef[map_rom_number]->FullRomData[byte_address + j], true, true);
-                    }
-                }
-                if ((switch_states.at(i) == "on" || switch_states.at(i) == "enabled") && state == 2)
-                {
-                    for (int j = 0; j < switch_data.length(); j++)
-                    {
-                        emit LOG_D("Old switch value" + QString::number(j) + " is: " + ecuCalDef[map_rom_number]->FullRomData[byte_address + j], true, true);
-                        ecuCalDef[map_rom_number]->FullRomData[byte_address + j] = (uint8_t)switch_data.at(j).toUInt();
-                        emit LOG_D("New switch value" + QString::number(j) + " is: " + ecuCalDef[map_rom_number]->FullRomData[byte_address + j], true, true);
-                    }
-                }
+                const uint byte = token.toUInt(&ok, 16);
+                if (!ok || byte > 255) { ok = false; break; }
+                bytes.append(char(byte));
             }
+            if (ok && !bytes.isEmpty() && address <= (quint64)cal->FullRomData.size() &&
+                (quint64)bytes.size() <= (quint64)cal->FullRomData.size() - address)
+                cal->FullRomData.replace(address, bytes.size(), bytes);
+            break;
         }
-    }
-
+    if (selected_document() != rom) select_document(rom);
+    record_rom_edit(rom);
 }
 
-void MainWindow::calibration_files_treewidget_item_selected(QTreeWidgetItem* item)
+void MainWindow::calibration_files_treewidget_item_selected(QTreeWidgetItem *item)
 {
-    Q_UNUSED(item)
-    QList<QTreeWidgetItem *> itemList;
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-
-    for( int i = 0; i < ui->calibrationFilesTreeWidget->topLevelItemCount(); i++ )
-    {
-        QTreeWidgetItem *item = ui->calibrationFilesTreeWidget->topLevelItem(i);
-        item->setCheckState(0, Qt::Unchecked);
-    }
-
-    int rom_number = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
-
-    selectedItem->setCheckState(0, Qt::Checked);
-
-    QString romId = selectedItem->text(1);
-
-    calibrationTreeWidget->buildCalibrationDataTree(ui->calibrationDataTreeWidget, ecuCalDef[rom_number]);
-    update_protocol_info(rom_number);
-/*
-    QComboBox *flash_method_list = ui->toolBar->findChild<QComboBox*>("flash_method_list");
-    for (int i = 0; i < flash_method_list->count(); i++)
-    {
-        if(ecuCalDef[romNumber]->RomInfo.at(fileActions->FlashMethod) == flash_method_list->itemText(i))
-        {
-            flash_method_list->setCurrentIndex(i);
-        }
-    }
-    */
+    if (documentDialogActive || !item) return;
+    while (item->parent()) item = item->parent();
+    select_document(ui->calibrationFilesTreeWidget->indexOfTopLevelItem(item));
 }
 
-void MainWindow::calibration_data_treewidget_item_selected(QTreeWidgetItem* item)
+void MainWindow::calibration_data_treewidget_item_selected(QTreeWidgetItem *item)
 {
-    const QModelIndex index = ui->calibrationDataTreeWidget->selectionModel()->currentIndex();
-    QString selectedText = index.data(Qt::DisplayRole).toString();
-    QModelIndex seekRoot = index;
-    QString selectedRom;
-
-    selectedText = item->text(0);
-
-    while(seekRoot.parent() != QModelIndex())
+    const int rom = selected_document();
+    if (documentDialogActive || rom < 0 || !item || !item->parent() ||
+        ui->calibrationDataTreeWidget->indexOfTopLevelItem(item->parent()) < 0) return;
+    bool ok = false;
+    const int map = item->text(1).toInt(&ok);
+    auto *cal = ecuCalDef[rom];
+    if (!ok || map < 0 || map >= cal->NameList.size() || cal->NameList.at(map) != item->text(0)) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    for (auto *window : ui->mdiArea->subWindowList())
     {
-        seekRoot = seekRoot.parent();
-    }
-
-    if (ui->calibrationDataTreeWidget->indexOfTopLevelItem(item) > -1){
-    }
-    else if (ui->calibrationDataTreeWidget->indexOfTopLevelItem(item->parent()) > -1){
-
-        QTreeWidgetItem *selectedFilesTreeItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-        QTreeWidgetItem *selectedDataTreeItem = item;
-        int romNumber = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedFilesTreeItem);
-        int mapIndex = selectedDataTreeItem->text(1).toInt();
-        int romIndex = selectedFilesTreeItem->text(2).toInt();
-        for (int i = 0; i < ecuCalDef[romNumber]->NameList.count(); i++)
+        if (!window->isVisible() || window->objectName().section(',', 0, 0).toULongLong() != cal->documentId ||
+            window->objectName().section(',', 1, 1).toInt() != map) continue;
+        if (window == ui->mdiArea->activeSubWindow())
         {
-            if (ecuCalDef[romNumber]->NameList.at(i) == selectedText && i == mapIndex)
-            {
-                if (ecuCalDef[romNumber]->VisibleList.at(i) == "1")
-                {
-                    QList<QMdiSubWindow *> list = ui->mdiArea->findChildren<QMdiSubWindow *>();
-                    foreach(QMdiSubWindow *w, list)
-                    {
-                        if (w->objectName().startsWith(QString::number(romIndex) + "," + QString::number(i) + "," + ecuCalDef[romNumber]->NameList.at(i)))
-                        {
-                            if (w->objectName() == ui->mdiArea->activeSubWindow()->objectName())
-                            {
-                                ui->mdiArea->removeSubWindow(w);
-                                ecuCalDef[romNumber]->VisibleList.replace(i, "0");
-                                item->setCheckState(0, Qt::Unchecked);
-                            }
-                            else
-                            {
-                                w->setFocus();
-                                item->setCheckState(0, Qt::Checked);
-
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    ecuCalDef[romNumber]->VisibleList.replace(i, "1");
-                    item->setCheckState(0, Qt::Checked);
-
-                    CalibrationMaps *calibrationMaps = new CalibrationMaps(ecuCalDef[romNumber], romIndex, i, ui->mdiArea->contentsRect());
-                    QMdiSubWindow *subWindow = ui->mdiArea->addSubWindow(calibrationMaps);
-                    if (subWindow)
-                    {
-                        subWindow->setAttribute(Qt::WA_DeleteOnClose, true);
-                        subWindow->setObjectName(calibrationMaps->objectName());
-                        subWindow->show();
-                        subWindow->adjustSize();
-                        subWindow->move(0,0);
-                        //subWindow->setFixedWidth(subWindow->width());
-                        //subWindow->setFixedHeight(subWindow->height());
-
-                        connect(calibrationMaps, SIGNAL(selectable_combobox_item_changed(QString)), this, SLOT(selectable_combobox_item_changed(QString)));
-                        connect(calibrationMaps, SIGNAL(checkbox_state_changed(int)), this, SLOT(checkbox_state_changed(int)));
-                        connect(subWindow, SIGNAL(destroyed(QObject*)), this, SLOT(close_calibration_map(QObject*)));
-                    }
-                }
-            }
+            disconnect(window, &QObject::destroyed, this, &MainWindow::close_calibration_map);
+            window->close();
+            cal->VisibleList[map] = "0";
+            item->setCheckState(0, Qt::Unchecked);
         }
+        else
+        {
+            ui->mdiArea->setActiveSubWindow(window);
+            window->setFocus();
+            item->setCheckState(0, Qt::Checked);
+        }
+        return;
     }
+    auto *widget = new CalibrationMaps(cal, cal->documentId, map, ui->mdiArea->contentsRect());
+    auto *window = ui->mdiArea->addSubWindow(widget);
+    if (!window) { delete widget; return; }
+    window->setAttribute(Qt::WA_DeleteOnClose, true);
+    window->setObjectName(widget->objectName());
+    cal->VisibleList[map] = "1";
+    item->setCheckState(0, Qt::Checked);
+    window->show();
+    window->adjustSize();
+    window->move(0, 0);
+    connect(widget, &CalibrationMaps::selectable_combobox_item_changed, this, &MainWindow::selectable_combobox_item_changed);
+    connect(widget, &CalibrationMaps::checkbox_state_changed, this, &MainWindow::checkbox_state_changed);
+    connect(window, &QObject::destroyed, this, &MainWindow::close_calibration_map);
 }
 
 void MainWindow::calibration_data_treewidget_item_expanded(QTreeWidgetItem* item)
 {
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
+    if (!item || selected_document() < 0 || documentDialogActive) return;
 
     int itemIndex = ui->calibrationDataTreeWidget->indexOfTopLevelItem(item);
-    int romNumber = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
+    int romNumber = selected_document();
     QString categoryName = ui->calibrationDataTreeWidget->topLevelItem(itemIndex)->text(0);
 
     calibrationTreeWidget->calibrationDataTreeWidgetItemExpanded(ecuCalDef[romNumber], categoryName);
@@ -1839,10 +1943,10 @@ void MainWindow::calibration_data_treewidget_item_expanded(QTreeWidgetItem* item
 
 void MainWindow::calibration_data_treewidget_item_collapsed(QTreeWidgetItem* item)
 {
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
+    if (!item || selected_document() < 0 || documentDialogActive) return;
 
     int itemIndex = ui->calibrationDataTreeWidget->indexOfTopLevelItem(item);
-    int romNumber = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
+    int romNumber = selected_document();
     QString categoryName = ui->calibrationDataTreeWidget->topLevelItem(itemIndex)->text(0);
 
     calibrationTreeWidget->calibrationDataTreeWidgetItemCollapsed(ecuCalDef[romNumber], categoryName);
@@ -1850,124 +1954,68 @@ void MainWindow::calibration_data_treewidget_item_collapsed(QTreeWidgetItem* ite
 
 void MainWindow::close_calibration()
 {
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-
-    int romNumber = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
-    int romIndex = ui->calibrationFilesTreeWidget->selectedItems().at(0)->text(2).toInt();
-
-    for (int i = 0; i < ui->calibrationDataTreeWidget->topLevelItemCount(); i++)
+    if (documentDialogActive) return;
+    const int index = selected_document();
+    if (index < 0 || !confirm_document_close(index)) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
+    close_document_maps(index);
     {
-        for (int j = 0; j < ui->calibrationDataTreeWidget->topLevelItem(i)->childCount(); j++)
-        {
-            for (int k = 0; k < ui->mdiArea->subWindowList().count(); k++)
-            {
-                int mapNumber = ui->calibrationDataTreeWidget->topLevelItem(i)->child(j)->text(1).toInt();
-                QString mapName = ui->calibrationDataTreeWidget->topLevelItem(i)->child(j)->text(0);
-                QString mapType = ecuCalDef[romNumber]->TypeList.at(mapNumber);
-
-                QString calMapWindowName = QString::number(romIndex) + "," + QString::number(mapNumber) + "," + mapName;
-                QMdiSubWindow *w = ui->mdiArea->subWindowList().at(k);
-                if (w->objectName().startsWith(calMapWindowName))
-                {
-                    ui->mdiArea->removeSubWindow(w);
-                }
-
-            }
-
-        }
-    }
-    delete ui->calibrationFilesTreeWidget->takeTopLevelItem(romNumber);
-
-    ecuCalDefIndex--;
-    for (int i = romNumber; i < ecuCalDefIndex; i++)
-    {
-        if (ecuCalDefIndex > romNumber)
+        QSignalBlocker files(ui->calibrationFilesTreeWidget);
+        QSignalBlocker maps(ui->calibrationDataTreeWidget);
+        delete ui->calibrationFilesTreeWidget->takeTopLevelItem(index);
+        delete ecuCalDef[index];
+        --ecuCalDefIndex;
+        for (int i = index; i < ecuCalDefIndex; ++i)
         {
             ecuCalDef[i] = ecuCalDef[i + 1];
-            int rom_index = ui->calibrationFilesTreeWidget->topLevelItem(i)->text(2).toInt();
-            ui->calibrationFilesTreeWidget->topLevelItem(i)->setText(2, QString::number(rom_index - 1));
+            ui->calibrationFilesTreeWidget->topLevelItem(i)->setText(2, QString::number(i));
         }
+        ecuCalDef[ecuCalDefIndex] = nullptr;
+        if (ecuCalDefIndex) select_document(qMax(0, index - 1));
+        else ui->calibrationDataTreeWidget->clear();
     }
-    ecuCalDef[ecuCalDefIndex] = {};
-
-    if (ui->calibrationFilesTreeWidget->topLevelItemCount() > 0)
-    {
-        for (int i = 0; i < ui->calibrationFilesTreeWidget->topLevelItemCount(); i++)
-        {
-            ui->calibrationFilesTreeWidget->topLevelItem(i)->setSelected(false);
-        }
-        int activeRom = 0;
-        if (romNumber > 0)
-            activeRom = romNumber - 1;
-        QTreeWidgetItem *currentItem = ui->calibrationFilesTreeWidget->topLevelItem(activeRom);
-        currentItem->setSelected(true);
-        const QModelIndex index = ui->calibrationFilesTreeWidget->selectionModel()->currentIndex();
-        emit ui->calibrationFilesTreeWidget->clicked(index);
-    }
-    else
-    {
-        for (int i = ui->calibrationDataTreeWidget->topLevelItemCount(); i > 0; i--)
-        {
-            delete ui->calibrationDataTreeWidget->takeTopLevelItem(0);
-        }
-    }
-    //configValues->calibration_files.removeAt(romNumber);
-    //fileActions->save_config_file(configValues);
+    emit romDocumentsChanged();
 }
 
-void MainWindow::close_calibration_map(QObject* obj)
+void MainWindow::close_calibration_map(QObject *obj)
 {
-    QStringList mapWindowString = obj->objectName().split(",");
-    int mapRomNumber = mapWindowString.at(0).toInt();
-    QString mapName = mapWindowString.at(2);
-
-    for (int i = 0; i < ui->calibrationFilesTreeWidget->topLevelItemCount(); i++)
+    const auto ids = obj->objectName().split(',');
+    if (ids.size() < 2) return;
+    const int rom = document_index(ids.at(0).toULongLong());
+    const int map = ids.at(1).toInt();
+    if (rom < 0 || map < 0 || map >= ecuCalDef[rom]->VisibleList.size()) return;
+    for (auto *window : ui->mdiArea->subWindowList())
+        if (window != obj && window->isVisible() && window->objectName() == obj->objectName()) return;
+    ecuCalDef[rom]->VisibleList[map] = "0";
+    if (selected_document() == rom)
     {
-        ui->calibrationFilesTreeWidget->topLevelItem(i)->setSelected(false);
-    }
-    QTreeWidgetItem *currentItem = ui->calibrationFilesTreeWidget->topLevelItem(mapRomNumber);
-    currentItem->setSelected(true);
-    const QModelIndex index = ui->calibrationFilesTreeWidget->selectionModel()->currentIndex();
-    emit ui->calibrationFilesTreeWidget->clicked(index);
-
-    QTreeWidgetItem *selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-    int romIndex = selectedItem->text(2).toInt();
-
-    QTreeWidgetItem *item;
-    for(int i = 0 ; i < ui->calibrationDataTreeWidget->topLevelItemCount(); i++)
-    {
-        for(int j = 0 ; j < ui->calibrationDataTreeWidget->topLevelItem(i)->childCount(); j++)
+        QSignalBlocker maps(ui->calibrationDataTreeWidget);
+        for (int i = 0; i < ui->calibrationDataTreeWidget->topLevelItemCount(); ++i)
         {
-            item = ui->calibrationDataTreeWidget->topLevelItem(i)->child(j);
-            if (item->text(0) == mapName)
+            auto *category = ui->calibrationDataTreeWidget->topLevelItem(i);
+            for (int j = 0; j < category->childCount(); ++j)
             {
-                if (mapRomNumber == romIndex)
+                auto *item = category->child(j);
+                if (item->text(1) == QString::number(map) && item->text(0) == ecuCalDef[rom]->NameList.value(map))
                     item->setCheckState(0, Qt::Unchecked);
-
-                for (int i = 0; i < ecuCalDef[mapRomNumber]->NameList.count(); i++)
-                {
-                    if (ecuCalDef[mapRomNumber]->NameList.at(i) == mapName)
-                    {
-                        ecuCalDef[mapRomNumber]->VisibleList.replace(i, "0");
-                    }
-                }
-
             }
         }
     }
-
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    Q_UNUSED(event)
-    close_app();
+    if (documentDialogActive || workspaceClosing) { event->ignore(); return; }
+    QScopedValueRollback<bool> closing(workspaceClosing, true);
+    for (int i = 0; i < ecuCalDefIndex; ++i)
+        if (!confirm_document_close(i)) { event->ignore(); return; }
+    event->accept();
+    qApp->quit();
 }
 
 void MainWindow::close_app()
 {
-
-    qApp->exit();
+    close();
 }
 
 void MainWindow::change_gauge_values()

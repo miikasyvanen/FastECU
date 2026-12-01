@@ -5,14 +5,16 @@
 /*****************************************************************************/
 HexEdit::HexEdit(FileActions::EcuCalDefStructure *ecuCalDef, QWidget *parent)
     : QMainWindow(parent)
-    , ecuCalDef(ecuCalDef)
 {
     setAcceptDrops( true );
     init();
     setCurrentFile("");
 
     hexEdit->setData(ecuCalDef->FullRomData);
-    setCurrentFile(ecuCalDef->FileName);
+    // This legacy editor is a separate snapshot, not a workspace document.
+    // Require a file choice rather than silently overwrite the open source ROM.
+    setCurrentFile("");
+    setWindowTitle(tr("%1 - standalone HEX snapshot[*]").arg(ecuCalDef->FileName));
 
     this->show();
 }
