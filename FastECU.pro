@@ -186,6 +186,7 @@ HEADERS += \
     dtc_operations.h \
     error_codes.h \
     file_actions.h \
+    rom_checksum_profile.h \
     get_key_operations_subaru.h \
     hexedit/hexedit.h \
     hexedit/optionsdialog.h \

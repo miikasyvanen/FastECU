@@ -124,6 +124,8 @@ public:
 
         QStringList flash_protocol_id;
         QStringList flash_protocol_alias;
+        // Preserve the legacy alias lookup independently of checksum inspection.
+        QStringList flash_protocol_original_alias;
         QStringList flash_protocol_make;
         QStringList flash_protocol_model;
         QStringList flash_protocol_version;
@@ -326,6 +328,13 @@ public:
         QString KernelStartAddr;
         QString FlashMethod;
         QString McuType;
+
+        // The raw XML method/module and the result for the bytes at open time.
+        QString definitionFlashMethod;
+        QString definitionChecksumModule;
+        QString checksumProfileProtocol;
+        QString checksumProfileAlgorithm;
+        QString checksumProfileAtOpen;
 
         QStringList StorageTypeList;
         QStringList EndianList;
