@@ -1,4 +1,6 @@
 #include "flash_ecu_subaru_mitsu_m32r_kline.h"
+#include "../read_page_check.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 //QT_CHARTS_USE_NAMESPACE
@@ -340,6 +342,14 @@ int FlashEcuSubaruMitsuM32rKline::read_mem(uint32_t start_addr, uint32_t length)
             }
             else
             {
+                QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize + 1), addr);
+                if (page_error.isEmpty() && !ReadPageCheck::ssm_sum_ok(received))
+                    page_error = QString("Reading 0x%1: the answer's checksum byte is wrong").arg(addr, 0, 16);
+                if (!page_error.isEmpty())
+                {
+                    emit LOG_E(page_error, true, true);
+                    return STATUS_ERROR;
+                }
                 received.remove(0, 5);
                 received.remove(received.length() - 1, 1);
                 mapdata.append(received);
@@ -577,8 +587,23 @@ int FlashEcuSubaruMitsuM32rKline::reflash_block(const uint8_t *newdata, const st
         }
 
         output = add_ssm_header(output, tester_id, target_id, false);
-        serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(receive_timeout);
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
+        {
+            PageWriteRetry::Options o;
+            o.sid = 0x36;
+            o.address = blockaddr;
+            o.answer_ms = receive_timeout;
+            o.unit = "ECU";
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
+        }
 /*
         if (received.length() > 4)
         {

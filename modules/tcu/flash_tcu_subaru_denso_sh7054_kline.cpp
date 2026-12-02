@@ -10,6 +10,7 @@
  * grounded line gives that if the TCU input inverts, as on the 02 ECUs (RE_FINDINGS_9060013300.md cont. 5 / 6).
  */
 #include "flash_tcu_subaru_denso_sh7054_kline.h"
+#include "../read_page_check.h"
 #include "serial_port_actions.h"
 
 FlashTcuSubaruDensoSH7054Kline::FlashTcuSubaruDensoSH7054Kline(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -472,12 +473,18 @@ int FlashTcuSubaruDensoSH7054Kline::read_mem(uint32_t start_addr, uint32_t lengt
         output.append((uint8_t) chk_sum);
         received = serial->write_serial_data_echo_check(output);
         delay(10);
-        received = serial->read_serial_data(serial_read_extra_long_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_extra_long_timeout), serial_read_extra_long_timeout);
 
         if (received.length() > 5)
         {
             if ((uint8_t)received.at(0) == ((SUB_KERNEL_START_COMM >> 8) & 0xFF) && (uint8_t)received.at(1) == (SUB_KERNEL_START_COMM & 0xFF) && (uint8_t)received.at(4) == (SUB_KERNEL_READ_AREA | 0x40))
             {
+                QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize + 1), addr);
+                if (!page_error.isEmpty())
+                {
+                    emit LOG_E(page_error, true, true);
+                    return STATUS_ERROR;
+                }
                 received.remove(0, 5);
                 received.remove(received.length() - 1, 1);
                 mapdata.append(received);

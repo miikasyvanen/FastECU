@@ -1,4 +1,6 @@
 #include "flash_ecu_subaru_hitachi_sh72543r_can.h"
+#include "../read_page_check.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 //QT_CHARTS_USE_NAMESPACE
@@ -156,25 +158,32 @@ int FlashEcuSubaruHitachiSH72543rCan::connect_bootloader()
         return STATUS_ERROR;
     }
 
+    /*
+     * The probe is the write's RequestDownload (34 04 33 + window), not B7. The ECU is in one of three states:
+     *  - the application: 34 needs the programming session and the key, so it is refused and nothing changes;
+     *  - the on-board kernel in RAM (a write failed, the power stayed on): it answers 74 20 01 04 and only sets the window;
+     *  - the boot loop (a write failed and the ECU was power-cycled: the application markers at 0x6000 / 0x1FFFF2 are
+     *    missing, so the application is not started): it answers nothing but a 34, takes that one without session or key,
+     *    copies the kernel to RAM and jumps into it, which answers 74 20 01 04. B7 gets no answer there.
+     * (Read from the LF79100P / LF79002P / LF78001H / LF75300H boot code.)
+     */
     emit LOG_I("Checking if OBK is already running...", true, true);
-    output.clear();
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x07);
-    output.append((uint8_t)0xE0);
-    output.append((uint8_t)0xB7);
-    serial->write_serial_data_echo_check(output);
-    
-    delay(50);
-    received = serial->read_serial_data(serial_read_short_timeout);
-    if (received.length() > 6)
+    output = request_download_message();
+    if (!output.isEmpty())
     {
-        if ((uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0xB7 && (uint8_t)received.at(6) == 0x13)
+        serial->write_serial_data_echo_check(output);
+
+        delay(50);
+        received = serial->read_serial_data(serial_read_timeout);
+        if (received.length() > 5)
         {
-            emit LOG_I("OBK is active", true, true);
-            emit LOG_D("Response: " + parse_message_to_hex(output), true, true);
-            kernel_alive = true;
-            return STATUS_SUCCESS;
+            if ((uint8_t)received.at(4) == 0x74 && (uint8_t)received.at(5) == 0x20)
+            {
+                emit LOG_I("OBK is active", true, true);
+                emit LOG_D("Response: " + parse_message_to_hex(received), true, true);
+                kernel_alive = true;
+                return STATUS_SUCCESS;
+            }
         }
     }
 
@@ -383,6 +392,12 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
 
     uint32_t pagesize = 0x400;
 
+    if (kernel_alive)
+    {
+        emit LOG_E("The ECU is running its on-board kernel, not the original application, so it cannot be read. A write was interrupted: write a ROM to the ECU first.", true, true);
+        return STATUS_ERROR;
+    }
+
     // start and length come from the selected memory model (romsize): 2 MB for SH72543R, 2.5 MB for SH72544R
     if (length == 0)
         length = 0x200000;
@@ -542,19 +557,29 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
 
         
         serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(serial_read_timeout);
-        
-//        if ((uint8_t)received.at(3) != 0xE8)
-//        {
-//            emit LOG_I("Page data request failed!", true, true);
-//            return STATUS_ERROR;
-//        }
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_timeout), serial_read_timeout);
+
+        // The answer must be 63 and the whole page: an empty or short one used to be appended as it came, shifting the rest of the ROM
+        if (received.length() <= 4)
+        {
+            emit LOG_E(QString("Reading 0x%1: no answer from ECU").arg(addr, 0, 16), true, true);
+            return STATUS_ERROR;
+        }
+        if ((uint8_t)received.at(4) != 0x63)
+        {
+            emit LOG_E(QString("Reading 0x%1: wrong response from ECU: ").arg(addr, 0, 16) + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            return STATUS_ERROR;
+        }
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
 
         pagedata.clear();
-        if (received.length() > 4)
-            pagedata = received.remove(0, 5);
+        pagedata = received.remove(0, 5);
 
-        emit LOG_I("Received pagedata: " + parse_message_to_hex(pagedata), true, true);
         mapdata.append(pagedata);
 
         // don't count skipped first bytes //
@@ -652,10 +677,13 @@ int FlashEcuSubaruHitachiSH72543rCan::write_mem()
                    + " needs " + QString::number(rom_end) + " bytes. Nothing was erased.", true, true);
         return STATUS_ERROR;
     }
+    // The image must be exactly the memory model's size: a 2.5 MB SH72544R image under the 2 MB SH72543R model would
+    // otherwise have only its first 2 MB written.
     if ((uint32_t)filedata.length() != flashdevices[mcu_type_index].romsize)
     {
-        emit LOG_I("Note: ROM image size " + QString::number(filedata.length()) + " differs from model size "
-                   + QString::number(flashdevices[mcu_type_index].romsize), true, true);
+        emit LOG_E("ROM image is " + QString::number(filedata.length()) + " bytes, memory model " + QString(flashdevices[mcu_type_index].name)
+                   + " is " + QString::number(flashdevices[mcu_type_index].romsize) + " bytes. Pick the protocol of this ROM's ECU. Nothing was erased.", true, true);
+        return STATUS_ERROR;
     }
 
     QScopedArrayPointer<uint8_t> data_array(new uint8_t[filedata.length()]);
@@ -793,9 +821,23 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
         {
             output.append((uint8_t)(newdata[i + blockaddr] & 0xFF));
         }
-        serial->write_serial_data_echo_check(output);
-        delay(10);
-        received = serial->read_serial_data(serial_read_timeout);
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
+        {
+            PageWriteRetry::Options o;
+            o.sid = 0xB6;
+            o.address = blockaddr;
+            o.answer_ms = serial_read_timeout;
+            o.unit = "ECU";
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); delay(10); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
+        }
         
         //received = serial->read_serial_data(200, serial_read_short_timeout);
         //
@@ -890,12 +932,22 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
     {
         serial->write_serial_data_echo_check(output);
         received = serial->read_serial_data(serial_read_timeout);
+        // 7F 31 78 = response pending: the kernel is still summing the flash, the result follows (not asked again).
+        for (int i = 0; i < 30 && received.length() > 6 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x31 && (uint8_t)received.at(6) == 0x78; i++)
+            received = serial->read_serial_data(serial_read_timeout);
         if (received.length() > 6)
         {
             if ((uint8_t)received.at(4) == 0x71 && (uint8_t)received.at(5) == 0x01 && (uint8_t)received.at(6) == 0x02)
             {
                 emit LOG_I("Checksum verified...", true, true);
                 return STATUS_SUCCESS;
+            }
+            // 7F 31 22 is the kernel's "the flash does not add up to 0x5AA5" (routine 0x0202, LF79100P 0x319E /
+            // LF9F000R 0x313A): asking again cannot change it.
+            else if ((uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x31 && (uint8_t)received.at(6) == 0x22)
+            {
+                emit LOG_E("ROM checksum error: the flash does not add up (" + FileActions::parse_nrc_message(received.mid(4, received.length()-1)) + ")", true, true);
+                return STATUS_ERROR;
             }
             else
             {
@@ -917,176 +969,30 @@ int FlashEcuSubaruHitachiSH72543rCan::reflash_block(const uint8_t *newdata, cons
  *
  * @return success
  */
-int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
+/*
+ * The RequestDownload message (header included). The download window is the flashed block of the selected memory model:
+ * 0x006000 / 0x1FA000 for SH72543R (2 MB) and 0x006000 / 0x27A000 for SH72544R (2.5 MB). Address and length are sent as
+ * 3 bytes each (format 0x33). `length_override` (non-zero) asks for another length, for the flash size check in erase_mem.
+ *
+ * @return the message, empty when the memory model has no usable flash block
+ */
+QByteArray FlashEcuSubaruHitachiSH72543rCan::request_download_message(uint32_t length_override)
 {
     QByteArray output;
-    QByteArray received;
-    QByteArray seed;
-    QByteArray seed_key;
 
-    if (!serial->is_serial_port_open())
-    {
-        emit LOG_I("ERROR: Serial port is not open.", true, true);
-        return STATUS_ERROR;
-    }
-
-    output.clear();
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x07);
-    output.append((uint8_t)0xE0);
-    output.append((uint8_t)0x10);
-    output.append((uint8_t)0x43);
-    
-    serial->write_serial_data_echo_check(output);
-    delay(200);
-    received = serial->read_serial_data(serial_read_timeout);
-    
-
-    // On the 2.5 MB SH72544R a failed session change stops the write here, before seed/key and erase.
-    // The 2 MB path keeps its previous (lenient) behaviour.
-    bool strict = flashdevices[mcu_type_index].romsize > 0x200000;
-
-    if (received.length() > 5)
-    {
-        if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x43)
-        {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            if (strict)
-                return STATUS_ERROR;
-        }
-    }
-    else
-    {
-        emit LOG_E("No valid response from ECU", true, true);
-        if (strict)
-            return STATUS_ERROR;
-    }
-
-    emit LOG_I("Starting seed request...", true, true);
-
-    output.clear();
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x07);
-    output.append((uint8_t)0xE0);
-    output.append((uint8_t)0x27);
-    output.append((uint8_t)0x01);
-    
-    serial->write_serial_data_echo_check(output);
-    delay(200);
-    received = serial->read_serial_data(serial_read_timeout);
-    
-    if (received.length() > 9)
-    {
-        if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
-        {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-            return STATUS_ERROR;
-        }
-    }
-    else
-    {
-        emit LOG_E("No valid response from ECU", true, true);
-        
-        return STATUS_ERROR;
-    }
-
-    emit LOG_I("Seed request ok", true, true);
-
-    seed.clear();
-    seed.append(received.at(6));
-    seed.append(received.at(7));
-    seed.append(received.at(8));
-    seed.append(received.at(9));
-
-    seed_key = generate_can_seed_key(seed);
-
-    emit LOG_I("Sending seed key...", true, true);
-
-    output.clear();
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x07);
-    output.append((uint8_t)0xE0);
-    output.append((uint8_t)0x27);
-    output.append((uint8_t)0x02);
-    output.append(seed_key);
-
-    
-    serial->write_serial_data_echo_check(output);
-    delay(200);
-    received = serial->read_serial_data(serial_read_timeout);
-    
-    if (received.length() > 5)
-    {
-        if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
-        {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-            return STATUS_ERROR;
-        }
-    }
-    else
-    {
-        emit LOG_E("No valid response from ECU", true, true);
-        
-        return STATUS_ERROR;
-    }
-
-    emit LOG_I("Seed key ok", true, true);
-
-    emit LOG_I("Jumping to onboad kernel...", true, true);
-
-    output.clear();
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x07);
-    output.append((uint8_t)0xE0);
-    output.append((uint8_t)0x10);
-    output.append((uint8_t)0x42);
-    
-    serial->write_serial_data_echo_check(output);
-    delay(200);
-    received = serial->read_serial_data(serial_read_timeout);
-    
-
-    if (received.length() > 5)
-    {
-        if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x42)
-        {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-            return STATUS_ERROR;
-        }
-    }
-    else
-    {
-        emit LOG_E("No valid response from ECU", true, true);
-        
-        return STATUS_ERROR;
-    }
-
-    emit LOG_I("Settting flash start & length...", true, true);
-
-    // The download window is the flashed block of the selected memory model: 0x006000 / 0x1FA000 for SH72543R
-    // (2 MB, unchanged from the previous hard-coded values) and 0x006000 / 0x27A000 for SH72544R (2.5 MB).
-    // Address and length are sent as 3 bytes each (format 0x33).
     if (flashdevices[mcu_type_index].numblocks < 2)
     {
         emit LOG_E("Memory model has no flash block to write", true, true);
-        return STATUS_ERROR;
+        return output;
     }
     uint32_t dl_start = flashdevices[mcu_type_index].fblocks[1].start;
-    uint32_t dl_len = flashdevices[mcu_type_index].fblocks[1].len;
+    uint32_t dl_len = length_override ? length_override : flashdevices[mcu_type_index].fblocks[1].len;
     if (dl_start > 0xFFFFFF || dl_len > 0xFFFFFF)
     {
         emit LOG_E("Download window does not fit 3-byte address/length", true, true);
-        return STATUS_ERROR;
+        return output;
     }
 
-    output.clear();
     output.append((uint8_t)0x00);
     output.append((uint8_t)0x00);
     output.append((uint8_t)0x07);
@@ -1100,6 +1006,199 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
     output.append((uint8_t)((dl_len >> 16) & 0xFF));
     output.append((uint8_t)((dl_len >> 8) & 0xFF));
     output.append((uint8_t)(dl_len & 0xFF));
+    return output;
+}
+
+int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
+{
+    QByteArray output;
+    QByteArray received;
+    QByteArray seed;
+    QByteArray seed_key;
+
+    if (!serial->is_serial_port_open())
+    {
+        emit LOG_I("ERROR: Serial port is not open.", true, true);
+        return STATUS_ERROR;
+    }
+
+    // With the kernel already running (see connect_bootloader) the session change, the key and the jump are skipped:
+    // the kernel knows none of them.
+    if (!kernel_alive)
+    {
+        output.clear();
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x07);
+        output.append((uint8_t)0xE0);
+        output.append((uint8_t)0x10);
+        output.append((uint8_t)0x43);
+    
+        serial->write_serial_data_echo_check(output);
+        delay(200);
+        received = serial->read_serial_data(serial_read_timeout);
+    
+
+        // On the 2.5 MB SH72544R a failed session change stops the write here, before seed/key and erase.
+        // The 2 MB path keeps its previous (lenient) behaviour.
+        bool strict = flashdevices[mcu_type_index].romsize > 0x200000;
+
+        if (received.length() > 5)
+        {
+            if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x43)
+            {
+                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+                if (strict)
+                    return STATUS_ERROR;
+            }
+        }
+        else
+        {
+            emit LOG_E("No valid response from ECU", true, true);
+            if (strict)
+                return STATUS_ERROR;
+        }
+
+        emit LOG_I("Starting seed request...", true, true);
+
+        output.clear();
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x07);
+        output.append((uint8_t)0xE0);
+        output.append((uint8_t)0x27);
+        output.append((uint8_t)0x01);
+    
+        serial->write_serial_data_echo_check(output);
+        delay(200);
+        received = serial->read_serial_data(serial_read_timeout);
+    
+        if (received.length() > 9)
+        {
+            if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
+            {
+                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            
+                return STATUS_ERROR;
+            }
+        }
+        else
+        {
+            emit LOG_E("No valid response from ECU", true, true);
+        
+            return STATUS_ERROR;
+        }
+
+        emit LOG_I("Seed request ok", true, true);
+
+        seed.clear();
+        seed.append(received.at(6));
+        seed.append(received.at(7));
+        seed.append(received.at(8));
+        seed.append(received.at(9));
+
+        seed_key = generate_can_seed_key(seed);
+
+        emit LOG_I("Sending seed key...", true, true);
+
+        output.clear();
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x07);
+        output.append((uint8_t)0xE0);
+        output.append((uint8_t)0x27);
+        output.append((uint8_t)0x02);
+        output.append(seed_key);
+
+    
+        serial->write_serial_data_echo_check(output);
+        delay(200);
+        received = serial->read_serial_data(serial_read_timeout);
+    
+        if (received.length() > 5)
+        {
+            if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
+            {
+                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            
+                return STATUS_ERROR;
+            }
+        }
+        else
+        {
+            emit LOG_E("No valid response from ECU", true, true);
+        
+            return STATUS_ERROR;
+        }
+
+        emit LOG_I("Seed key ok", true, true);
+
+        emit LOG_I("Jumping to onboad kernel...", true, true);
+
+        output.clear();
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x07);
+        output.append((uint8_t)0xE0);
+        output.append((uint8_t)0x10);
+        output.append((uint8_t)0x42);
+    
+        serial->write_serial_data_echo_check(output);
+        delay(200);
+        received = serial->read_serial_data(serial_read_timeout);
+    
+
+        if (received.length() > 5)
+        {
+            if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x42)
+            {
+                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            
+                return STATUS_ERROR;
+            }
+        }
+        else
+        {
+            emit LOG_E("No valid response from ECU", true, true);
+        
+            return STATUS_ERROR;
+        }
+    }
+
+    /*
+     * The flash size of the ECU itself, before anything is erased. The kernel's 34 only sets the window and refuses one
+     * longer than its own flash (SH72543R: 0x1FA000, SH72544R: 0x27A000; read from the LF79100P / LF79002P / LF78001H /
+     * LF75300H / LF9F000R boot code). An SH72544R would take the 2 MB window, have only 0x6000..0x1FFFFF rewritten, keep
+     * its old top block (with the 0xAAAA marker the boot block checks) and start that mixed image. So a 2 MB write first
+     * asks for the 2.5 MB window: accepted = the ECU is an SH72544R, stop.
+     */
+    if (flashdevices[mcu_type_index].romsize == 0x200000)
+    {
+        emit LOG_I("Checking the flash size of the ECU...", true, true);
+        output = request_download_message(0x27A000);
+        if (output.isEmpty())
+            return STATUS_ERROR;
+        serial->write_serial_data_echo_check(output);
+        delay(200);
+        received = serial->read_serial_data(serial_read_timeout);
+        if (received.length() > 5 && (uint8_t)received.at(4) == 0x74 && (uint8_t)received.at(5) == 0x20)
+        {
+            emit LOG_E("This ECU has a 2.5 MB flash (Hitachi SH72544R), not the 2 MB SH72543R the selected protocol is for. Nothing was erased. "
+                       "Connect with sub_ecu_hitachi_sh72544r_can_2_5mb and a 2.5 MB ROM.", true, true);
+            return STATUS_ERROR;
+        }
+        if (!(received.length() > 5 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x34))
+        {
+            emit LOG_E("Could not check the flash size of the ECU. Nothing was erased.", true, true);
+            return STATUS_ERROR;
+        }
+    }
+
+    emit LOG_I("Settting flash start & length...", true, true);
+
+    output = request_download_message();
+    if (output.isEmpty())
+        return STATUS_ERROR;
     emit LOG_I("Request download: " + parse_message_to_hex(output.mid(4)), true, true);
 
     serial->write_serial_data_echo_check(output);
@@ -1109,6 +1208,12 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
 
     if (received.length() > 5)
     {
+        if (flashdevices[mcu_type_index].romsize > 0x200000 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x34)
+        {
+            emit LOG_E("The ECU refused the 2.5 MB flash window (" + FileActions::parse_nrc_message(received.mid(4, received.length()-1))
+                       + "): it is most likely a 2 MB SH72543R. Nothing was erased. Connect with sub_ecu_hitachi_sh72543r_can and a 2 MB ROM.", true, true);
+            return STATUS_ERROR;
+        }
         if ((uint8_t)received.at(4) != 0x74 || (uint8_t)received.at(5) != 0x20)
         {
             emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);

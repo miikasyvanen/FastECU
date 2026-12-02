@@ -1,4 +1,5 @@
 #include "flash_tcu_subaru_hitachi_m32r_kline.h"
+#include "../read_page_check.h"
 #include "serial_port_actions.h"
 
 FlashTcuSubaruHitachiM32rKline::FlashTcuSubaruHitachiM32rKline(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -407,17 +408,24 @@ int FlashTcuSubaruHitachiM32rKline::connect_bootloader()
         msg = QString("ROM read addr: %1 length: %2").arg(curr_addr).arg(block_len).toUtf8();
         emit LOG_I(msg, true, true);
 
-        for (loop_ctr = 0; loop_ctr < 5; loop_ctr++)
+        // Up to 5 tries for an E0 answer with the whole block and a right checksum byte; a block that never comes stops the read
+        // (it used to be left out, shifting the rest of the ROM)
+        bool block_ok = false;
+        for (loop_ctr = 0; loop_ctr < 5 && !block_ok; loop_ctr++)
         {
+            if (kill_process)
+                return STATUS_ERROR;
             received = send_sid_a0_block_read(curr_addr, block_len - 1);
-            if (received.length() > 5) break;
+            block_ok = received.length() == (int)(5 + block_len + 1) && (uint8_t)received.at(4) == 0xE0 && ReadPageCheck::ssm_sum_ok(received);
         }
 
-        if (received.length() > 5)
+        if (!block_ok)
         {
-            received.remove(0, 5);
-            mapdata.append(received, (received.length() - 1));
+            emit LOG_E(QString("Reading 0x%1: no valid answer from TCU after 5 tries (last: %2 bytes)").arg(curr_addr, 0, 16).arg(received.length()), true, true);
+            return STATUS_ERROR;
         }
+        received.remove(0, 5);
+        mapdata.append(received, (received.length() - 1));
 
         curr_addr += block_len;
     }
@@ -574,17 +582,24 @@ int FlashTcuSubaruHitachiM32rKline::read_a0_ram(uint32_t start_addr, uint32_t le
         msg = QString("ROM read addr: %1 length: %2").arg(curr_addr).arg(block_len).toUtf8();
         emit LOG_I(msg, true, true);
 
-        for (loop_ctr = 0; loop_ctr < 5; loop_ctr++)
+        // Up to 5 tries for an E0 answer with the whole block and a right checksum byte; a block that never comes stops the read
+        // (it used to be left out, shifting the rest of the ROM)
+        bool block_ok = false;
+        for (loop_ctr = 0; loop_ctr < 5 && !block_ok; loop_ctr++)
         {
+            if (kill_process)
+                return STATUS_ERROR;
             received = send_sid_a0_block_read(curr_addr, block_len - 1);
-            if (received.length() > 5) break;
+            block_ok = received.length() == (int)(5 + block_len + 1) && (uint8_t)received.at(4) == 0xE0 && ReadPageCheck::ssm_sum_ok(received);
         }
 
-        if (received.length() > 5)
+        if (!block_ok)
         {
-            received.remove(0, 5);
-            mapdata.append(received, (received.length() - 1));
+            emit LOG_E(QString("Reading 0x%1: no valid answer from TCU after 5 tries (last: %2 bytes)").arg(curr_addr, 0, 16).arg(received.length()), true, true);
+            return STATUS_ERROR;
         }
+        received.remove(0, 5);
+        mapdata.append(received, (received.length() - 1));
 
         curr_addr += block_len;
     }

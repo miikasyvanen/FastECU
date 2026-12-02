@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_denso_sh7058_can_diesel.h"
+#include "../read_page_check.h"
 #include "serial_port_actions.h"
 
 FlashEcuSubaruDensoSH7058CanDiesel::FlashEcuSubaruDensoSH7058CanDiesel(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -854,13 +855,19 @@ int FlashEcuSubaruDensoSH7058CanDiesel::read_mem(uint32_t start_addr, uint32_t l
         serial->write_serial_data_echo_check(output);
         //
         //delay(10);
-        received = serial->read_serial_data(serial_read_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_timeout), serial_read_timeout);
         //
 
         if (received.length() > 8)
         {
             if ((uint8_t)received.at(4) == ((SUB_KERNEL_START_COMM >> 8) & 0xFF) && (uint8_t)received.at(5) == (SUB_KERNEL_START_COMM & 0xFF) && (uint8_t)received.at(8) == (SUB_KERNEL_READ_AREA | 0x40))
             {
+                QString page_error = ReadPageCheck::page_length_error(received, (int)(9 + pagesize), addr);
+                if (!page_error.isEmpty())
+                {
+                    emit LOG_E(page_error, true, true);
+                    return STATUS_ERROR;
+                }
                 received.remove(0, 9);
                 mapdata.append(received);
             }

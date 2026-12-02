@@ -1,4 +1,5 @@
 #include "flash_tcu_subaru_denso_sh705x_can.h"
+#include "../read_page_check.h"
 #include "serial_port_actions.h"
 
 FlashTcuSubaruDensoSH705xCan::FlashTcuSubaruDensoSH705xCan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -1388,7 +1389,7 @@ int FlashTcuSubaruDensoSH705xCan::read_mem(uint32_t start_addr, uint32_t length)
         serial->write_serial_data_echo_check(output);
         //
         //delay(10);
-        received = serial->read_serial_data(serial_read_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_timeout), serial_read_timeout);
         //
 
         if (received.length() > 8)
@@ -1407,6 +1408,12 @@ int FlashTcuSubaruDensoSH705xCan::read_mem(uint32_t start_addr, uint32_t length)
             return STATUS_ERROR;
         }
 
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(9 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
         received.remove(0, 9);
         mapdata.append(received);
 
