@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 #include "serial_port_actions.h"
+#include <QScopedValueRollback>
 
 void MainWindow::kline_listener()
 {
@@ -31,6 +32,8 @@ void MainWindow::canbus_listener()
 
 bool MainWindow::ecu_init()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return ecu_init_complete;
     if (serial->is_serial_port_open())
     {
         if (!ecu_init_complete)
@@ -290,6 +293,16 @@ void MainWindow::ssm_can_init()
 
 void MainWindow::log_ssm_values()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
+    if (terminal_active || terminal_requested || log_send_active || logparams_read_active || logging_request_active) return;
+    send_log_request();
+    queue_terminal_handover();
+}
+
+void MainWindow::send_log_request()
+{
+    QScopedValueRollback<bool> sending(log_send_active, true);
     QByteArray output;
     QByteArray received;
     bool ok = false;
@@ -345,9 +358,11 @@ void MainWindow::log_ssm_values()
 
 void MainWindow::read_log_serial_data()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     QByteArray received;
 
-    if (!logparams_read_active)
+    if (!terminal_active && !terminal_requested && !log_send_active && !logparams_read_active)
     {
         logparams_read_active = true;
         //emit LOG_D("Read logger data from ECU", true, true);
@@ -356,24 +371,27 @@ void MainWindow::read_log_serial_data()
         else
         {
             int loop_count = 0;
-            while (received.length() < 3 && loop_count < 100)
+            while (!terminal_requested && received.length() < 3 && loop_count < 100)
             {
                 received.append(serial->read_serial_data(10));
                 loop_count++;
             }
             //emit LOG_D("Header data" << parse_message_to_hex(received), true, true);
             loop_count = 0;
-            while (((uint8_t)received.at(0) != 0x80 || (uint8_t)received.at(1) != 0xf0 || (uint8_t)received.at(2) != 0x10) && loop_count < 200)
+            while (!terminal_requested && received.length() >= 3 &&
+                   ((uint8_t)received.at(0) != 0x80 || (uint8_t)received.at(1) != 0xf0 || (uint8_t)received.at(2) != 0x10) && loop_count < 200)
             {
                 received.remove(0, 1);
                 received.append(serial->read_serial_data(50));
                 loop_count++;
             }
-            received.append(serial->read_serial_data(50));
-            received.append(serial->read_serial_data(100));
+            if (!terminal_requested && received.length() >= 3)
+                received.append(serial->read_serial_data(50));
+            if (!terminal_requested && received.length() >= 3)
+                received.append(serial->read_serial_data(100));
         }
 
-        if (received.length() > 6 && (uint8_t)received.at(4) == 0xe8)
+        if (!terminal_requested && received.length() > 6 && (uint8_t)received.at(4) == 0xe8)
         {
             received.remove(0, 5);
             received.remove(received.length() - 1, 1);
@@ -386,6 +404,7 @@ void MainWindow::read_log_serial_data()
         }
 
         logparams_read_active = false;
+        queue_terminal_handover();
     }
 }
 

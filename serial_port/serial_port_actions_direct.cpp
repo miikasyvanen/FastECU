@@ -3,6 +3,12 @@
 // PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
 
 #include "serial_port_actions_direct.h"
+#include <QDir>
+#include <QThread>
+#include <QEventLoop>
+#include <QEvent>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
 
 SerialPortActionsDirect::SerialPortActionsDirect(QObject *parent)
     : QObject(parent)
@@ -105,13 +111,22 @@ QByteArray SerialPortActionsDirect::five_baud_init(QByteArray output)
         SBYTE_ARRAY OutputMsg;
 
         unsigned char BytePtr[20];
+#if defined(_WIN32)
+        memset(BytePtr, 0, sizeof(BytePtr));
+        if (output.isEmpty() || output.size() > int(sizeof(BytePtr)))
+            return response;
+#endif
 
         memset(&InputMsg, 0, sizeof(InputMsg));
         memset(&OutputMsg, 0, sizeof(OutputMsg));
 
         InputMsg.NumOfBytes = 1;
         InputMsg.BytePtr = BytePtr;
+#if defined(_WIN32)
+        OutputMsg.NumOfBytes = j2534->usesBridge() ? sizeof(BytePtr) : 0;
+#else
         OutputMsg.NumOfBytes = 0;
+#endif
         OutputMsg.BytePtr = BytePtr;
 
         for (int i = 0; i < output.length(); i++)
@@ -123,6 +138,10 @@ QByteArray SerialPortActionsDirect::five_baud_init(QByteArray output)
             reportJ2534Error();
             return response;
         }
+#if defined(_WIN32)
+        if (OutputMsg.NumOfBytes > sizeof(BytePtr))
+            return response;
+#endif
         for (unsigned long i = 0; i < OutputMsg.NumOfBytes; i++)
             response.append(OutputMsg.BytePtr[i]);
     }
@@ -425,72 +444,63 @@ QStringList SerialPortActionsDirect::check_serial_ports()
 }
 
 #if defined(_WIN32) || defined(WIN32) || defined(_WIN64) || defined(WIN64)
-    #if defined(_WIN64) || defined(WIN64)
-        #define REGISTRY_FORMAT QSettings::Registry64Format
-    #else
-        #define REGISTRY_FORMAT QSettings::Registry32Format
-    #endif
-//Find first connected device
-//TODO find all devices
-QStringList SerialPortActionsDirect::check_j2534_devices(QMap<QString, QString> installed_drivers)
-{
-    bool j2534DeviceFound = false;
-    QStringList j2534_devices;
-    int driver_count = 0;
-    for (const QString &vendor : installed_drivers.keys())
-    {
-        driver_count++;
-        j2534->disable();
-        //close_j2534_serial_port();
-        QString j2534DllName = installed_drivers[vendor];
-        emit LOG_D("Testing for " + j2534DllName, true, true);
-        j2534->setDllName(j2534DllName.toLocal8Bit().data());
-        if (j2534->init())
-        {
-            emit LOG_D(j2534DllName + " init successfull", true, true);
-            //0 means no error
-            if (!j2534->PassThruOpen(NULL, &devID))
-            {
-                emit LOG_D("Successfully opened " + QString::number(devID) + " / " + vendor + " / " + j2534DllName, true, true);
-                j2534_devices.append(vendor);
-                j2534DeviceFound = true;
-                j2534->PassThruClose(devID);
-            }
-            else
-                emit LOG_E(QString::number(devID) + " / " + vendor + " device not connected", true, true);
-        }
-        else
-            emit LOG_D(j2534DllName + " not found", true, true);
-        if (j2534DeviceFound)
-            break;
-    }
-    emit LOG_D("Tested installed drivers: " + QString::number(driver_count), true, true);
-
-    return j2534_devices;
-}
-
 QMap<QString, QString> SerialPortActionsDirect::getAllJ2534DriversNames()
 {
-    QSettings registry("HKEY_LOCAL_MACHINE\\SOFTWARE\\PassThruSupport.04.04", REGISTRY_FORMAT);
     QMap<QString, QString> drivers_map;
-    emit LOG_D("Found installed drivers: ", true, false);
-    for (const QString &i : registry.childGroups())
-    {
-        QString vendor = i;
-        //emit LOG_D("J2534 Drivers: " + vendor, true, true);
-        vendor.replace("\\", "/");
-        QString dllName = registry.value(i+"/FunctionLibrary").toString();
-        drivers_map[vendor] = dllName;
-        emit LOG_D(dllName + ", ", false, false);
-    }
-    emit LOG_D(" ", false, true);
+    const auto addDrivers = [&](QSettings::Format format, const QString &arch) {
+        QSettings registry("HKEY_LOCAL_MACHINE\\SOFTWARE\\PassThruSupport.04.04", format);
+        for (const QString &key : registry.childGroups()) {
+            QString name = key;
+            name.replace("\\", "/");
+            QString dll = registry.value(key + "/FunctionLibrary").toString().trimmed();
+            if (dll.startsWith('"') && dll.endsWith('"')) dll = dll.mid(1, dll.size() - 2);
+            if (!dll.isEmpty() && !QDir::isAbsolutePath(QDir::fromNativeSeparators(dll))) continue;
+            if (dll.isEmpty())
+                continue;
+            // Resolve a 32-bit registration's System32 alias to the real x86 directory.
+#if defined(_WIN64)
+            if (format == QSettings::Registry32Format) {
+                wchar_t systemDir[MAX_PATH], wowDir[MAX_PATH];
+                const UINT systemLength = GetSystemDirectoryW(systemDir, MAX_PATH);
+                const UINT wowLength = GetSystemWow64DirectoryW(wowDir, MAX_PATH);
+                if (systemLength && systemLength < MAX_PATH && wowLength && wowLength < MAX_PATH) {
+                    const QString prefix = QDir::fromNativeSeparators(QString::fromWCharArray(systemDir)) + "/";
+                    const QString normal = QDir::fromNativeSeparators(dll);
+                    if (normal.startsWith(prefix, Qt::CaseInsensitive))
+                        dll = QDir::toNativeSeparators(QString::fromWCharArray(wowDir) + "/" + normal.mid(prefix.size()));
+                }
+            }
+#endif
+            // Same name in both views: retain each distinct path, not just the last one.
+            if (drivers_map.contains(name)) {
+                if (drivers_map.value(name).compare(dll, Qt::CaseInsensitive) == 0)
+                    continue;
+                name += " [" + arch + "]";
+                while (drivers_map.contains(name))
+                    name += "_";
+            }
+            drivers_map.insert(name, dll);
+            emit LOG_D("J2534 " + arch + ": " + name + " -> " + dll, true, true);
+        }
+    };
+#if defined(_WIN64)
+    addDrivers(QSettings::Registry64Format, "x64");
+#endif
+    addDrivers(QSettings::Registry32Format, "x86");
     return drivers_map;
 }
 #endif
 
 QString SerialPortActionsDirect::open_serial_port()
 {
+    if (j2534_read_active || serial_port_list.isEmpty())
+        return {};
     emit LOG_D("Serial port = " + serial_port_list.join(", "), true, true);
+    if (checked_release_failed)
+    {
+        emit LOG_E(tr("Previous adapter release failed; resolve the driver error and restart FastECU."), true, true);
+        return {};
+    }
     //QString serial_port_text = serial_port_list.at(1);
 #if defined Q_OS_UNIX
     serial_port = serial_port_prefix_linux + serial_port_list.at(0);
@@ -514,35 +524,18 @@ QString SerialPortActionsDirect::open_serial_port()
 
         J2534_is_denso_dsti = serial_port.contains("DST-i");
 
-        //QMap<QString, QString> user_j2534_drivers; // Local drivers in software folder
 #if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
-        QString localDllName;
-        QString installedDllName;
-
-        QStringList dllName = installed_drivers.value(serial_port).split("\\");
-        localDllName = dllName.at(dllName.count() - 1);
-        installedDllName = installed_drivers.value(serial_port);
-        emit LOG_D("Local DLL Name: " + localDllName, true, true);
-        emit LOG_D("Installed DLL Name: " + installedDllName, true, true);
-
-        QMap<QString, QString> user_j2534_drivers;
-
-        emit LOG_D("Opening device: " + serial_port, true, true);
-        QStringList j2534_driver;
-        user_j2534_drivers[serial_port] = localDllName;
-        j2534_driver = check_j2534_devices(user_j2534_drivers);
-        user_j2534_drivers[serial_port] = installedDllName;
-        if (j2534_driver.isEmpty())
-            j2534_driver = check_j2534_devices(user_j2534_drivers);
-        if (!j2534_driver.isEmpty())
-            j2534->setDllName(j2534_driver.at(0).toLocal8Bit().data());
-        else
-            emit LOG_D("Initializing interface failed!", true, true);
+        // Use the selected registered path, never a same-named DLL from the CWD.
+        const QString installedDllName = installed_drivers.value(serial_port);
+        long result = STATUS_ERROR;
+        if (!installedDllName.isEmpty()) {
+            emit LOG_D("Opening J2534: " + installedDllName, true, true);
+            j2534->setDllName(installedDllName.toLocal8Bit().constData());
+            result = init_j2534_connection();
+        }
+#else
+        long result = init_j2534_connection();
 #endif
-        long result;
-
-        emit LOG_D("Testing j2534 interface, please wait...", true, true);
-        result = init_j2534_connection();
 
         if (result == STATUS_SUCCESS)
         {
@@ -557,6 +550,10 @@ QString SerialPortActionsDirect::open_serial_port()
             emit LOG_D("J2534: Failed to open interface!", true, true);
             use_openport2_adapter = false;
             reset_connection();
+#if defined(_WIN32)
+            if (installed_drivers.contains(serial_port))
+                return {};
+#endif
         }
     }
     if (!use_openport2_adapter && openedSerialPort != serial_port)
@@ -610,8 +607,164 @@ QString SerialPortActionsDirect::open_serial_port()
     return openedSerialPort;
 }
 
+QString SerialPortActionsDirect::checked_open_error(const QString &stage, long status)
+{
+    QString message = stage + tr(" failed (J2534 status 0x%1).").arg(static_cast<unsigned long>(status), 0, 16);
+    if (status == ERR_DEVICE_IN_USE || status == ERR_CHANNEL_IN_USE)
+        message += tr(" Adapter is in use. Close the application using it and retry.");
+    else if (status == ERR_DEVICE_NOT_CONNECTED)
+        message += tr(" Adapter is not connected.");
+    else
+        message += tr(" Adapter unavailable; check the driver, cable and other applications.");
+    char detail[512] = {};
+    if (j2534->PassThruGetLastError(detail) == STATUS_NOERROR && detail[0])
+    {
+        detail[sizeof(detail) - 1] = 0;
+        message += " " + QString::fromLocal8Bit(detail);
+    }
+    return message;
+}
+
+bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
+{
+    error.clear();
+    if (serial_port_list.size() != 1 || serial_port_list.first().isEmpty())
+    {
+        error = tr("Select one interface.");
+        return false;
+    }
+    if (checked_release_failed)
+    {
+        error = tr("Previous adapter release failed. Resolve the driver error and restart FastECU before retrying.");
+        return false;
+    }
+    if (is_serial_port_open() || J2534_open_ok)
+    {
+        error = tr("An interface connection is already active.");
+        return false;
+    }
+    const QString selected = serial_port_list.first();
+#if defined Q_OS_WIN32
+    serial_port = serial_port_prefix_win + selected;
+    const bool j2534Selected = installed_drivers.contains(serial_port);
+#else
+    serial_port = serial_port_prefix_linux + selected.section(" - ", 0, 0);
+    const bool j2534Selected = selected.section(" - ", 1, 1) == "OpenPort 2.0";
+#endif
+    if (j2534Selected)
+    {
+        J2534_is_denso_dsti = serial_port.contains("DST-i");
+#if defined Q_OS_WIN32
+        const QByteArray dll = installed_drivers.value(serial_port).toLocal8Bit();
+        // The current native J2534 wrapper has a fixed 256-byte path buffer.
+        if (dll.isEmpty() || dll.size() >= 256 || dll.contains('\0'))
+        {
+            error = tr("Invalid registered J2534 library path.");
+            return false;
+        }
+        j2534->disable();
+        j2534->setDllName(dll.constData());
+#else
+        // The OS serial open acquires the OpenPort on Linux. No plain serial fallback.
+        if (j2534->open_serial_port(serial_port) != serial_port)
+        {
+            error = tr("OpenPort could not be opened (possibly in use or permission denied).");
+            return false;
+        }
+#endif
+        if (!j2534->init())
+        {
+            error = tr("Unable to load the selected J2534 driver.");
+#if defined Q_OS_UNIX
+            j2534->close_serial_port();
+#else
+            j2534->disable();
+#endif
+            return false;
+        }
+        // This is the actual acquisition, not an open/close availability probe.
+        unsigned long acquiredID = 0;
+        long status = j2534->PassThruOpen(nullptr, &acquiredID);
+        if (status != STATUS_NOERROR)
+        {
+            error = checked_open_error("PassThruOpen", status);
+#if defined Q_OS_UNIX
+            j2534->close_serial_port();
+#else
+            j2534->disable();
+#endif
+            // No device ID was acquired, so do not call PassThruClose/Disconnect.
+            return false;
+        }
+        devID = acquiredID;
+        J2534_open_ok = true;
+        const bool can = is_can_connection || is_iso15765_connection;
+        const int connectResult = can ? set_j2534_can(&status) : set_j2534_iso9141(&status);
+        if (connectResult == STATUS_SUCCESS)
+        {
+            J2534_connect_ok = true;
+            const int timingResult = can ? set_j2534_can_timings() : set_j2534_iso9141_timings();
+            if (timingResult == STATUS_SUCCESS)
+            {
+                const int filterResult = can ? set_j2534_can_filters() : set_j2534_iso9141_filters();
+                if (filterResult == STATUS_SUCCESS)
+                {
+                    use_openport2_adapter = true;
+                    J2534_init_ok = true;
+                    j2534->J2534_init_ok = true;
+                    openedSerialPort = serial_port;
+                    return true;
+                }
+                error = tr("J2534 filter configuration failed; no diagnostic exchange started.");
+            }
+            else error = tr("J2534 timing configuration failed; no diagnostic exchange started.");
+        }
+        else error = checked_open_error("PassThruConnect", status);
+        // Only release the handles actually acquired above.
+        if (!release_serial_port_checked()) error += tr(" Adapter release failed; resolve the driver error before retrying.");
+        return false;
+    }
+    if (is_can_connection || is_iso15765_connection)
+    {
+        error = tr("CAN requires a compatible J2534 interface.");
+        return false;
+    }
+    // A generic serial port is acquired once. QSerialPort reports open/permission errors.
+#if defined Q_OS_WIN32
+    serial_port = serial_port_prefix_win + selected.section(" - ", 0, 0);
+#endif
+    const QSignalBlocker block(serial); // do not run the legacy reset slot during open
+    serial->setPortName(serial_port);
+    serial->setBaudRate(serial_port_baudrate.toInt());
+    serial->setDataBits(QSerialPort::Data8);
+    serial->setStopBits(QSerialPort::OneStop);
+    serial->setParity(static_cast<QSerialPort::Parity>(serial_port_parity));
+    serial->setFlowControl(QSerialPort::NoFlowControl);
+    if (!serial->open(QIODevice::ReadWrite))
+    {
+        error = tr("Serial interface unavailable (possibly in use): ") + serial->errorString();
+        return false;
+    }
+    use_openport2_adapter = false;
+    openedSerialPort = serial_port;
+    return true;
+}
+
+bool SerialPortActionsDirect::release_serial_port_checked()
+{
+    // A guarded/no-op reset must not be mistaken for successful release.
+    if (checked_release_failed) return false;
+    last_release_ok = false;
+    reset_connection();
+    const bool released = last_release_ok && !is_serial_port_open();
+    if (!released) checked_release_failed = true;
+    return released;
+}
+
 void SerialPortActionsDirect::reset_connection()
 {
+    if (j2534_read_active)
+        return;
     close_j2534_serial_port();
     close_serial_port();
     delay(250);
@@ -619,6 +772,8 @@ void SerialPortActionsDirect::reset_connection()
 
 void SerialPortActionsDirect::close_serial_port()
 {
+    if (j2534_read_active)
+        return;
     if (serial->isOpen())
     {
         serial->close();
@@ -628,11 +783,15 @@ void SerialPortActionsDirect::close_serial_port()
 
 void SerialPortActionsDirect::close_j2534_serial_port()
 {
-    if (j2534->is_serial_port_open())
+    if (j2534_read_active)
+        return;
+    if (J2534_open_ok || j2534->is_serial_port_open())
     {
-        bool j2534_disconnect_ok = false;
+        // The terminal records partial acquisition. Never disconnect a channel
+        // that failed to open. Preserve the legacy close path for other callers.
+        bool j2534_disconnect_ok = J2534_open_ok && !J2534_connect_ok;
         bool j2534_close_ok = false;
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; !j2534_disconnect_ok && i < (J2534_open_ok ? 1 : 5); i++)
         {
             if (!j2534->PassThruDisconnect(chanID))
             {
@@ -645,7 +804,7 @@ void SerialPortActionsDirect::close_j2534_serial_port()
             emit LOG_D("J2534 interface disconnect failed!", true, true);
         else
             emit LOG_D("J2534 interface disconnected succesfully!", true, true);
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < (J2534_open_ok ? 1 : 5); i++)
         {
             if (!j2534->PassThruClose(devID))
             {
@@ -658,7 +817,15 @@ void SerialPortActionsDirect::close_j2534_serial_port()
             emit LOG_D("J2534 interface close failed!", true, true);
         else
             emit LOG_D("J2534 interface closed succesfully!", true, true);
+        last_release_ok = j2534_disconnect_ok && j2534_close_ok;
     }
+    else last_release_ok = true;
+#if defined Q_OS_UNIX
+    // Close only our OS serial handle, including incomplete initialization.
+    if (j2534->is_serial_port_open()) j2534->close_serial_port();
+#else
+    if (J2534_open_ok) j2534->disable();
+#endif
     use_openport2_adapter = false;
     J2534_open_ok = false;
     J2534_get_version_ok = false;
@@ -668,10 +835,10 @@ void SerialPortActionsDirect::close_j2534_serial_port()
     J2534_init_ok = false;
     j2534->J2534_init_ok = false;
     openedSerialPort.clear();
-    char dllName[256];
+    char dllName[256] = {};
     j2534->getDllName(dllName);
     delete j2534;
-    delay(100);
+    // Install the replacement before pumping events: no dangling driver pointer.
     j2534 = new J2534();
     j2534->setDllName(dllName);
 #if defined Q_OS_UNIX
@@ -680,6 +847,7 @@ void SerialPortActionsDirect::close_j2534_serial_port()
     QObject::connect(j2534, &J2534::LOG_I, this, &SerialPortActionsDirect::LOG_I);
     QObject::connect(j2534, &J2534::LOG_D, this, &SerialPortActionsDirect::LOG_D);
 #endif
+    delay(100);
 }
 
 QByteArray SerialPortActionsDirect::set_error()
@@ -918,6 +1086,80 @@ QByteArray SerialPortActionsDirect::write_serial_data_echo_check(QByteArray outp
     return STATUS_SUCCESS;
 }
 
+// One prepared frame per checked send. No implicit transport header or retry.
+bool SerialPortActionsDirect::write_serial_frame_checked(const QByteArray &frame)
+{
+    if (!is_serial_port_open() || frame.isEmpty() || frame.size() > PASSTHRU_MSG_DATA_SIZE)
+        return false;
+    if (use_openport2_adapter && (!J2534_open_ok || !J2534_connect_ok)) return false;
+    if (is_can_connection && (frame.size() < 5 || frame.size() > 12)) return false;
+    if (is_iso15765_connection && (frame.size() < 5 || frame.size() > 4099)) return false;
+#if defined(_WIN32)
+    if (use_openport2_adapter)
+    {
+        PASSTHRU_MSG msg = {};
+        msg.ProtocolID = protocol;
+        msg.DataSize = static_cast<unsigned long>(frame.size());
+        if (is_can_connection || is_iso15765_connection) msg.TxFlags = can_id_flag();
+        if (is_iso15765_connection) msg.TxFlags |= ISO15765_FRAME_PAD;
+        for (int i = 0; i < frame.size(); ++i)
+            msg.Data[i] = static_cast<unsigned char>(frame.at(i));
+        unsigned long count = 1;
+        const unsigned long timeout = is_iso15765_connection && frame.size() > 11 ? 1000UL : 100UL;
+        return j2534->PassThruWriteMsgs(chanID, &msg, &count, timeout) == STATUS_NOERROR && count == 1;
+    }
+#endif
+    if (!use_openport2_adapter)
+    {
+        // The legacy error slot resets the entire connection synchronously.
+        // Terminal owns error handling until the current I/O returns.
+        const QSignalBlocker block(serial);
+        const auto written = serial->write(frame);
+        return written == frame.size() && is_serial_port_open();
+    }
+    // The legacy Linux OpenPort API does not expose confirmed delivery.
+    write_serial_data_echo_check(frame);
+    return is_serial_port_open();
+}
+
+bool SerialPortActionsDirect::read_serial_frame_checked(uint16_t timeout, QByteArray &frame)
+{
+    frame.clear();
+    if (!is_serial_port_open()) return false;
+    if (use_openport2_adapter && (!J2534_open_ok || !J2534_connect_ok)) return false;
+#if defined(_WIN32)
+    if (use_openport2_adapter)
+    {
+        PASSTHRU_MSG msg = {};
+        unsigned long count = 1;
+        const long status = j2534->PassThruReadMsgs(chanID, &msg, &count, timeout);
+        if (status == ERR_TIMEOUT || status == ERR_BUFFER_EMPTY) return true;
+        if (status != STATUS_NOERROR || count > 1 || msg.DataSize > sizeof(msg.Data)) return false;
+        if (!count) return true;
+        if (msg.RxStatus & (TX_MSG_TYPE | TX_DONE | START_OF_MESSAGE)) return true;
+        if (msg.ProtocolID != protocol || (msg.RxStatus & (ISO15765_PADDING_ERROR | RX_BREAK))) return false;
+        if (is_can_connection && (msg.DataSize < 5 || msg.DataSize > 12)) return false;
+        if (is_iso15765_connection && (msg.DataSize < 5 || msg.DataSize > 4099)) return false;
+        frame = QByteArray(reinterpret_cast<const char *>(msg.Data), static_cast<int>(msg.DataSize));
+        return is_serial_port_open();
+    }
+#endif
+    if (use_openport2_adapter)
+        frame = read_serial_data(timeout);
+    else
+    {
+        // A short, bounded serial read. The terminal assembles addressed frames
+        // across polls instead of using the legacy parser's fixed SSM addresses.
+        // In particular, TimeoutError is normal here, not a legacy reset trigger.
+        const QSignalBlocker block(serial);
+        if (!serial->bytesAvailable() && timeout) serial->waitForReadyRead(timeout);
+        if (serial->error() != QSerialPort::NoError && serial->error() != QSerialPort::TimeoutError)
+            return false;
+        frame = serial->read(PASSTHRU_MSG_DATA_SIZE);
+    }
+    return is_serial_port_open();
+}
+
 QByteArray SerialPortActionsDirect::append_ssm_header(QByteArray output)
 {
     uint8_t chk_sum = 0;
@@ -1010,7 +1252,17 @@ int SerialPortActionsDirect::write_j2534_data(QByteArray output)
         // Indicate that the PASSTHRU_MSG array contains just a single message.
         NumMsgs = 1;
 
+#if defined(_WIN32)
+        const long status = j2534->PassThruWriteMsgs(chanID, &txmsg, &NumMsgs, 100);
+        if (status != STATUS_NOERROR || NumMsgs != 1)
+        {
+            emit LOG_E("J2534 write failed: status=" + QString::number(status), true, true);
+            reportJ2534Error();
+            return STATUS_ERROR;
+        }
+#else
         j2534->PassThruWriteMsgs(chanID, &txmsg, &NumMsgs, 100);
+#endif
         //emit LOG_D("Data sent: " + parse_message_to_hex(output);
 
         output.remove(0, txMsgLen);
@@ -1081,7 +1333,86 @@ bool SerialPortActionsDirect::get_is_tx_done()
 
 QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
 {
-    PASSTHRU_MSG rxmsg;
+#if defined(_WIN32)
+    if (j2534_read_active)
+        return {};
+    if (responsive_j2534_reads && is_iso15765_connection && !is_can_connection)
+    {
+        QScopedValueRollback<bool> readGuard(j2534_read_active, true);
+        // Keep the synchronous transport contract (one read at a time), but
+        // dispatch paint/timer events during short waits. Do not dispatch user
+        // commands while an IPC transaction is still in flight.
+        const auto idle = []() {
+            if (QCoreApplication::instance() &&
+                QThread::currentThread() == QCoreApplication::instance()->thread())
+            {
+                // Do not run timers or queued transport slots with an IPC
+                // request in flight. Handle only widget updates and paint.
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+                MSG msg;
+                if (PeekMessageW(&msg, nullptr, WM_PAINT, WM_PAINT, PM_REMOVE))
+                    DispatchMessageW(&msg);
+            }
+        };
+        const auto betweenReads = []() {
+            if (QCoreApplication::instance() &&
+                QThread::currentThread() == QCoreApplication::instance()->thread())
+                QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents |
+                                                QEventLoop::ExcludeSocketNotifiers, 1);
+        };
+        QElapsedTimer timer;
+        timer.start();
+        const unsigned long sliceMs = 50;
+        bool first = true;
+        for (;;)
+        {
+            const auto remaining = static_cast<qint64>(timeout) - timer.elapsed();
+            if (!first && remaining <= 0)
+                return {};
+            first = false;
+            const auto slice = remaining <= 0 ? 0UL :
+                qMin(sliceMs, static_cast<unsigned long>(remaining));
+            PASSTHRU_MSG message = {};
+            unsigned long count = 1;
+            const auto before = timer.elapsed();
+            const long status = j2534->PassThruReadMsgs(chanID, &message, &count, slice, idle);
+            betweenReads();
+            if (status == STATUS_NOERROR && count > 1)
+            {
+                emit LOG_E("J2534 read: invalid message count", true, true);
+                return {};
+            }
+            if (status == STATUS_NOERROR && count == 1)
+            {
+                if (message.DataSize > sizeof(message.Data))
+                {
+                    emit LOG_E("J2534 read: invalid message size", true, true);
+                    return {};
+                }
+                // Notification/echo frames are not diagnostic responses. A
+                // fresh driver call uses only the remaining overall budget.
+                if (!(message.RxStatus & (TX_DONE | START_OF_MESSAGE | TX_MSG_TYPE)) && message.DataSize)
+                {
+                    // Do not drop an already received frame because IPC or OS
+                    // scheduling consumed a few milliseconds beyond the slice.
+                    return QByteArray(reinterpret_cast<const char *>(message.Data),
+                                      static_cast<int>(message.DataSize));
+                }
+            }
+            else if (status != STATUS_NOERROR && status != ERR_TIMEOUT && status != ERR_BUFFER_EMPTY)
+            {
+                emit LOG_E("J2534 read error: " + QString::number(status), true, true);
+                return {};
+            }
+            if (!timeout || timer.elapsed() >= static_cast<qint64>(timeout))
+                return {};
+            // Some drivers return BUFFER_EMPTY immediately. Avoid spinning.
+            if (timer.elapsed() == before)
+                QThread::msleep(1);
+        }
+    }
+#endif
+    PASSTHRU_MSG rxmsg = {};
     unsigned long numRxMsg;
     QByteArray received;
 
@@ -1093,7 +1424,11 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
     if(j2534->PassThruReadMsgs(chanID, &rxmsg, &numRxMsg, timeout))
         goto exit;
 
+#if defined(_WIN32)
+    if (numRxMsg == 1 && rxmsg.DataSize <= sizeof(rxmsg.Data))
+#else
     if (numRxMsg)
+#endif
     {
         //dump_msg(&rxmsg);
 
@@ -1107,10 +1442,22 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             if (rxmsg.RxStatus & TX_DONE){
                 rxmsg.DataSize = 0;
                 rxmsg.Data[0] = 0x00;
+#if defined(_WIN32)
+                numRxMsg = 1;
+                if (j2534->PassThruReadMsgs(chanID, &rxmsg, &numRxMsg, timeout) || numRxMsg != 1 || rxmsg.DataSize > sizeof(rxmsg.Data))
+                    goto exit;
+#else
                 j2534->PassThruReadMsgs(chanID, &rxmsg, &numRxMsg, timeout);
+#endif
             }
             if (rxmsg.RxStatus & START_OF_MESSAGE){
+#if defined(_WIN32)
+                numRxMsg = 1;
+                if (j2534->PassThruReadMsgs(chanID, &rxmsg, &numRxMsg, timeout) || numRxMsg != 1 || rxmsg.DataSize > sizeof(rxmsg.Data))
+                    goto exit;
+#else
                 j2534->PassThruReadMsgs(chanID, &rxmsg, &numRxMsg, timeout);
+#endif
             }
             if (rxmsg.RxStatus & RX_MSG_END_IND){
             }
@@ -1227,11 +1574,18 @@ int SerialPortActionsDirect::init_j2534_connection()
     if (!j2534->init())
     {
         emit LOG_E("INIT: Can't load J2534 DLL.", true, true);
+#if defined(_WIN32)
+        emit LOG_E(QString::fromLocal8Bit(j2534->getLastError()), true, true);
+#endif
         return STATUS_ERROR;
     }
     else
     {
+#if defined(_WIN32)
+        emit LOG_D(j2534->usesBridge() ? "INIT: J2534 x86 helper ready." : "INIT: Native J2534 DLL loaded.", true, true);
+#else
         emit LOG_D("INIT: J2534 DLL loaded.", true, true);
+#endif
     }
 
     devID++;
@@ -1260,12 +1614,18 @@ int SerialPortActionsDirect::init_j2534_connection()
     if (j2534->PassThruReadVersion(strApiVersion, strDllVersion, strFirmwareVersion, devID))
     {
         reportJ2534Error();
+#if defined(_WIN32)
+        j2534->PassThruClose(devID);
+#endif
         return STATUS_ERROR;
     }
 
     if (!get_serial_num(strSerial))
     {
         reportJ2534Error();
+#if defined(_WIN32)
+        j2534->PassThruClose(devID);
+#endif
         return STATUS_ERROR;
     }
 
@@ -1274,6 +1634,22 @@ int SerialPortActionsDirect::init_j2534_connection()
     emit LOG_D("Device Firmware Version: " + QString(strFirmwareVersion), true, true);
     emit LOG_D("Device Serial Number: " + parse_message_to_hex(strSerial), true, true);
 
+#if defined(_WIN32)
+    // A helper failure must not be reported as a ready channel.
+    const bool can = is_iso15765_connection || is_can_connection;
+    const int connected = can ? set_j2534_can() : set_j2534_iso9141();
+    if (connected != STATUS_SUCCESS) {
+        j2534->PassThruClose(devID);
+        return STATUS_ERROR;
+    }
+    if ((can ? set_j2534_can_timings() : set_j2534_iso9141_timings()) != STATUS_SUCCESS ||
+        (can ? set_j2534_can_filters() : set_j2534_iso9141_filters()) != STATUS_SUCCESS) {
+        j2534->PassThruDisconnect(chanID);
+        j2534->PassThruClose(devID);
+        return STATUS_ERROR;
+    }
+    emit LOG_D(is_iso15765_connection ? "ISO15765 init ready" : (can ? "CAN init ready" : "K-Line init ready"), true, true);
+#else
     // Create J2534 to device connections
     if (is_iso15765_connection)
     {
@@ -1296,6 +1672,8 @@ int SerialPortActionsDirect::init_j2534_connection()
         set_j2534_iso9141_filters();
         emit LOG_D("K-Line init ready", true, true);
     }
+
+#endif
 
     return STATUS_SUCCESS;
 }
@@ -1323,7 +1701,7 @@ unsigned long SerialPortActionsDirect::can_id_flag()
     return 0;
 }
 
-int SerialPortActionsDirect::set_j2534_can()
+int SerialPortActionsDirect::set_j2534_can(long *connectionStatus)
 {
     if (is_can_connection)
     {
@@ -1350,9 +1728,11 @@ int SerialPortActionsDirect::set_j2534_can()
         emit LOG_D("Using standard 11-bit CAN identifiers", true, true);
     baudrate = can_speed.toUInt();
     // use ISO9141_NO_CHECKSUM to disable checksumming on both tx and rx messages
-    if (j2534->PassThruConnect(devID, protocol, flags, baudrate, &chanID))
+    const long status = j2534->PassThruConnect(devID, protocol, flags, baudrate, &chanID);
+    if (connectionStatus) *connectionStatus = status;
+    if (status != STATUS_NOERROR)
     {
-        reportJ2534Error();
+        if (!connectionStatus) reportJ2534Error();
         return STATUS_ERROR;
     }
     else
@@ -1408,14 +1788,15 @@ int SerialPortActionsDirect::set_j2534_can_filters()
     PASSTHRU_MSG msgMask, msgPattern, msgFlow;
     unsigned long msgId;
 
-    j2534->PassThruIoctl(chanID, CLEAR_MSG_FILTERS, NULL, NULL);
+    if (!J2534_open_ok)
+        j2534->PassThruIoctl(chanID, CLEAR_MSG_FILTERS, NULL, NULL);
 
     if (is_can_connection)
     {
         emit LOG_D("Set CAN filters", true, true);
         txmsg.ProtocolID = protocol;
         txmsg.RxStatus = 0;
-        txmsg.TxFlags = CAN_29BIT_ID;
+        txmsg.TxFlags = can_id_flag();
         txmsg.Timestamp = 0;
         txmsg.DataSize = 4;
         txmsg.ExtraDataIndex = 0;
@@ -1475,7 +1856,7 @@ int SerialPortActionsDirect::set_j2534_can_filters()
     return STATUS_SUCCESS;
 }
 
-int SerialPortActionsDirect::set_j2534_iso9141()
+int SerialPortActionsDirect::set_j2534_iso9141(long *connectionStatus)
 {
     baudrate = serial_port_baudrate.toUInt();
 
@@ -1511,9 +1892,11 @@ int SerialPortActionsDirect::set_j2534_iso9141()
     }
 
     // use ISO9141_NO_CHECKSUM to disable checksumming on both tx and rx messages
-    if (j2534->PassThruConnect(devID, protocol, flags, baudrate, &chanID))
+    const long status = j2534->PassThruConnect(devID, protocol, flags, baudrate, &chanID);
+    if (connectionStatus) *connectionStatus = status;
+    if (status != STATUS_NOERROR)
     {
-        reportJ2534Error();
+        if (!connectionStatus) reportJ2534Error();
         return STATUS_ERROR;
     }
     else
@@ -1628,7 +2011,7 @@ int SerialPortActionsDirect::set_j2534_iso9141_filters()
 
 void SerialPortActionsDirect::reportJ2534Error()
 {
-    char err[512];
+    char err[512] = {};
     j2534->PassThruGetLastError(err);
     emit LOG_D("J2534 error: " + (QString)err, true, true);
 }

@@ -1,7 +1,9 @@
 //#include "file_actions.h"
 #include "error_codes.h"
+#include <QTemporaryFile>
 
 #include <cstring>
+#include "rom_checksum_profile.h"
 
 FileActions::FileActions(QWidget *parent)
     : QWidget(parent)
@@ -843,6 +845,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                         //emit LOG_D("Add new vehicle", true, true);
                         configValues->flash_protocol_id.append(QString::number(id));//car_model.attribute("id","No id"));
                         configValues->flash_protocol_alias.append(" ");
+                        configValues->flash_protocol_original_alias.append(" ");
                         configValues->flash_protocol_make.append(" ");
                         configValues->flash_protocol_model.append(" ");
                         configValues->flash_protocol_version.append(" ");
@@ -900,7 +903,11 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                                 {
                                     if (flash_protocol_protocol_name.at(i) == configValues->flash_protocol_protocol_name.at(index))
                                     {
-                                        configValues->flash_protocol_alias.replace(index, flash_protocol_alias.at(i));
+                                        configValues->flash_protocol_original_alias.replace(index, flash_protocol_alias.at(i));
+                                        // Hitachi's EcuFlash family alias requires MCU and image size,
+                                        // not the first matching vehicle. Defer only these methods.
+                                        configValues->flash_protocol_alias.replace(index, QString::fromStdString(
+                                            rom_checksum_profile::definitionAliases(flash_protocol_alias.at(i).toStdString())));
                                         configValues->flash_protocol_ecu.replace(index, flash_protocol_ecu.at(i));
                                         configValues->flash_protocol_mcu.replace(index, flash_protocol_mcu.at(i));
                                         configValues->flash_protocol_mode.replace(index, flash_protocol_mode.at(i));
@@ -1598,128 +1605,16 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
     return mapper;
 }
 
-QString FileActions::parse_hex_ecuid(uint8_t byte)
-{
-    QString ecuid_byte;
-    unsigned char chars[] = "0123456789ABCDEF";
-
-    ecuid_byte = (QChar)chars[(byte >> 4) & 0xF];
-    ecuid_byte.append((QChar)chars[(byte >> 0) & 0xF]);
-    //emit LOG_D("Constructed byte: " + ecuid_byte;
-
-    return ecuid_byte;
-}
-
 FileActions::EcuCalDefStructure *FileActions::parse_ecuid_ecuflash_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii)
 {
     Q_UNUSED(is_ascii)
-    ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
-    QString cal_id_ascii;
-    QString cal_id_hex;
-
-    bool bStatus = false;
-    bool cal_id_ascii_confirmed = false;
-    bool cal_id_hex_confirmed = false;
-
-    //emit LOG_D("Parse EcuFlash def files " + ecuCalDef->RomId;
-
-    for (int i = 0; i < configValues->ecuflash_def_cal_id.length(); i++)
-    {
-        cal_id_ascii.clear();
-        cal_id_hex.clear();
-        int addr = configValues->ecuflash_def_cal_id_addr.at(i).toUInt(&bStatus, 16);
-        int ecuid_length = configValues->ecuflash_def_cal_id.at(i).length();
-        for (int j = addr; j < addr + ecuid_length; j++)
-        {
-            if (ecuCalDef->FullRomData.length() > addr + ecuid_length)
-            {
-                uint8_t byte = (uint8_t)ecuCalDef->FullRomData.at(j);
-                if (cal_id_hex.length() < ecuid_length)
-                    cal_id_hex.append(parse_hex_ecuid(byte));
-                cal_id_ascii.append((QChar)byte);
-            }
-        }
-
-        if (cal_id_ascii == configValues->ecuflash_def_cal_id.at(i))
-            cal_id_ascii_confirmed = true;
-        if (cal_id_hex == configValues->ecuflash_def_cal_id.at(i))
-            cal_id_hex_confirmed = true;
-
-        //emit LOG_D("EcuFlash cal id: " + i + " " + configValues->ecuflash_def_cal_id.at(i) + " -> " + cal_id_ascii + " -> " + cal_id_hex;
-
-        if (cal_id_ascii_confirmed)
-        {
-            emit LOG_D("EcuFlash cal id " + cal_id_ascii + " found", true, true);
-            ecuCalDef->RomId = cal_id_ascii;
-            break;
-        }
-        if (cal_id_hex_confirmed)
-        {
-            emit LOG_D("EcuFlash cal id " + cal_id_hex + "found", true, true);
-            ecuCalDef->RomId = cal_id_hex;
-            break;
-        }
-    }
-    //emit LOG_D("Parse EcuFlash def files no ID found... " + ecuCalDef->RomId;
-
-    return ecuCalDef;
+    return identify_definition(ecuCalDef,false);
 }
 
 FileActions::EcuCalDefStructure *FileActions::parse_ecuid_romraider_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii)
 {
     Q_UNUSED(is_ascii)
-    ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
-    QString cal_id_ascii;
-    QString cal_id_hex;
-
-    bool bStatus = false;
-    bool cal_id_ascii_confirmed = false;
-    bool cal_id_hex_confirmed = false;
-
-    //emit LOG_D("Parse RomRaider def files " + ecuCalDef->RomId;
-
-    for (int i = 0; i < configValues->romraider_def_cal_id.length(); i++)
-    {
-        cal_id_ascii.clear();
-        cal_id_hex.clear();
-        int addr = configValues->romraider_def_cal_id_addr.at(i).toUInt(&bStatus, 16);
-        int ecuid_length = configValues->romraider_def_cal_id.at(i).length();
-        for (int j = addr; j < addr + ecuid_length; j++)
-        {
-            if (ecuCalDef->FullRomData.length() > addr + ecuid_length)
-            {
-                uint8_t byte = (uint8_t)ecuCalDef->FullRomData.at(j);
-                if (cal_id_hex.length() < ecuid_length)
-                    cal_id_hex.append(parse_hex_ecuid(byte));
-                cal_id_ascii.append((QChar)byte);
-            }
-        }
-
-        if (cal_id_ascii == configValues->romraider_def_cal_id.at(i))
-            cal_id_ascii_confirmed = true;
-        if (cal_id_hex == configValues->romraider_def_cal_id.at(i))
-            cal_id_hex_confirmed = true;
-
-        //emit LOG_D("RomRaider cal id: " + i + " " + configValues->romraider_def_cal_id.at(i) + " -> " + cal_id_ascii + " -> " + cal_id_hex;
-
-        if (cal_id_ascii_confirmed)
-        {
-            emit LOG_D("RomRaider cal id " + cal_id_ascii + " found", true, true);
-            ecuCalDef->RomId = cal_id_ascii;
-            break;
-        }
-        if (cal_id_hex_confirmed)
-        {
-            emit LOG_D("RomRaider cal id " + cal_id_hex + " found", true, true);
-            ecuCalDef->RomId = cal_id_hex;
-            break;
-        }
-    }
-    //emit LOG_D("Parse RomRaider def files no ID found... " + ecuCalDef->RomId;
-
-    return ecuCalDef;
+    return identify_definition(ecuCalDef,true);
 }
 
 FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(FileActions::EcuCalDefStructure *ecuCalDef)
@@ -1813,8 +1708,6 @@ FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(File
         checksum_module.remove(0, 3);
         checksum_module.insert(0, "checksum");
 
-        configValues->ecuflash_def_filename.append(filename);
-
         QXmlStreamWriter stream(&file);
         file.resize(0);
         stream.setAutoFormatting(true);
@@ -1828,13 +1721,6 @@ FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(File
         {
             if (ecuCalDef->DefHeaderNames.at(i) != "include" && ecuCalDef->DefHeaderNames.at(i) != "notes")
             {
-                if(ecuCalDef->DefHeaderNames.at(i) == "internalidstring")
-                    configValues->ecuflash_def_cal_id.append(lineEditList.at(i)->text());
-                if(ecuCalDef->DefHeaderNames.at(i) == "internalidaddress")
-                    configValues->ecuflash_def_cal_id_addr.append(lineEditList.at(i)->text());
-                if(ecuCalDef->DefHeaderNames.at(i) == "ecuid")
-                    configValues->ecuflash_def_ecu_id.append(lineEditList.at(i)->text());
-
                 emit LOG_D(lineEditList.at(i)->text(), true, true);
                 stream.writeTextElement(ecuCalDef->RomInfoNames.at(i), lineEditList.at(i)->text());
                 index++;
@@ -1848,6 +1734,7 @@ FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(File
         stream.writeEndElement();
 
         file.close();
+        index_definition_file(configValues,filename,false);
     }
 
     return ecuCalDef;
@@ -2029,8 +1916,6 @@ FileActions::EcuCalDefStructure *FileActions::use_existing_definition_for_rom(Fi
         checksum_module.remove(0, 3);
         checksum_module.insert(0, "checksum");
 
-        configValues->ecuflash_def_filename.append(filename);
-
         QXmlStreamWriter stream(&file);
         file.resize(0);
 
@@ -2043,13 +1928,6 @@ FileActions::EcuCalDefStructure *FileActions::use_existing_definition_for_rom(Fi
         int index = 0;
         for (int i = 0; i < headerData.length(); i+=2)
         {
-            if(headerData.at(i) == "internalidstring")
-                configValues->ecuflash_def_cal_id.append(lineEditList.at(index)->text());
-            if(headerData.at(i) == "internalidaddress")
-                configValues->ecuflash_def_cal_id_addr.append(lineEditList.at(index)->text());
-            if(headerData.at(i) == "ecuid")
-                configValues->ecuflash_def_ecu_id.append(lineEditList.at(index)->text());
-
             if (headerData.at(i) != "include" && headerData.at(i) != "notes")
             {
                 emit LOG_D(lineEditList.at(index)->text(), true, true);
@@ -2071,6 +1949,7 @@ FileActions::EcuCalDefStructure *FileActions::use_existing_definition_for_rom(Fi
         stream.writeEndElement();
 
         file.close();
+        index_definition_file(configValues,filename,false);
     }
 
     return ecuCalDef;
@@ -2109,6 +1988,85 @@ static QString rom_raw_value_text(const QByteArray &rom, uint32_t address, int s
     return QString::number(raw);
 }
 
+// Shared by the legacy parsers and any replacement definition resolver.
+// No global selected-protocol values participate in this inspection.
+static void inspect_hitachi_checksum_profile(FileActions::EcuCalDefStructure &cal,
+                                             const FileActions::ConfigValuesStructure &cfg)
+{
+    using namespace rom_checksum_profile;
+    const QString originalMethod = cal.RomInfo.value(FileActions::FlashMethod);
+    cal.definitionFlashMethod.clear();
+    cal.definitionChecksumModule.clear();
+    cal.checksumProfileProtocol.clear();
+    cal.checksumProfileAlgorithm.clear();
+    cal.checksumProfileAtOpen.clear();
+    if (!knownMethod(originalMethod.trimmed().toStdString()))
+        return;
+    if (!cal.use_ecuflash_definition && !cal.use_romraider_definition) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (no linked definition)");
+        return;
+    }
+    cal.definitionFlashMethod = originalMethod.trimmed();
+    cal.definitionChecksumModule = cal.RomInfo.value(FileActions::ChecksumModule).trimmed();
+
+    // Restore the existing transport alias resolution for the deferred family.
+    // EcuFlash historically takes the first match; RomRaider takes the last.
+    // This contribution deliberately does not change automatic transport
+    // selection or write admission. The checksum profile uses the raw XML.
+    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i) {
+        if (cfg.flash_protocol_original_alias.value(i).split(',').contains(originalMethod)) {
+            cal.RomInfo.replace(FileActions::FlashMethod, cfg.flash_protocol_protocol_name.at(i));
+            if (!cal.use_romraider_definition)
+                break;
+        }
+    }
+    const auto size = std::size_t(cal.FullRomData.size());
+    const auto *bytes = cal.FullRomData.constData();
+    if (cal.RomId.isEmpty() || cal.RomId != cal.RomInfo.value(FileActions::XmlId) ||
+        !matchesIdentity(bytes, size,
+                         cal.RomInfo.value(FileActions::InternalIdAddress).trimmed().toStdString(),
+                         cal.RomInfo.value(FileActions::InternalIdString).trimmed().toStdString())) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (ROM identity mismatch)");
+        return;
+    }
+    const auto *p = resolve(cal.RomInfo.value(FileActions::Make).trimmed().toLower().toStdString(),
+                            cal.definitionFlashMethod.toStdString(),
+                            cal.RomInfo.value(FileActions::MemModel).trimmed().toStdString(),
+                            cal.definitionChecksumModule.toStdString(), size);
+    if (!p) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (conflicting XML method, MCU, checksum module or ROM size)");
+        return;
+    }
+    cal.checksumProfileProtocol = QString::fromLatin1(p->protocol);
+    cal.checksumProfileAlgorithm = QObject::tr("BE16 sum [0x%1, 0x%2), target 0x5AA5")
+        .arg(qulonglong(p->start), 0, 16).arg(qulonglong(p->size), 0, 16);
+    const auto result = inspect(*p, bytes, size);
+    if (result.state == State::InvalidLayout) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (invalid ROM markers)");
+        return;
+    }
+    cal.checksumProfileAtOpen = QObject::tr("%1 (0x%2)")
+        .arg(result.state == State::Pass ? QObject::tr("PASS") : QObject::tr("FAIL"))
+        .arg(result.sum, 4, 16, QLatin1Char('0'));
+
+    std::vector<ProtocolEntry> entries;
+    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i)
+        entries.push_back({cfg.flash_protocol_protocol_name.at(i).toStdString(),
+                           cfg.flash_protocol_make.value(i).trimmed().toLower().toStdString(),
+                           cfg.flash_protocol_mcu.value(i).trimmed().toStdString(),
+                           cfg.flash_protocol_checksum.value(i).trimmed().toStdString()});
+    const auto status = registration(*p, entries);
+    if (status == Registration::OfflineOnly) {
+        cal.checksumProfileAtOpen += QObject::tr("; offline only (no factory Hitachi SH7059 transport)");
+    } else if (status == Registration::Missing) {
+        cal.checksumProfileAtOpen += QObject::tr("; protocol not registered");
+    } else if (status == Registration::Conflict) {
+        cal.checksumProfileAtOpen += QObject::tr("; protocol metadata conflict");
+    }
+    if (cal.RomInfo.value(FileActions::FlashMethod) != cal.checksumProfileProtocol)
+        cal.checksumProfileAtOpen += QObject::tr("; legacy flash method differs (not a write check)");
+}
+
 FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString filename)
 {
     ConfigValuesStructure *configValues = &ConfigValuesStruct;
@@ -2123,9 +2081,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     QStringList ecu_id_addr_list;
     QStringList ecu_id_length_list;
     QString selected_id_addr;
-    bool id_is_ascii = false;
-
-    bool bStatus = false;
 
     for (int i = 0; i < configValues->flash_protocol_id.length(); i++)
     {
@@ -2156,7 +2111,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
 
             if (filename.isEmpty()){
                 QMessageBox::information(this, tr("Calibration file"), "No file selected");
-                free(ecuCalDef);
                 return NULL;
             }
 
@@ -2172,12 +2126,24 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
             return NULL;
         }
         ecuCalDef->FullRomData = file.readAll();
+        if (file.error() != QFileDevice::NoError || ecuCalDef->FullRomData.isEmpty())
+        {
+            QMessageBox::warning(this, tr("Calibration file"), tr("Unable to read a non-empty ROM file."));
+            return nullptr;
+        }
     }
     else
     {
         QDir().mkpath(configValues->calibration_files_directory);
-        emit LOG_D("Save file to: " + configValues->calibration_files_directory + "read.bin", true, true);
-        save_subaru_rom_file(ecuCalDef, configValues->calibration_files_directory + "read.bin");
+        // Preserve the automatic raw readback backup without overwriting an earlier read.
+        QTemporaryFile backup(QDir(configValues->calibration_files_directory).filePath("read-XXXXXX.bin"));
+        if (backup.open() && backup.write(ecuCalDef->FullRomData) == ecuCalDef->FullRomData.size() && backup.flush())
+        {
+            backup.setAutoRemove(false);
+            emit LOG_D("Raw readback backup: " + backup.fileName(), true, true);
+        }
+        else
+            QMessageBox::warning(this, tr("Calibration file"), tr("Automatic readback backup failed. Save the open ROM manually."));
 
         if (filename == "")
         {
@@ -2192,54 +2158,9 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     }
 
     def_map_index = 0;
-
     ecuCalDef->use_ecuflash_definition = false;
     ecuCalDef->use_romraider_definition = false;
-
-    if ((configValues->primary_definition_base == "ecuflash"  || configValues->use_romraider_definitions != "enabled") && configValues->ecuflash_definition_files_directory.length())
-    {
-        if (configValues->use_ecuflash_definitions == "enabled")
-        {
-            parse_ecuid_ecuflash_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId != "")
-            {
-                //emit LOG_D("Parse EcuFlash def files (primary) " + ecuCalDef->RomId;
-                read_ecuflash_ecu_def(ecuCalDef, ecuCalDef->RomId);
-                parse_ecuflash_def_scalings(ecuCalDef);
-            }
-        }
-        if (!ecuCalDef->use_ecuflash_definition && configValues->use_romraider_definitions == "enabled")
-        {
-            parse_ecuid_romraider_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId != "")
-            {
-                //emit LOG_D("Parse RomRaider def files (secondary) " + ecuCalDef->RomId;
-                read_romraider_ecu_def(ecuCalDef, ecuCalDef->RomId);
-            }
-        }
-    }
-    else if (configValues->primary_definition_base == "romraider" && configValues->romraider_definition_files.length())
-    {
-        if (configValues->use_romraider_definitions == "enabled")
-        {
-            parse_ecuid_romraider_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId !="")
-            {
-                //emit LOG_D("Parse RomRaider def files (primary) " + ecuCalDef->RomId;
-                read_romraider_ecu_def(ecuCalDef, ecuCalDef->RomId);
-            }
-        }
-        if(!ecuCalDef->use_romraider_definition && configValues->use_ecuflash_definitions == "enabled")
-        {
-            parse_ecuid_ecuflash_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId !="")
-            {
-                //emit LOG_D("Parse EcuFlash def files (secondary) " + ecuCalDef->RomId;
-                read_ecuflash_ecu_def(ecuCalDef, ecuCalDef->RomId);
-                parse_ecuflash_def_scalings(ecuCalDef);
-            }
-        }
-    }
+    load_calibration_definition(ecuCalDef);
 
     if (!ecuCalDef->use_romraider_definition && !ecuCalDef->use_ecuflash_definition)
     {
@@ -2297,6 +2218,10 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
         }
     }
 
+    inspect_hitachi_checksum_profile(*ecuCalDef, *configValues);
+    if (!ecuCalDef->checksumProfileAtOpen.isEmpty())
+        emit LOG_I(tr("Hitachi checksum on open: %1").arg(ecuCalDef->checksumProfileAtOpen), true, true);
+
     QString checksum_module = ecuCalDef->RomInfo.at(FlashMethod);
     checksum_module.remove(0, 3);
     checksum_module.insert(0, "checksum");
@@ -2340,17 +2265,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     ecuCalDef->FileSize = QString::number(ecuCalDef->FullRomData.length());
     ecuCalDef->RomInfo.replace(FileSize, QString::number(ecuCalDef->FullRomData.length() / 1024) + "kb");
 
-    const uint romSize = (uint)ecuCalDef->FullRomData.length();
-    for (int i = 0; i < ecuCalDef->NameList.length(); i++)
-    {
-        if (ecuCalDef->AddressList.at(i).toUInt() > romSize || ecuCalDef->XScaleAddressList.at(i).toUInt() > romSize || ecuCalDef->YScaleAddressList.at(i).toUInt() > romSize)
-        {
-            QMessageBox::warning(this, tr("File size error"), "Error in expected ROM size!");
-            ecuCalDef->NameList.clear();
-            return ecuCalDef;
-        }
-    }
-
     QByteArray padding;
     padding.clear();
     if (ecuCalDef->RomInfo.at(FlashMethod).startsWith("sub_ecu_denso_mc68hc16y5_02") && ecuCalDef->FileSize.toUInt() < 190 * 1024)
@@ -2360,8 +2274,65 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     }
     //emit LOG_D("QByteArray size = " + ecuCalDef->FullRomData.length(), true, true);
 
+    refresh_calibration_values(ecuCalDef);
+    return ecuCalDef;
+}
+
+// A conservative overlap test for the existing linear map decoder. An invalid or
+// unrecognised layout is never skipped. The legacy WRX02 path keeps a full refresh.
+static bool rom_range_may_overlap(const QString &addressText, const QString &startText,
+                                  const QString &intervalText, quint64 count, int width,
+                                  qint64 first, qint64 end, qint64 romSize)
+{
+    if (end < 0 || first < 0 || first >= end || romSize < 0) return true;
+    bool addressOk = false, startOk = false, intervalOk = false;
+    const quint64 address = addressText.toULongLong(&addressOk, 16);
+    const quint64 start = startText.toULongLong(&startOk, 16);
+    const quint64 interval = intervalText.toULongLong(&intervalOk, 16);
+    if (!addressOk || !startOk || !intervalOk || !start || !interval || !count || width <= 0) return true;
+    const quint64 size = quint64(romSize);
+    if (address > size || quint64(width) > size - address) return true;
+    const quint64 maxCell = (size - address - width) / width;
+    if (start - 1 > maxCell || count - 1 > (maxCell - (start - 1)) / interval) return true;
+    const quint64 low = address + (start - 1) * width;
+    const quint64 high = low + (count - 1) * interval * width + width;
+    return low < quint64(end) && high > quint64(first);
+}
+
+static int rom_storage_width(const QString &type)
+{
+    if (type == "uint16" || type == "int16") return 2;
+    if (type == "uint24" || type == "int24") return 3;
+    if (type == "uint32" || type == "int32" || type == "float") return 4;
+    if (type == "uint8" || type == "int8") return 1;
+    return 0;
+}
+
+static bool rom_map_may_overlap(const FileActions::EcuCalDefStructure *cal, int i, qint64 first, qint64 end)
+{
+    if (end < 0 || cal->RomInfo.value(FileActions::FlashMethod) == "wrx02" ||
+        cal->RomInfo.value(FileActions::FlashMethod).startsWith("sub_ecu_denso_mc68hc16y5_02") ||
+        cal->TypeList.value(i) == "Switch") return true;
+    const qint64 size = cal->FullRomData.size();
+    const quint64 x = cal->XSizeList.value(i).toUInt();
+    const quint64 y = cal->YSizeList.value(i).toUInt();
+    if (cal->StorageTypeList.value(i) == "bloblist")
+        return rom_range_may_overlap(cal->AddressList.value(i), "1", "1", 1,
+                                     cal->SelectionsValueList.value(i).split(',').value(0).size() / 2, first, end, size);
+    if (rom_range_may_overlap(cal->AddressList.value(i), cal->StartPosList.value(i), cal->IntervalList.value(i),
+                              x * y, rom_storage_width(cal->StorageTypeList.value(i)), first, end, size)) return true;
+    if (x > 1 && !cal->XScaleTypeList.value(i).startsWith("Static") &&
+        rom_range_may_overlap(cal->XScaleAddressList.value(i), cal->XScaleStartPosList.value(i), cal->XScaleIntervalList.value(i),
+                              x, rom_storage_width(cal->XScaleStorageTypeList.value(i)), first, end, size)) return true;
+    return y > 1 && rom_range_may_overlap(cal->YScaleAddressList.value(i), cal->YScaleStartPosList.value(i), cal->YScaleIntervalList.value(i),
+                                          y, rom_storage_width(cal->YScaleStorageTypeList.value(i)), first, end, size);
+}
+
+void FileActions::refresh_calibration_values(EcuCalDefStructure *ecuCalDef, qint64 first, qint64 end)
+{
+    bool bStatus = false;
     int storagesize = 0;
-    QString storagetype = 0;
+    QString storagetype;
     QString mapData;
 
     uint32_t startPos = 0;
@@ -2370,6 +2341,7 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
 
     for (int i = 0; i < ecuCalDef->NameList.length(); i++)
     {
+        if (!rom_map_may_overlap(ecuCalDef, i, first, end)) continue;
         storagesize = 1;
         storagetype = ecuCalDef->StorageTypeList.at(i);
         if (storagetype == "uint16" || storagetype == "int16")
@@ -2384,6 +2356,12 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
             storagesize = ecuCalDef->SelectionsValueList.at(i).split(",").at(0).length() / 2;
             uint8_t dataByte = 0;
             uint32_t byteAddress = ecuCalDef->AddressList.at(i).toUInt(&bStatus,16);
+            if (!bStatus || byteAddress > (quint64)ecuCalDef->FullRomData.size() ||
+                (quint64)storagesize > (quint64)ecuCalDef->FullRomData.size() - byteAddress)
+            {
+                ecuCalDef->MapData.replace(i, QString());
+                continue;
+            }
             for (int k = 0; k < storagesize; k++)
             {
                 dataByte = (uint8_t)ecuCalDef->FullRomData.at(byteAddress + k);
@@ -2475,13 +2453,7 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
         }
     }
 
-    if (ecuCalDef == NULL)
-    {
-        QMessageBox::warning(this, tr("Calibration file"), "Unable to find definition for selected calibration file with ECU ID: " + selected_id + ".");
-        return NULL;
-    }
-
-    return ecuCalDef;
+    // No XML, padding, protocol selection or file I/O in a view refresh.
 }
 
 FileActions::EcuCalDefStructure *FileActions::save_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString filename)
@@ -2506,7 +2478,7 @@ FileActions::EcuCalDefStructure *FileActions::save_subaru_rom_file(FileActions::
     return 0;
 }
 
-FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef)
+FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel)
 {
     ConfigValuesStructure *configValues = &ConfigValuesStruct;
 
@@ -2539,11 +2511,13 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
         msgBox.setText("WARNING! No definition file linked to selected ROM, checksums are not calculated!\n\n"
                         "If you are sure that right protocol is selected and want to correct checksums anyway, press 'DO IT!' -button");
         QPushButton *okButton = msgBox.addButton(QMessageBox::Ok);
-        msgBox.addButton(tr("DO IT!"), QMessageBox::NoRole);
+        QPushButton *doItButton = msgBox.addButton(tr("DO IT!"), QMessageBox::NoRole);
         msgBox.exec();
 
         if (msgBox.clickedButton() == okButton)
             return ecuCalDef;
+        if (abortOnCancel && msgBox.clickedButton() != doItButton)
+            return nullptr;
     }
 
     if (configValues->flash_protocol_selected_checksum == "yes")
@@ -2724,9 +2698,11 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
         msgBox.setText("WARNING! There is no checksum module for this ROM!\
                             Be aware that if this ROM need checksum correction it must be done with another software!");
         QPushButton *cancelButton = msgBox.addButton(QMessageBox::Cancel);
-        msgBox.addButton(QMessageBox::Ok);
+        QPushButton *okButton = msgBox.addButton(QMessageBox::Ok);
         msgBox.exec();
 
+        if (abortOnCancel && msgBox.clickedButton() != okButton)
+            return nullptr;
         if (msgBox.clickedButton() == cancelButton)
         {
             emit LOG_D("Checksum calculation canceled!", true, true);

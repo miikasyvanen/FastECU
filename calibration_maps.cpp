@@ -1,7 +1,9 @@
 #include "calibration_maps.h"
 #include <ui_calibration_map_table.h>
+#include <QSignalBlocker>
+#include <QScrollBar>
 
-CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, int romIndex, int mapIndex, QRect mdiAreaSize, QWidget *parent)
+CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, quint64 romIndex, int mapIndex, QRect mdiAreaSize, QWidget *parent)
     : QWidget(parent),
       ui(new Ui::CalibrationMaps)
 {
@@ -116,6 +118,7 @@ CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, int
     //qDebug() << "Create map" << mapWindowObjectName;
     this->setObjectName(mapWindowObjectName);
     ui->mapDataTableWidget->setObjectName(mapWindowObjectName);
+    ui->mapDataTableWidget->setEditTriggers(QAbstractItemView::NoEditTriggers);
     ui->mapDataTableWidget->setColumnCount(xSize);
     ui->mapDataTableWidget->setRowCount(ySize);
     ui->mapDataTableWidget->setStyleSheet("QTableWidget::item { padding: 3px }");
@@ -159,6 +162,95 @@ CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, int
 CalibrationMaps::~CalibrationMaps()
 {
     delete ui;
+}
+
+namespace {
+Qt::CheckState switchState(const FileActions::EcuCalDefStructure *cal, int map)
+{
+    const QStringList states = cal->StateList.value(map).split(',');
+    bool ok = false;
+    quint64 address = cal->AddressList.value(map).toULongLong(&ok, 16);
+    // Use the same existing WRX02 write address mapping as MainWindow.
+    if (cal->RomInfo.value(FileActions::FlashMethod) == "wrx02" && cal->FileSize.toUInt() < (170 * 1024) && address > 0x27FFF)
+        address -= 0x8000;
+    if (!ok) return Qt::PartiallyChecked;
+    for (int i = 0; i + 1 < states.size(); i += 2)
+    {
+        const QStringList tokens = states.at(i + 1).simplified().split(' ');
+        QByteArray bytes;
+        for (const auto &token : tokens)
+        {
+            const uint byte = token.toUInt(&ok, 16);
+            if (!ok || byte > 255) { ok = false; break; }
+            bytes.append(char(byte));
+        }
+        if (ok && !bytes.isEmpty() && address <= (quint64)cal->FullRomData.size() &&
+            (quint64)bytes.size() <= (quint64)cal->FullRomData.size() - address &&
+            cal->FullRomData.mid(address, bytes.size()) == bytes)
+        {
+            const QString name = states.at(i);
+            if (name == "on" || name == "enabled") return Qt::Checked;
+            if (name == "off" || name == "disabled") return Qt::Unchecked;
+        }
+    }
+    return Qt::PartiallyChecked;
+}
+
+int selectionIndex(const FileActions::EcuCalDefStructure *cal, int map)
+{
+    const QStringList names = cal->SelectionsNameList.value(map).split(',');
+    const QStringList values = cal->SelectionsValueList.value(map).split(',');
+    int item = 0;
+    for (int i = 0; i < names.size() && i < values.size(); ++i)
+    {
+        if (names.at(i).isEmpty()) continue;
+        if (values.at(i).compare(cal->MapData.value(map), Qt::CaseInsensitive) == 0) return item;
+        ++item;
+    }
+    return -1;
+}
+}
+
+void CalibrationMaps::refreshValues(FileActions::EcuCalDefStructure *ecuCalDef, int mapIndex)
+{
+    QTableWidget *table = ui->mapDataTableWidget;
+    const QSignalBlocker widgetSignals(this);
+    const QSignalBlocker tableSignals(table);
+    const QString type = ecuCalDef->TypeList.value(mapIndex);
+    if (type == "Switch")
+    {
+        if (auto *box = qobject_cast<QCheckBox *>(table->cellWidget(0, 0)))
+        {
+            QSignalBlocker guard(box);
+            const auto state = switchState(ecuCalDef, mapIndex);
+            box->setTristate(state == Qt::PartiallyChecked);
+            box->setCheckState(state);
+        }
+    }
+    else if (type == "Selectable")
+    {
+        if (auto *combo = qobject_cast<QComboBox *>(table->cellWidget(0, 0)))
+        {
+            QSignalBlocker guard(combo);
+            combo->setCurrentIndex(selectionIndex(ecuCalDef, mapIndex));
+        }
+    }
+    else if (type != "MultiSelectable")
+    {
+        const auto ranges = table->selectedRanges();
+        const int row = table->currentRow();
+        const int col = table->currentColumn();
+        const int horizontal = table->horizontalScrollBar()->value();
+        const int vertical = table->verticalScrollBar()->value();
+        setMapTableWidgetItems(ecuCalDef, mapIndex);
+        table->clearSelection();
+        if (row >= 0 && col >= 0)
+            table->setCurrentCell(row, col, QItemSelectionModel::NoUpdate);
+        for (const auto &range : ranges) table->setRangeSelected(range, true);
+        table->horizontalScrollBar()->setValue(horizontal);
+        table->verticalScrollBar()->setValue(vertical);
+    }
+    setWindowTitle(ecuCalDef->NameList.at(mapIndex) + " - " + ecuCalDef->FileName);
 }
 
 void CalibrationMaps::setMapTableWidgetSize(int maxWidth, int maxHeight, int xSize)
@@ -215,41 +307,10 @@ void CalibrationMaps::setMapTableWidgetItems(FileActions::EcuCalDefStructure *ec
 
     if (ecuCalDef->TypeList.at(mapIndex) == "Switch")
     {
-        //qDebug() << "Map:" << ecuCalDef->NameList.at(mapIndex) << "type 'switch'";
-        bool checked = false;
-        bool bStatus = false;
-        QString state;
-
         QCheckBox *checkbox = new QCheckBox("On/Off");
-
-        QStringList switch_states = ecuCalDef->StateList.at(mapIndex).split(",");
-        //qDebug() << "Switch state list:" << switch_states;
-        int switch_states_length = (switch_states.length() - 1);
-        for (int i = 0; i < switch_states_length; i += 2)
-        {
-            QStringList switch_data_length = switch_states.at(i + 1).split(" ");
-            QString switch_data = switch_states.at(i + 1);
-            QString map_data;
-            uint32_t byte_address = ecuCalDef->AddressList.at(mapIndex).toUInt(&bStatus, 16);
-            if (ecuCalDef->RomInfo.at(FlashMethod) == "wrx02" && ecuCalDef->FileSize.toUInt() < (190 * 1024) && byte_address > 0x27FFF)
-                byte_address -= 0x8000;
-            for (int j = 0; j < switch_data_length.length(); j++)
-            {
-                map_data.append(QString("%1 ").arg(ecuCalDef->FullRomData.at(byte_address + j) & 0xFF,2,16,QLatin1Char('0')));
-            }
-            map_data.remove(map_data.length() - 1, 1);
-            //qDebug() << map_data;
-            if (switch_data == map_data)
-                state = switch_states.at(i);
-        }
-        //qDebug() << "Switch state:" << state;
-
-        if (state == "on")
-            checked = true;
-        else
-            checked = false;
-
-        checkbox->setChecked(checked);
+        const auto state = switchState(ecuCalDef, mapIndex);
+        checkbox->setTristate(state == Qt::PartiallyChecked);
+        checkbox->setCheckState(state);
         ui->mapDataTableWidget->setCellWidget(0, 0, checkbox);
         connect(checkbox, SIGNAL(stateChanged(int)), this, SIGNAL(checkbox_state_changed(int)));
     }
@@ -277,33 +338,21 @@ void CalibrationMaps::setMapTableWidgetItems(FileActions::EcuCalDefStructure *ec
             selectableComboBox->setObjectName("selectableComboBox");
             selectableComboBox->setCurrentIndex(mapDataCellText.at(0).toInt());
             ui->mapDataTableWidget->setCellWidget(i, 1, selectableComboBox);
-            connect(selectableComboBox, SIGNAL(currentTextChanged(QString)), this, SIGNAL(selectable_combobox_item_changed(QString)));
+            selectableComboBox->setEnabled(false);
         }
     }
     else if (ecuCalDef->TypeList.at(mapIndex) == "Selectable")
     {
         //qDebug() << "Map:" << ecuCalDef->NameList.at(mapIndex) << "type 'Selectable'";
-        QString mapDataCellText = ecuCalDef->MapData.at(mapIndex);//.split(",");
-        QStringList selectionNameList = ecuCalDef->SelectionsNameList.at(mapIndex).split(",");
-        QStringList selectionValueList = ecuCalDef->SelectionsValueList.at(mapIndex).split(",");
-        int currentIndex = 0;
-
+        const QStringList names = ecuCalDef->SelectionsNameList.value(mapIndex).split(',');
         QComboBox *selectableComboBox = new QComboBox();
         selectableComboBox->setFont(cellFont);
         selectableComboBox->setFixedWidth(mapCellWidthSelectable);
-        for (int j = 0; j < selectionNameList.length() - 1; j++){
-            if (selectionNameList.at(j) != "")
-                selectableComboBox->addItem(selectionNameList.at(j));
-            //qDebug() << "Set item: " + selectionNameList.at(j);
-        }
+        for (const auto &name : names)
+            if (!name.isEmpty()) selectableComboBox->addItem(name);
         selectableComboBox->setObjectName("selectableComboBox");
-        for (int i = 0; i < selectionNameList.length() - 1; i++)
-        {
-            if (selectionValueList.at(i).toUpper() == mapDataCellText.toUpper())
-                currentIndex = i;
-            //qDebug() << "Set item index: " + selectionNameList.at(i);
-        }
-        selectableComboBox->setCurrentIndex(currentIndex);
+        selectableComboBox->setCurrentIndex(selectionIndex(ecuCalDef, mapIndex));
+        selectableComboBox->setEnabled(ecuCalDef->StorageTypeList.value(mapIndex) == "bloblist");
         ui->mapDataTableWidget->setCellWidget(0, 0, selectableComboBox);
         connect(selectableComboBox, SIGNAL(currentTextChanged(QString)), this, SIGNAL(selectable_combobox_item_changed(QString)));
     }

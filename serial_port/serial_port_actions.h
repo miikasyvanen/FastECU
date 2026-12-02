@@ -34,6 +34,22 @@ public:
     ~SerialPortActions();
 
     bool isDirectConnection(void);
+    bool responsive_j2534_wait_enabled();
+
+    // Only the owning diagnostic dialog opts in; restore the previous policy
+    // even on early return. Remote and Linux transports retain their behavior.
+    class ResponsiveJ2534Wait
+    {
+    public:
+        explicit ResponsiveJ2534Wait(SerialPortActions &owner)
+            : owner(owner), previous(owner.set_responsive_j2534_reads(true)) {}
+        ~ResponsiveJ2534Wait() { owner.set_responsive_j2534_reads(previous); }
+        ResponsiveJ2534Wait(const ResponsiveJ2534Wait &) = delete;
+        ResponsiveJ2534Wait &operator=(const ResponsiveJ2534Wait &) = delete;
+    private:
+        SerialPortActions &owner;
+        const bool previous;
+    };
 
     bool get_serialPortAvailable();
     bool set_serialPortAvailable(bool value);
@@ -159,6 +175,38 @@ public:
     QByteArray write_serial_data(QByteArray output);
     QByteArray write_serial_data_echo_check(QByteArray output);
 
+    // Checked local acquisition/release. QtRO lacks an ownership contract.
+    bool open_serial_port_checked(QString &error);
+    bool release_serial_port_checked();
+    // Checked direct-transport I/O of already framed bytes; no implicit logging or battery poll.
+    bool write_serial_frame_checked(const QByteArray &frame);
+    bool read_serial_frame_checked(uint16_t timeout, QByteArray &frame);
+
+    // Terminal compatibility scope: local checked operations are unchanged.
+    // Remote mode requires an operator-reserved adapter; it is NOT a server lease.
+    class TerminalTransportScope
+    {
+    public:
+        explicit TerminalTransportScope(SerialPortActions &owner)
+            : owner(owner), started(owner.begin_terminal_transport()) {}
+        ~TerminalTransportScope() { if (started) owner.end_terminal_transport(); }
+        TerminalTransportScope(const TerminalTransportScope &) = delete;
+        TerminalTransportScope &operator=(const TerminalTransportScope &) = delete;
+        bool available() const { return started; }
+    private:
+        SerialPortActions &owner;
+        const bool started;
+    };
+    bool terminal_transport_valid();
+    void invalidate_terminal_transport();
+    bool terminal_can_configure();
+    bool release_terminal_handover();
+    bool open_terminal_port(QString &error);
+    bool release_terminal_port();
+    bool terminal_port_open();
+    bool write_terminal_frame(const QByteArray &frame);
+    bool read_terminal_frame(uint16_t timeout, QByteArray &frame);
+
     int clear_rx_buffer(void);
     int clear_tx_buffer(void);
 
@@ -196,8 +244,19 @@ private:
     void sendAutoDiscoveryMessage();
     void delay(int timeout);
 
+    bool set_responsive_j2534_reads(bool enabled);
     QAtomicInteger<bool> is_read_vbatt = false;
     QAtomicInteger<bool> is_comm_busy = false;
+    // Same-thread reentrancy guard for checked operations, not a global session lease.
+    bool checked_operation_active = false;
+    bool begin_terminal_transport();
+    void end_terminal_transport();
+    bool terminal_remote_active = false;
+    bool terminal_remote_fault = false;
+    bool terminal_remote_rpc_busy = false;
+    bool terminal_remote_opened = false;
+    template<typename Call>
+    auto remote_rpc(Call call) -> decltype(call().returnValue());
     unsigned long vBatt = 0;
 
 private slots:

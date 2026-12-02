@@ -1,7 +1,159 @@
 #include "serial_port_actions.h"
+#include <QScopedValueRollback>
 #include "qdialog.h"
 #include "qtrohelper.hpp"
 #include "rep_serial_port_actions_replica.h"
+
+// Preserve the legacy RPC behavior outside an explicitly authorized Terminal
+// scope. Within it, do not send new requests after a failed/ambiguous call or
+// after the replica has lost its source. A reply is not a driver status.
+template<typename Call>
+auto SerialPortActions::remote_rpc(Call call) -> decltype(call().returnValue())
+{
+    using Result = decltype(call().returnValue());
+    if (!terminal_remote_active)
+        return qtrohelper::slot_sync(call());
+    if (!terminal_transport_valid() || terminal_remote_rpc_busy)
+    {
+        terminal_remote_fault = true;
+        return Result{};
+    }
+    QScopedValueRollback<bool> operating(terminal_remote_rpc_busy, true);
+    auto reply = call();
+    if (!reply.waitForFinished(10000) || reply.error() != QRemoteObjectPendingCall::NoError ||
+        !terminal_transport_valid())
+    {
+        terminal_remote_fault = true;
+        return Result{};
+    }
+    return reply.returnValue();
+}
+
+bool SerialPortActions::begin_terminal_transport()
+{
+    if (isDirectConnection()) return true;
+    if (terminal_remote_active || terminal_remote_fault || !serial_remote ||
+        serial_remote->state() != QRemoteObjectReplica::Valid)
+        return false;
+    terminal_remote_active = true;
+    terminal_remote_opened = false;
+    return true;
+}
+
+void SerialPortActions::end_terminal_transport()
+{
+    if (isDirectConnection()) return;
+    if (terminal_remote_opened || terminal_remote_fault)
+    {
+        terminal_remote_fault = true;
+        emit LOG_W(tr("Remote Terminal state is uncertain. Check the adapter at the remote endpoint before restarting FastECU. No automatic reset or retry was sent."), true, true);
+    }
+    terminal_remote_active = false;
+}
+
+bool SerialPortActions::terminal_transport_valid()
+{
+    return isDirectConnection() || (terminal_remote_active && !terminal_remote_fault &&
+        serial_remote && serial_remote->state() == QRemoteObjectReplica::Valid);
+}
+
+void SerialPortActions::invalidate_terminal_transport()
+{
+    if (terminal_remote_active) terminal_remote_fault = true;
+}
+
+bool SerialPortActions::terminal_can_configure()
+{
+    if (isDirectConnection()) return true;
+    return terminal_transport_valid() && !terminal_remote_opened &&
+        !is_serial_port_open() && terminal_transport_valid();
+}
+
+// Called only after the user explicitly confirms that the remote adapter and
+// its current connection are reserved for this FastECU instance.
+bool SerialPortActions::release_terminal_handover()
+{
+    if (isDirectConnection()) return release_serial_port_checked();
+    if (!terminal_transport_valid() || terminal_remote_opened) return false;
+    const bool opened = is_serial_port_open();
+    if (!terminal_transport_valid()) return false;
+    if (!opened) return true;
+    if (!reset_connection() || !terminal_transport_valid() ||
+        is_serial_port_open() || !terminal_transport_valid())
+    {
+        terminal_remote_fault = true;
+        return false;
+    }
+    return true;
+}
+
+bool SerialPortActions::open_terminal_port(QString &error)
+{
+    if (isDirectConnection()) return open_serial_port_checked(error);
+    error.clear();
+    if (!terminal_can_configure())
+    {
+        error = tr("Remote interface is active or unavailable. No acquisition was attempted.");
+        return false;
+    }
+    const QString port = open_serial_port();
+    const bool opened = terminal_transport_valid() && is_serial_port_open();
+    if (!terminal_transport_valid() || port.isEmpty() || !opened)
+    {
+        if (!terminal_transport_valid() || !port.isEmpty() || opened)
+            terminal_remote_fault = true;
+        error = tr("Remote open failed or could not be verified. No automatic reset or retry.");
+        return false;
+    }
+    terminal_remote_opened = true;
+    return true;
+}
+
+bool SerialPortActions::terminal_port_open()
+{
+    if (isDirectConnection()) return is_serial_port_open();
+    return terminal_remote_opened && terminal_transport_valid() &&
+        is_serial_port_open() && terminal_transport_valid();
+}
+
+bool SerialPortActions::release_terminal_port()
+{
+    if (isDirectConnection()) return release_serial_port_checked();
+    if (!terminal_transport_valid()) return false;
+    if (!terminal_remote_opened) return true;
+    const bool opened = is_serial_port_open();
+    if (!terminal_transport_valid()) return false;
+    if (opened && (!reset_connection() || !terminal_transport_valid() ||
+                   is_serial_port_open() || !terminal_transport_valid()))
+    {
+        terminal_remote_fault = true;
+        return false;
+    }
+    terminal_remote_opened = false;
+    return true;
+}
+
+bool SerialPortActions::write_terminal_frame(const QByteArray &frame)
+{
+    if (isDirectConnection()) return write_serial_frame_checked(frame);
+    if (frame.isEmpty() || !terminal_port_open()) return false;
+    // Legacy remote API has no reliable per-frame driver result. A successful
+    // RPC and open port only permit waiting for a diagnostic reply.
+    write_serial_data_echo_check(frame);
+    set_comm_busy(false);
+    return terminal_port_open();
+}
+
+bool SerialPortActions::read_terminal_frame(uint16_t timeout, QByteArray &frame)
+{
+    if (isDirectConnection()) return read_serial_frame_checked(timeout, frame);
+    frame.clear();
+    if (!terminal_port_open()) return false;
+    const QByteArray received = read_serial_data(timeout);
+    if (!terminal_port_open()) return false;
+    frame = received;
+    return true;
+}
 
 SerialPortActions::SerialPortActions(QString peerAddress,
                                      QString password,
@@ -101,6 +253,21 @@ bool SerialPortActions::isDirectConnection(void)
     return (peerAddress == "");
 }
 
+bool SerialPortActions::set_responsive_j2534_reads(bool enabled)
+{
+#if defined(_WIN32)
+    return isDirectConnection() && serial_direct ? serial_direct->set_responsive_j2534_reads(enabled) : false;
+#else
+    Q_UNUSED(enabled);
+    return false;
+#endif
+}
+
+bool SerialPortActions::responsive_j2534_wait_enabled()
+{
+    return isDirectConnection() && serial_direct && serial_direct->responsive_j2534_wait_enabled();
+}
+
 void SerialPortActions::websocket_connected(void)
 {
     //Run client node after socket is up
@@ -128,6 +295,8 @@ void SerialPortActions::delay(int timeout)
 
 void SerialPortActions::serialRemoteStateChanged(QRemoteObjectReplica::State state, QRemoteObjectReplica::State oldState)
 {
+    if (terminal_remote_active && state != QRemoteObjectReplica::Valid)
+        terminal_remote_fault = true;
     emit stateChanged(state, oldState);
     if (state == QRemoteObjectReplica::Valid)
         emit LOG_D("SerialPortActions remote connection established", true, true);
@@ -140,7 +309,7 @@ bool SerialPortActions::get_serialPortAvailable(void)
     if (isDirectConnection())
         return serial_direct->serialPortAvailable;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serialPortAvailable());
+        return remote_rpc([&] { return serial_remote->get_serialPortAvailable(); });
 }
 bool SerialPortActions::set_serialPortAvailable(bool value)
 {
@@ -148,7 +317,7 @@ bool SerialPortActions::set_serialPortAvailable(bool value)
     if (isDirectConnection())
         serial_direct->serialPortAvailable = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serialPortAvailable(value));
+        r = remote_rpc([&] { return serial_remote->set_serialPortAvailable(value); });
     return r;
 }
 bool SerialPortActions::get_setRequestToSend(void)
@@ -156,7 +325,7 @@ bool SerialPortActions::get_setRequestToSend(void)
     if (isDirectConnection())
         return serial_direct->setRequestToSend;
     else
-        return qtrohelper::slot_sync(serial_remote->get_setRequestToSend());
+        return remote_rpc([&] { return serial_remote->get_setRequestToSend(); });
 }
 bool SerialPortActions::set_setRequestToSend(bool value)
 {
@@ -164,7 +333,7 @@ bool SerialPortActions::set_setRequestToSend(bool value)
     if (isDirectConnection())
         serial_direct->setRequestToSend = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_setRequestToSend(value));
+        r = remote_rpc([&] { return serial_remote->set_setRequestToSend(value); });
     return r;
 }
 bool SerialPortActions::get_setDataTerminalReady(void)
@@ -172,7 +341,7 @@ bool SerialPortActions::get_setDataTerminalReady(void)
     if (isDirectConnection())
         return serial_direct->setDataTerminalReady;
     else
-        return qtrohelper::slot_sync(serial_remote->get_setDataTerminalReady());
+        return remote_rpc([&] { return serial_remote->get_setDataTerminalReady(); });
 }
 bool SerialPortActions::set_setDataTerminalReady(bool value)
 {
@@ -180,7 +349,7 @@ bool SerialPortActions::set_setDataTerminalReady(bool value)
     if (isDirectConnection())
         serial_direct->setDataTerminalReady = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_setDataTerminalReady(value));
+        r = remote_rpc([&] { return serial_remote->set_setDataTerminalReady(value); });
     return r;
 }
 
@@ -189,7 +358,7 @@ bool SerialPortActions::get_add_ssm_header(void)
     if (isDirectConnection())
         return serial_direct->add_ssm_header;
     else
-        return qtrohelper::slot_sync(serial_remote->get_add_ssm_header());
+        return remote_rpc([&] { return serial_remote->get_add_ssm_header(); });
 }
 bool SerialPortActions::set_add_ssm_header(bool value)
 {
@@ -197,7 +366,7 @@ bool SerialPortActions::set_add_ssm_header(bool value)
     if (isDirectConnection())
         serial_direct->add_ssm_header = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_add_ssm_header(value));
+        r = remote_rpc([&] { return serial_remote->set_add_ssm_header(value); });
     return r;
 }
 
@@ -206,7 +375,7 @@ bool SerialPortActions::get_add_iso9141_header(void)
     if (isDirectConnection())
         return serial_direct->add_iso9141_header;
     else
-        return qtrohelper::slot_sync(serial_remote->get_add_iso9141_header());
+        return remote_rpc([&] { return serial_remote->get_add_iso9141_header(); });
 }
 bool SerialPortActions::set_add_iso9141_header(bool value)
 {
@@ -214,7 +383,7 @@ bool SerialPortActions::set_add_iso9141_header(bool value)
     if (isDirectConnection())
         serial_direct->add_iso9141_header = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_add_iso9141_header(value));
+        r = remote_rpc([&] { return serial_remote->set_add_iso9141_header(value); });
     return r;
 }
 
@@ -223,7 +392,7 @@ bool SerialPortActions::get_add_iso14230_header(void)
     if (isDirectConnection())
         return serial_direct->add_iso14230_header;
     else
-        return qtrohelper::slot_sync(serial_remote->get_add_iso14230_header());
+        return remote_rpc([&] { return serial_remote->get_add_iso14230_header(); });
 }
 bool SerialPortActions::set_add_iso14230_header(bool value)
 {
@@ -231,7 +400,7 @@ bool SerialPortActions::set_add_iso14230_header(bool value)
     if (isDirectConnection())
         serial_direct->add_iso14230_header = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_add_iso14230_header(value));
+        r = remote_rpc([&] { return serial_remote->set_add_iso14230_header(value); });
     return r;
 }
 bool SerialPortActions::get_is_iso14230_connection(void)
@@ -239,7 +408,7 @@ bool SerialPortActions::get_is_iso14230_connection(void)
     if (isDirectConnection())
         return serial_direct->is_iso14230_connection;
     else
-        return qtrohelper::slot_sync(serial_remote->get_is_iso14230_connection());
+        return remote_rpc([&] { return serial_remote->get_is_iso14230_connection(); });
 }
 bool SerialPortActions::set_is_iso14230_connection(bool value)
 {
@@ -247,7 +416,7 @@ bool SerialPortActions::set_is_iso14230_connection(bool value)
     if (isDirectConnection())
         serial_direct->is_iso14230_connection = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_is_iso14230_connection(value));
+        r = remote_rpc([&] { return serial_remote->set_is_iso14230_connection(value); });
     return r;
 }
 bool SerialPortActions::get_is_can_connection(void)
@@ -255,7 +424,7 @@ bool SerialPortActions::get_is_can_connection(void)
     if (isDirectConnection())
         return serial_direct->is_can_connection;
     else
-        return qtrohelper::slot_sync(serial_remote->get_is_can_connection());
+        return remote_rpc([&] { return serial_remote->get_is_can_connection(); });
 }
 bool SerialPortActions::set_is_can_connection(bool value)
 {
@@ -263,7 +432,7 @@ bool SerialPortActions::set_is_can_connection(bool value)
     if (isDirectConnection())
         serial_direct->is_can_connection = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_is_can_connection(value));
+        r = remote_rpc([&] { return serial_remote->set_is_can_connection(value); });
     return r;
 }
 bool SerialPortActions::get_is_iso15765_connection(void)
@@ -271,7 +440,7 @@ bool SerialPortActions::get_is_iso15765_connection(void)
     if (isDirectConnection())
         return serial_direct->is_iso15765_connection;
     else
-        return qtrohelper::slot_sync(serial_remote->get_is_iso15765_connection());
+        return remote_rpc([&] { return serial_remote->get_is_iso15765_connection(); });
 }
 bool SerialPortActions::set_is_iso15765_connection(bool value)
 {
@@ -279,7 +448,7 @@ bool SerialPortActions::set_is_iso15765_connection(bool value)
     if (isDirectConnection())
         serial_direct->is_iso15765_connection = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_is_iso15765_connection(value));
+        r = remote_rpc([&] { return serial_remote->set_is_iso15765_connection(value); });
     return r;
 }
 bool SerialPortActions::get_is_29_bit_id(void)
@@ -287,7 +456,7 @@ bool SerialPortActions::get_is_29_bit_id(void)
     if (isDirectConnection())
         return serial_direct->is_29_bit_id;
     else
-        return qtrohelper::slot_sync(serial_remote->get_is_29_bit_id());
+        return remote_rpc([&] { return serial_remote->get_is_29_bit_id(); });
 }
 bool SerialPortActions::set_is_29_bit_id(bool value)
 {
@@ -295,7 +464,7 @@ bool SerialPortActions::set_is_29_bit_id(bool value)
     if (isDirectConnection())
         serial_direct->is_29_bit_id = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_is_29_bit_id(value));
+        r = remote_rpc([&] { return serial_remote->set_is_29_bit_id(value); });
     return r;
 }
 
@@ -304,7 +473,7 @@ bool SerialPortActions::get_use_openport2_adapter(void)
     if (isDirectConnection())
         return serial_direct->use_openport2_adapter;
     else
-        return qtrohelper::slot_sync(serial_remote->get_use_openport2_adapter());
+        return remote_rpc([&] { return serial_remote->get_use_openport2_adapter(); });
 }
 bool SerialPortActions::set_use_openport2_adapter(bool value)
 {
@@ -312,7 +481,7 @@ bool SerialPortActions::set_use_openport2_adapter(bool value)
     if (isDirectConnection())
         serial_direct->use_openport2_adapter = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_use_openport2_adapter(value));
+        r = remote_rpc([&] { return serial_remote->set_use_openport2_adapter(value); });
     return r;
 }
 
@@ -321,7 +490,7 @@ int SerialPortActions::get_requestToSendEnabled(void)
     if (isDirectConnection())
         return serial_direct->requestToSendEnabled;
     else
-        return qtrohelper::slot_sync(serial_remote->get_requestToSendEnabled());
+        return remote_rpc([&] { return serial_remote->get_requestToSendEnabled(); });
 }
 bool SerialPortActions::set_requestToSendEnabled(int value)
 {
@@ -329,7 +498,7 @@ bool SerialPortActions::set_requestToSendEnabled(int value)
     if (isDirectConnection())
         serial_direct->requestToSendEnabled = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_requestToSendEnabled(value));
+        r = remote_rpc([&] { return serial_remote->set_requestToSendEnabled(value); });
     return r;
 }
 int SerialPortActions::get_requestToSendDisabled(void)
@@ -337,7 +506,7 @@ int SerialPortActions::get_requestToSendDisabled(void)
     if (isDirectConnection())
         return serial_direct->requestToSendDisabled;
     else
-        return qtrohelper::slot_sync(serial_remote->get_requestToSendDisabled());
+        return remote_rpc([&] { return serial_remote->get_requestToSendDisabled(); });
 }
 bool SerialPortActions::set_requestToSendDisabled(int value)
 {
@@ -345,7 +514,7 @@ bool SerialPortActions::set_requestToSendDisabled(int value)
     if (isDirectConnection())
         serial_direct->requestToSendDisabled = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_requestToSendDisabled(value));
+        r = remote_rpc([&] { return serial_remote->set_requestToSendDisabled(value); });
     return r;
 }
 int SerialPortActions::get_dataTerminalEnabled(void)
@@ -353,7 +522,7 @@ int SerialPortActions::get_dataTerminalEnabled(void)
     if (isDirectConnection())
         return serial_direct->dataTerminalEnabled;
     else
-        return qtrohelper::slot_sync(serial_remote->get_dataTerminalEnabled());
+        return remote_rpc([&] { return serial_remote->get_dataTerminalEnabled(); });
 }
 bool SerialPortActions::set_dataTerminalEnabled(int value)
 {
@@ -361,7 +530,7 @@ bool SerialPortActions::set_dataTerminalEnabled(int value)
     if (isDirectConnection())
         serial_direct->dataTerminalEnabled = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_dataTerminalEnabled(value));
+        r = remote_rpc([&] { return serial_remote->set_dataTerminalEnabled(value); });
     return r;
 }
 int SerialPortActions::get_dataTerminalDisabled(void)
@@ -369,7 +538,7 @@ int SerialPortActions::get_dataTerminalDisabled(void)
     if (isDirectConnection())
         return serial_direct->dataTerminalDisabled;
     else
-        return qtrohelper::slot_sync(serial_remote->get_dataTerminalDisabled());
+        return remote_rpc([&] { return serial_remote->get_dataTerminalDisabled(); });
 }
 bool SerialPortActions::set_dataTerminalDisabled(int value)
 {
@@ -377,7 +546,7 @@ bool SerialPortActions::set_dataTerminalDisabled(int value)
     if (isDirectConnection())
         serial_direct->dataTerminalDisabled = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_dataTerminalDisabled(value));
+        r = remote_rpc([&] { return serial_remote->set_dataTerminalDisabled(value); });
     return r;
 }
 
@@ -386,7 +555,7 @@ uint8_t SerialPortActions::get_kline_startbyte(void)
     if (isDirectConnection())
         return serial_direct->kline_startbyte;
     else
-        return qtrohelper::slot_sync(serial_remote->get_kline_startbyte());
+        return remote_rpc([&] { return serial_remote->get_kline_startbyte(); });
 }
 bool SerialPortActions::set_kline_startbyte(uint8_t value)
 {
@@ -394,7 +563,7 @@ bool SerialPortActions::set_kline_startbyte(uint8_t value)
     if (isDirectConnection())
         serial_direct->kline_startbyte = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_kline_startbyte(value));
+        r = remote_rpc([&] { return serial_remote->set_kline_startbyte(value); });
     return r;
 }
 uint8_t SerialPortActions::get_kline_tester_id(void)
@@ -402,7 +571,7 @@ uint8_t SerialPortActions::get_kline_tester_id(void)
     if (isDirectConnection())
         return serial_direct->kline_tester_id;
     else
-        return qtrohelper::slot_sync(serial_remote->get_kline_tester_id());
+        return remote_rpc([&] { return serial_remote->get_kline_tester_id(); });
 }
 bool SerialPortActions::set_kline_tester_id(uint8_t value)
 {
@@ -410,7 +579,7 @@ bool SerialPortActions::set_kline_tester_id(uint8_t value)
     if (isDirectConnection())
         serial_direct->kline_tester_id = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_kline_tester_id(value));
+        r = remote_rpc([&] { return serial_remote->set_kline_tester_id(value); });
     return r;
 }
 uint8_t SerialPortActions::get_kline_target_id(void)
@@ -418,7 +587,7 @@ uint8_t SerialPortActions::get_kline_target_id(void)
     if (isDirectConnection())
         return serial_direct->kline_target_id;
     else
-        return qtrohelper::slot_sync(serial_remote->get_kline_target_id());
+        return remote_rpc([&] { return serial_remote->get_kline_target_id(); });
 }
 bool SerialPortActions::set_kline_target_id(uint8_t value)
 {
@@ -426,7 +595,7 @@ bool SerialPortActions::set_kline_target_id(uint8_t value)
     if (isDirectConnection())
         serial_direct->kline_target_id = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_kline_target_id(value));
+        r = remote_rpc([&] { return serial_remote->set_kline_target_id(value); });
     return r;
 }
 
@@ -435,7 +604,7 @@ QByteArray SerialPortActions::get_ssm_receive_header_start(void)
     if (isDirectConnection())
         return serial_direct->ssm_receive_header_start;
     else
-        return qtrohelper::slot_sync(serial_remote->get_ssm_receive_header_start());
+        return remote_rpc([&] { return serial_remote->get_ssm_receive_header_start(); });
 }
 bool SerialPortActions::set_ssm_receive_header_start(QByteArray value)
 {
@@ -443,7 +612,7 @@ bool SerialPortActions::set_ssm_receive_header_start(QByteArray value)
     if (isDirectConnection())
         serial_direct->ssm_receive_header_start = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_ssm_receive_header_start(value));
+        r = remote_rpc([&] { return serial_remote->set_ssm_receive_header_start(value); });
     return r;
 }
 
@@ -452,7 +621,7 @@ QStringList SerialPortActions::get_serial_port_list(void)
     if (isDirectConnection())
         return serial_direct->serial_port_list;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_list());
+        return remote_rpc([&] { return serial_remote->get_serial_port_list(); });
 }
 bool SerialPortActions::set_serial_port_list(QStringList value)
 {
@@ -460,7 +629,7 @@ bool SerialPortActions::set_serial_port_list(QStringList value)
     if (isDirectConnection())
         serial_direct->serial_port_list = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_list(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_list(value); });
     return r;
 }
 QString SerialPortActions::get_openedSerialPort(void)
@@ -468,7 +637,7 @@ QString SerialPortActions::get_openedSerialPort(void)
     if (isDirectConnection())
         return serial_direct->openedSerialPort;
     else
-        return qtrohelper::slot_sync(serial_remote->get_openedSerialPort());
+        return remote_rpc([&] { return serial_remote->get_openedSerialPort(); });
 }
 bool SerialPortActions::set_openedSerialPort(QString value)
 {
@@ -476,7 +645,7 @@ bool SerialPortActions::set_openedSerialPort(QString value)
     if (isDirectConnection())
         serial_direct->openedSerialPort = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_openedSerialPort(value));
+        r = remote_rpc([&] { return serial_remote->set_openedSerialPort(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_02_16bit_bootloader_baudrate(void)
@@ -484,7 +653,7 @@ QString SerialPortActions::get_subaru_02_16bit_bootloader_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_02_16bit_bootloader_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_02_16bit_bootloader_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_02_16bit_bootloader_baudrate(); });
 }
 bool SerialPortActions::set_subaru_02_16bit_bootloader_baudrate(QString value)
 {
@@ -492,7 +661,7 @@ bool SerialPortActions::set_subaru_02_16bit_bootloader_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_02_16bit_bootloader_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_02_16bit_bootloader_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_02_16bit_bootloader_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_04_16bit_bootloader_baudrate(void)
@@ -500,7 +669,7 @@ QString SerialPortActions::get_subaru_04_16bit_bootloader_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_04_16bit_bootloader_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_04_16bit_bootloader_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_04_16bit_bootloader_baudrate(); });
 }
 bool SerialPortActions::set_subaru_04_16bit_bootloader_baudrate(QString value)
 {
@@ -508,7 +677,7 @@ bool SerialPortActions::set_subaru_04_16bit_bootloader_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_04_16bit_bootloader_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_04_16bit_bootloader_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_04_16bit_bootloader_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_02_32bit_bootloader_baudrate(void)
@@ -516,7 +685,7 @@ QString SerialPortActions::get_subaru_02_32bit_bootloader_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_02_32bit_bootloader_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_02_32bit_bootloader_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_02_32bit_bootloader_baudrate(); });
 }
 bool SerialPortActions::set_subaru_02_32bit_bootloader_baudrate(QString value)
 {
@@ -524,7 +693,7 @@ bool SerialPortActions::set_subaru_02_32bit_bootloader_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_02_32bit_bootloader_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_02_32bit_bootloader_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_02_32bit_bootloader_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_04_32bit_bootloader_baudrate(void)
@@ -532,7 +701,7 @@ QString SerialPortActions::get_subaru_04_32bit_bootloader_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_04_32bit_bootloader_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_04_32bit_bootloader_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_04_32bit_bootloader_baudrate(); });
 }
 bool SerialPortActions::set_subaru_04_32bit_bootloader_baudrate(QString value)
 {
@@ -540,7 +709,7 @@ bool SerialPortActions::set_subaru_04_32bit_bootloader_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_04_32bit_bootloader_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_04_32bit_bootloader_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_04_32bit_bootloader_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_05_32bit_bootloader_baudrate(void)
@@ -548,7 +717,7 @@ QString SerialPortActions::get_subaru_05_32bit_bootloader_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_05_32bit_bootloader_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_05_32bit_bootloader_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_05_32bit_bootloader_baudrate(); });
 }
 bool SerialPortActions::set_subaru_05_32bit_bootloader_baudrate(QString value)
 {
@@ -556,7 +725,7 @@ bool SerialPortActions::set_subaru_05_32bit_bootloader_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_05_32bit_bootloader_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_05_32bit_bootloader_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_05_32bit_bootloader_baudrate(value); });
     return r;
 }
 
@@ -565,7 +734,7 @@ QString SerialPortActions::get_subaru_02_16bit_kernel_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_02_16bit_kernel_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_02_16bit_kernel_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_02_16bit_kernel_baudrate(); });
 }
 bool SerialPortActions::set_subaru_02_16bit_kernel_baudrate(QString value)
 {
@@ -573,7 +742,7 @@ bool SerialPortActions::set_subaru_02_16bit_kernel_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_02_16bit_kernel_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_02_16bit_kernel_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_02_16bit_kernel_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_04_16bit_kernel_baudrate(void)
@@ -581,7 +750,7 @@ QString SerialPortActions::get_subaru_04_16bit_kernel_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_04_16bit_kernel_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_04_16bit_kernel_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_04_16bit_kernel_baudrate(); });
 }
 bool SerialPortActions::set_subaru_04_16bit_kernel_baudrate(QString value)
 {
@@ -589,7 +758,7 @@ bool SerialPortActions::set_subaru_04_16bit_kernel_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_04_16bit_kernel_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_04_16bit_kernel_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_04_16bit_kernel_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_02_32bit_kernel_baudrate(void)
@@ -597,7 +766,7 @@ QString SerialPortActions::get_subaru_02_32bit_kernel_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_02_32bit_kernel_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_02_32bit_kernel_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_02_32bit_kernel_baudrate(); });
 }
 bool SerialPortActions::set_subaru_02_32bit_kernel_baudrate(QString value)
 {
@@ -605,7 +774,7 @@ bool SerialPortActions::set_subaru_02_32bit_kernel_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_02_32bit_kernel_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_02_32bit_kernel_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_02_32bit_kernel_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_04_32bit_kernel_baudrate(void)
@@ -613,7 +782,7 @@ QString SerialPortActions::get_subaru_04_32bit_kernel_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_04_32bit_kernel_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_04_32bit_kernel_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_04_32bit_kernel_baudrate(); });
 }
 bool SerialPortActions::set_subaru_04_32bit_kernel_baudrate(QString value)
 {
@@ -621,7 +790,7 @@ bool SerialPortActions::set_subaru_04_32bit_kernel_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_04_32bit_kernel_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_04_32bit_kernel_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_04_32bit_kernel_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_subaru_05_32bit_kernel_baudrate(void)
@@ -629,7 +798,7 @@ QString SerialPortActions::get_subaru_05_32bit_kernel_baudrate(void)
     if (isDirectConnection())
         return serial_direct->subaru_05_32bit_kernel_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_subaru_05_32bit_kernel_baudrate());
+        return remote_rpc([&] { return serial_remote->get_subaru_05_32bit_kernel_baudrate(); });
 }
 bool SerialPortActions::set_subaru_05_32bit_kernel_baudrate(QString value)
 {
@@ -637,7 +806,7 @@ bool SerialPortActions::set_subaru_05_32bit_kernel_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->subaru_05_32bit_kernel_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_subaru_05_32bit_kernel_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_subaru_05_32bit_kernel_baudrate(value); });
     return r;
 }
 
@@ -646,7 +815,7 @@ QString SerialPortActions::get_can_speed(void)
     if (isDirectConnection())
         return serial_direct->can_speed;
     else
-        return qtrohelper::slot_sync(serial_remote->get_can_speed());
+        return remote_rpc([&] { return serial_remote->get_can_speed(); });
 }
 bool SerialPortActions::set_can_speed(QString value)
 {
@@ -654,7 +823,7 @@ bool SerialPortActions::set_can_speed(QString value)
     if (isDirectConnection())
         serial_direct->can_speed = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_can_speed(value));
+        r = remote_rpc([&] { return serial_remote->set_can_speed(value); });
     return r;
 }
 uint8_t SerialPortActions::get_serial_port_parity(void)
@@ -662,7 +831,7 @@ uint8_t SerialPortActions::get_serial_port_parity(void)
     if (isDirectConnection())
         return serial_direct->serial_port_parity;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_parity());
+        return remote_rpc([&] { return serial_remote->get_serial_port_parity(); });
 }
 bool SerialPortActions::set_serial_port_parity(uint8_t parity)
 {
@@ -670,7 +839,7 @@ bool SerialPortActions::set_serial_port_parity(uint8_t parity)
     if (isDirectConnection())
         serial_direct->serial_port_parity = parity;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_parity(parity));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_parity(parity); });
     return r;
 }
 QString SerialPortActions::get_serial_port_baudrate(void)
@@ -678,7 +847,7 @@ QString SerialPortActions::get_serial_port_baudrate(void)
     if (isDirectConnection())
         return serial_direct->serial_port_baudrate;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_baudrate());
+        return remote_rpc([&] { return serial_remote->get_serial_port_baudrate(); });
 }
 bool SerialPortActions::set_serial_port_baudrate(QString value)
 {
@@ -687,7 +856,7 @@ bool SerialPortActions::set_serial_port_baudrate(QString value)
     if (isDirectConnection())
         serial_direct->serial_port_baudrate = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_baudrate(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_baudrate(value); });
     return r;
 }
 QString SerialPortActions::get_serial_port_linux(void)
@@ -695,7 +864,7 @@ QString SerialPortActions::get_serial_port_linux(void)
     if (isDirectConnection())
         return serial_direct->serial_port_linux;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_linux());
+        return remote_rpc([&] { return serial_remote->get_serial_port_linux(); });
 }
 bool SerialPortActions::set_serial_port_linux(QString value)
 {
@@ -703,7 +872,7 @@ bool SerialPortActions::set_serial_port_linux(QString value)
     if (isDirectConnection())
         serial_direct->serial_port_linux = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_linux(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_linux(value); });
     return r;
 }
 QString SerialPortActions::get_serial_port_windows(void)
@@ -711,7 +880,7 @@ QString SerialPortActions::get_serial_port_windows(void)
     if (isDirectConnection())
         return serial_direct->serial_port_windows;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_windows());
+        return remote_rpc([&] { return serial_remote->get_serial_port_windows(); });
 }
 bool SerialPortActions::set_serial_port_windows(QString value)
 {
@@ -719,7 +888,7 @@ bool SerialPortActions::set_serial_port_windows(QString value)
     if (isDirectConnection())
         serial_direct->serial_port_windows = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_windows(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_windows(value); });
     return r;
 }
 QString SerialPortActions::get_serial_port(void)
@@ -727,7 +896,7 @@ QString SerialPortActions::get_serial_port(void)
     if (isDirectConnection())
         return serial_direct->serial_port;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port());
+        return remote_rpc([&] { return serial_remote->get_serial_port(); });
 }
 bool SerialPortActions::set_serial_port(QString value)
 {
@@ -735,7 +904,7 @@ bool SerialPortActions::set_serial_port(QString value)
     if (isDirectConnection())
         serial_direct->serial_port = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port(value); });
     return r;
 }
 QString SerialPortActions::get_serial_port_prefix(void)
@@ -743,7 +912,7 @@ QString SerialPortActions::get_serial_port_prefix(void)
     if (isDirectConnection())
         return serial_direct->serial_port_prefix;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_prefix());
+        return remote_rpc([&] { return serial_remote->get_serial_port_prefix(); });
 }
 bool SerialPortActions::set_serial_port_prefix(QString value)
 {
@@ -751,7 +920,7 @@ bool SerialPortActions::set_serial_port_prefix(QString value)
     if (isDirectConnection())
         serial_direct->serial_port_prefix = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_prefix(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_prefix(value); });
     return r;
 }
 QString SerialPortActions::get_serial_port_prefix_linux(void)
@@ -759,7 +928,7 @@ QString SerialPortActions::get_serial_port_prefix_linux(void)
     if (isDirectConnection())
         return serial_direct->serial_port_prefix_linux;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_prefix_linux());
+        return remote_rpc([&] { return serial_remote->get_serial_port_prefix_linux(); });
 }
 bool SerialPortActions::set_serial_port_prefix_linux(QString value)
 {
@@ -767,7 +936,7 @@ bool SerialPortActions::set_serial_port_prefix_linux(QString value)
     if (isDirectConnection())
         serial_direct->serial_port_prefix_linux = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_prefix_linux(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_prefix_linux(value); });
     return r;
 }
 QString SerialPortActions::get_serial_port_prefix_win(void)
@@ -775,7 +944,7 @@ QString SerialPortActions::get_serial_port_prefix_win(void)
     if (isDirectConnection())
         return serial_direct->serial_port_prefix_win;
     else
-        return qtrohelper::slot_sync(serial_remote->get_serial_port_prefix_win());
+        return remote_rpc([&] { return serial_remote->get_serial_port_prefix_win(); });
 }
 bool SerialPortActions::set_serial_port_prefix_win(QString value)
 {
@@ -783,7 +952,7 @@ bool SerialPortActions::set_serial_port_prefix_win(QString value)
     if (isDirectConnection())
         serial_direct->serial_port_prefix_win = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_serial_port_prefix_win(value));
+        r = remote_rpc([&] { return serial_remote->set_serial_port_prefix_win(value); });
     return r;
 }
 
@@ -792,7 +961,7 @@ uint32_t SerialPortActions::get_can_source_address(void)
     if (isDirectConnection())
         return serial_direct->can_source_address;
     else
-        return qtrohelper::slot_sync(serial_remote->get_can_source_address());
+        return remote_rpc([&] { return serial_remote->get_can_source_address(); });
 }
 bool SerialPortActions::set_can_source_address(uint32_t value)
 {
@@ -800,7 +969,7 @@ bool SerialPortActions::set_can_source_address(uint32_t value)
     if (isDirectConnection())
         serial_direct->can_source_address = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_can_source_address(value));
+        r = remote_rpc([&] { return serial_remote->set_can_source_address(value); });
     return r;
 }
 uint32_t SerialPortActions::get_can_destination_address(void)
@@ -808,7 +977,7 @@ uint32_t SerialPortActions::get_can_destination_address(void)
     if (isDirectConnection())
         return serial_direct->can_destination_address;
     else
-        return qtrohelper::slot_sync(serial_remote->get_can_destination_address());
+        return remote_rpc([&] { return serial_remote->get_can_destination_address(); });
 }
 bool SerialPortActions::set_can_destination_address(uint32_t value)
 {
@@ -816,7 +985,7 @@ bool SerialPortActions::set_can_destination_address(uint32_t value)
     if (isDirectConnection())
         serial_direct->can_destination_address = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_can_destination_address(value));
+        r = remote_rpc([&] { return serial_remote->set_can_destination_address(value); });
     return r;
 }
 uint32_t SerialPortActions::get_iso15765_source_address(void)
@@ -824,7 +993,7 @@ uint32_t SerialPortActions::get_iso15765_source_address(void)
     if (isDirectConnection())
         return serial_direct->iso15765_source_address;
     else
-        return qtrohelper::slot_sync(serial_remote->get_iso15765_source_address());
+        return remote_rpc([&] { return serial_remote->get_iso15765_source_address(); });
 }
 bool SerialPortActions::set_iso15765_source_address(uint32_t value)
 {
@@ -832,7 +1001,7 @@ bool SerialPortActions::set_iso15765_source_address(uint32_t value)
     if (isDirectConnection())
         serial_direct->iso15765_source_address = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_iso15765_source_address(value));
+        r = remote_rpc([&] { return serial_remote->set_iso15765_source_address(value); });
     return r;
 }
 uint32_t SerialPortActions::get_iso15765_destination_address(void)
@@ -840,7 +1009,7 @@ uint32_t SerialPortActions::get_iso15765_destination_address(void)
     if (isDirectConnection())
         return serial_direct->iso15765_destination_address;
     else
-        return qtrohelper::slot_sync(serial_remote->get_iso15765_destination_address());
+        return remote_rpc([&] { return serial_remote->get_iso15765_destination_address(); });
 }
 bool SerialPortActions::set_iso15765_destination_address(uint32_t value)
 {
@@ -848,7 +1017,7 @@ bool SerialPortActions::set_iso15765_destination_address(uint32_t value)
     if (isDirectConnection())
         serial_direct->iso15765_destination_address = value;
     else
-        r = qtrohelper::slot_sync(serial_remote->set_iso15765_destination_address(value));
+        r = remote_rpc([&] { return serial_remote->set_iso15765_destination_address(value); });
     return r;
 }
 
@@ -857,7 +1026,7 @@ bool SerialPortActions::is_serial_port_open()
     if (isDirectConnection())
         return serial_direct->is_serial_port_open();
     else
-        return qtrohelper::slot_sync(serial_remote->is_serial_port_open());
+        return remote_rpc([&] { return serial_remote->is_serial_port_open(); });
 }
 
 int SerialPortActions::change_port_speed(QString portSpeed)
@@ -868,7 +1037,7 @@ int SerialPortActions::change_port_speed(QString portSpeed)
     if (isDirectConnection())
         result = serial_direct->change_port_speed(portSpeed);
     else
-        result = qtrohelper::slot_sync(serial_remote->change_port_speed(portSpeed));
+        result = remote_rpc([&] { return serial_remote->change_port_speed(portSpeed); });
 
     set_comm_busy(false);
     return result;
@@ -881,7 +1050,7 @@ struct SerialPortActions::kline_timings SerialPortActions::get_kline_timings()
     if (isDirectConnection())
         return serial_direct->get_kline_timings();
     //else
-    //    timings = qtrohelper::slot_sync(serial_remote->get_kline_timings());
+    //    timings = remote_rpc([&] { return serial_remote->get_kline_timings(); });
 
     return timings;
 }
@@ -902,7 +1071,7 @@ int SerialPortActions::set_j2534_ioctl(uint32_t parameter, int value)
     if (isDirectConnection())
         result = serial_direct->set_j2534_ioctl(parameter, value);
     else
-        result = qtrohelper::slot_sync(serial_remote->set_j2534_ioctl(parameter, value));
+        result = remote_rpc([&] { return serial_remote->set_j2534_ioctl(parameter, value); });
 
     return result;
 }
@@ -915,7 +1084,7 @@ QByteArray SerialPortActions::five_baud_init(QByteArray output)
     if (isDirectConnection())
         response = serial_direct->five_baud_init(output);
     else
-        response = qtrohelper::slot_sync(serial_remote->five_baud_init(output));
+        response = remote_rpc([&] { return serial_remote->five_baud_init(output); });
 
     return response;
 }
@@ -928,7 +1097,7 @@ int SerialPortActions::fast_init(QByteArray output)
     if (isDirectConnection())
         result = serial_direct->fast_init(output);
     else
-        result = qtrohelper::slot_sync(serial_remote->fast_init(output));
+        result = remote_rpc([&] { return serial_remote->fast_init(output); });
 
     return result;
 }
@@ -941,7 +1110,7 @@ int SerialPortActions::set_lec_lines(int lec1, int lec2)
     if (isDirectConnection())
         result = serial_direct->set_lec_lines(lec1, lec2);
     else
-        result = qtrohelper::slot_sync(serial_remote->set_lec_lines(lec1, lec2));
+        result = remote_rpc([&] { return serial_remote->set_lec_lines(lec1, lec2); });
 
     set_comm_busy(false);
     return result;
@@ -955,7 +1124,7 @@ int SerialPortActions::pulse_lec_1_line(int timeout)
     if (isDirectConnection())
         result = serial_direct->pulse_lec_1_line(timeout);
     else
-        result = qtrohelper::slot_sync(serial_remote->pulse_lec_1_line(timeout));
+        result = remote_rpc([&] { return serial_remote->pulse_lec_1_line(timeout); });
 
     set_comm_busy(false);
     return result;
@@ -969,7 +1138,7 @@ int SerialPortActions::pulse_lec_2_line(int timeout)
     if (isDirectConnection())
         result = serial_direct->pulse_lec_2_line(timeout);
     else
-        result = qtrohelper::slot_sync(serial_remote->pulse_lec_2_line(timeout));
+        result = remote_rpc([&] { return serial_remote->pulse_lec_2_line(timeout); });
 
     set_comm_busy(false);
     return result;
@@ -1001,13 +1170,15 @@ bool SerialPortActions::reset_connection()
     if (isDirectConnection())
         serial_direct->reset_connection();
     else
-        r = qtrohelper::slot_sync(serial_remote->reset_connection());
+        r = remote_rpc([&] { return serial_remote->reset_connection(); });
     return r;
 }
 
 QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)
 {
     QByteArray response;
+    if (responsive_j2534_wait_enabled())
+        set_comm_busy(true);
     if (isDirectConnection())
     {
         response = serial_direct->read_serial_obd_data(timeout);
@@ -1021,6 +1192,8 @@ QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)
 QByteArray SerialPortActions::read_serial_data(uint16_t timeout)
 {
     QByteArray response;
+    if (responsive_j2534_wait_enabled())
+        set_comm_busy(true);
     if (isDirectConnection())
     {
         response = serial_direct->read_serial_data(timeout);
@@ -1035,11 +1208,11 @@ QByteArray SerialPortActions::read_serial_data(uint16_t timeout)
     }
     else
     {
-        response = qtrohelper::slot_sync(serial_remote->read_serial_data(timeout));
+        response = remote_rpc([&] { return serial_remote->read_serial_data(timeout); });
         emit LOG_D("Response: " + parse_message_to_hex(response.mid(0,20)), true, true);
         if (get_read_vbatt())
         {
-            vBatt = qtrohelper::slot_sync(serial_remote->read_vbatt());
+            vBatt = remote_rpc([&] { return serial_remote->read_vbatt(); });
             set_read_vbatt(false);
         }
         set_comm_busy(false);
@@ -1055,7 +1228,7 @@ QByteArray SerialPortActions::write_serial_data(QByteArray output)
     if (isDirectConnection())
         return serial_direct->write_serial_data(output);
     else
-        return qtrohelper::slot_sync(serial_remote->write_serial_data(output));
+        return remote_rpc([&] { return serial_remote->write_serial_data(output); });
 }
 
 QByteArray SerialPortActions::write_serial_data_echo_check(QByteArray output)
@@ -1066,7 +1239,64 @@ QByteArray SerialPortActions::write_serial_data_echo_check(QByteArray output)
     if (isDirectConnection())
         return serial_direct->write_serial_data_echo_check(output);
     else
-        return qtrohelper::slot_sync(serial_remote->write_serial_data_echo_check(output));
+        return remote_rpc([&] { return serial_remote->write_serial_data_echo_check(output); });
+}
+
+bool SerialPortActions::open_serial_port_checked(QString &error)
+{
+    error.clear();
+    if (checked_operation_active)
+    {
+        error = tr("An interface operation is already in progress.");
+        return false;
+    }
+    if (!isDirectConnection())
+    {
+        error = tr("Remote checked acquisition requires server-side session ownership.");
+        return false;
+    }
+    if (is_serial_port_open())
+    {
+        error = tr("An interface connection is already active. Release it first.");
+        return false;
+    }
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->open_serial_port_checked(error);
+    set_comm_busy(false);
+    return ok;
+}
+
+bool SerialPortActions::release_serial_port_checked()
+{
+    if (checked_operation_active || !isDirectConnection()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->release_serial_port_checked();
+    set_comm_busy(false);
+    return ok;
+}
+
+// Terminal uses its own full-frame log and no implicit battery poll.
+bool SerialPortActions::write_serial_frame_checked(const QByteArray &frame)
+{
+    if (checked_operation_active || !isDirectConnection() || frame.isEmpty() || !is_serial_port_open()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->write_serial_frame_checked(frame);
+    set_comm_busy(false);
+    return ok && is_serial_port_open();
+}
+
+bool SerialPortActions::read_serial_frame_checked(uint16_t timeout, QByteArray &frame)
+{
+    frame.clear();
+    if (checked_operation_active || !isDirectConnection() || !is_serial_port_open()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->read_serial_frame_checked(timeout, frame);
+    set_comm_busy(false);
+    return ok && is_serial_port_open();
 }
 
 bool SerialPortActions::get_is_tx_done()
@@ -1074,7 +1304,7 @@ bool SerialPortActions::get_is_tx_done()
     if (isDirectConnection())
         return serial_direct->get_is_tx_done();
     else
-        return qtrohelper::slot_sync(serial_remote->get_is_tx_done());
+        return remote_rpc([&] { return serial_remote->get_is_tx_done(); });
 }
 
 int SerialPortActions::clear_rx_buffer()
@@ -1085,7 +1315,7 @@ int SerialPortActions::clear_rx_buffer()
     if (isDirectConnection())
         result = serial_direct->clear_rx_buffer();
     else
-        result = qtrohelper::slot_sync(serial_remote->clear_rx_buffer());
+        result = remote_rpc([&] { return serial_remote->clear_rx_buffer(); });
 
     set_comm_busy(false);
     return result;
@@ -1099,7 +1329,7 @@ int SerialPortActions::clear_tx_buffer()
     if (isDirectConnection())
         result = serial_direct->clear_tx_buffer();
     else
-        result = qtrohelper::slot_sync(serial_remote->clear_tx_buffer());
+        result = remote_rpc([&] { return serial_remote->clear_tx_buffer(); });
 
     set_comm_busy(false);
     return result;
@@ -1113,7 +1343,7 @@ int SerialPortActions::send_periodic_j2534_data(QByteArray output, int timeout)
     if (isDirectConnection())
         result = serial_direct->send_periodic_j2534_data(output, timeout);
     else
-        result = qtrohelper::slot_sync(serial_remote->send_periodic_j2534_data(output, timeout));
+        result = remote_rpc([&] { return serial_remote->send_periodic_j2534_data(output, timeout); });
 
     set_comm_busy(false);
     return result;
@@ -1127,7 +1357,7 @@ int SerialPortActions::stop_periodic_j2534_data()
     if (isDirectConnection())
         result = serial_direct->stop_periodic_j2534_data();
     else
-        result = qtrohelper::slot_sync(serial_remote->stop_periodic_j2534_data());
+        result = remote_rpc([&] { return serial_remote->stop_periodic_j2534_data(); });
 
     set_comm_busy(false);
     return result;
@@ -1138,7 +1368,7 @@ QStringList SerialPortActions::check_serial_ports()
     if (isDirectConnection())
         return serial_direct->check_serial_ports();
     else
-        return qtrohelper::slot_sync(serial_remote->check_serial_ports());
+        return remote_rpc([&] { return serial_remote->check_serial_ports(); });
 }
 
 QString SerialPortActions::open_serial_port()
@@ -1146,7 +1376,7 @@ QString SerialPortActions::open_serial_port()
     if (isDirectConnection())
         return serial_direct->open_serial_port();
     else
-        return qtrohelper::slot_sync(serial_remote->open_serial_port());
+        return remote_rpc([&] { return serial_remote->open_serial_port(); });
 }
 
 unsigned long SerialPortActions::read_vbatt()
@@ -1161,7 +1391,7 @@ unsigned long SerialPortActions::read_vbatt()
     else
     {
         if (!get_is_comm_busy() && !get_read_vbatt())
-            vBatt = qtrohelper::slot_sync(serial_remote->read_vbatt());
+            vBatt = remote_rpc([&] { return serial_remote->read_vbatt(); });
         else
             set_read_vbatt(true);
         //emit LOG_D("Remote vBatt: " + QString::number(vBatt), true, true);

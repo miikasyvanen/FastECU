@@ -45,6 +45,7 @@
 #include "modules/checksum/checksum_tcu_mitsu_mh8104_can.h"
 
 #include <kernelmemorymodels.h>
+#include "rom_document_history.h"
 
 #ifdef WIN32
     #include <windows.h>
@@ -115,15 +116,19 @@ public:
 
         QStringList ecuflash_def_cal_id;
         QStringList ecuflash_def_cal_id_addr;
+        QStringList ecuflash_def_internal_id;
         QStringList ecuflash_def_ecu_id;
         QStringList ecuflash_def_filename;
         QStringList romraider_def_cal_id;
         QStringList romraider_def_cal_id_addr;
+        QStringList romraider_def_internal_id;
         QStringList romraider_def_ecu_id;
         QStringList romraider_def_filename;
 
         QStringList flash_protocol_id;
         QStringList flash_protocol_alias;
+        // Preserve the legacy alias lookup independently of checksum inspection.
+        QStringList flash_protocol_original_alias;
         QStringList flash_protocol_make;
         QStringList flash_protocol_model;
         QStringList flash_protocol_version;
@@ -327,6 +332,13 @@ public:
         QString FlashMethod;
         QString McuType;
 
+        // The raw XML method/module and the result for the bytes at open time.
+        QString definitionFlashMethod;
+        QString definitionChecksumModule;
+        QString checksumProfileProtocol;
+        QString checksumProfileAlgorithm;
+        QString checksumProfileAtOpen;
+
         QStringList StorageTypeList;
         QStringList EndianList;
         QStringList LogParamList;
@@ -335,6 +347,8 @@ public:
         QStringList MapDefined;
 
         QByteArray FullRomData;
+        quint64 documentId = 0;
+        RomDocumentHistory documentHistory;
         bool OemEcuFile;
         bool SyncedWithEcu;
         bool use_romraider_definition;
@@ -488,23 +502,21 @@ public:
      * Search and read RomRaider ECU definition from file
      *****************************************************/
     ConfigValuesStructure *create_romraider_def_id_list(ConfigValuesStructure *configValues);
-    EcuCalDefStructure *read_romraider_ecu_base_def(FileActions::EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *read_romraider_ecu_def(FileActions::EcuCalDefStructure *ecuCalDef, QString ecuId);
-    EcuCalDefStructure *add_romraider_def_list_item(EcuCalDefStructure *ecuCalDef);
 
     /*****************************************************
      * Search and read RomRaider ECU definition from file
      *****************************************************/
     QString convert_value_format(QString value_format);
     ConfigValuesStructure *create_ecuflash_def_id_list(ConfigValuesStructure *configValues);
-    //EcuCalDefStructure *read_ecuflash_ecu_base_def(FileActions::EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *read_ecuflash_ecu_def(FileActions::EcuCalDefStructure *ecuCalDef, QString cal_id);
-    EcuCalDefStructure *parse_ecuflash_def_scalings(EcuCalDefStructure *ecuCalDef);
     EcuCalDefStructure *add_ecuflash_def_list_item(EcuCalDefStructure *ecuCalDef);
 
-    //EcuCalDefStructure *read_ecuflash_ecu_def_test(FileActions::EcuCalDefStructure *ecuCalDef, QString cal_id);
+    void index_definition_file(ConfigValuesStructure *cfg,const QString &path,bool rr);
+    EcuCalDefStructure *read_resolved_ecu_def(EcuCalDefStructure *cal,const QString &id,bool rr);
+    EcuCalDefStructure *identify_definition(EcuCalDefStructure *cal,bool rr);
+    bool load_calibration_definition(EcuCalDefStructure *cal);
 
-    QString parse_hex_ecuid(uint8_t byte);
     EcuCalDefStructure *parse_ecuid_ecuflash_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii);
     EcuCalDefStructure *parse_ecuid_romraider_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii);
 
@@ -522,6 +534,7 @@ public:
      * checksum calculations and value conversions
      **********************************************/
     EcuCalDefStructure *save_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString fileName);
+    void refresh_calibration_values(EcuCalDefStructure *ecuCalDef, qint64 first = 0, qint64 end = -1);
 
     /***************************
      * Read software menu file
@@ -533,7 +546,7 @@ public:
      * Calculate Subaru 32-bit
      * checksums
      **************************/
-    EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef);
+    EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel = false);
 
     /*************************************
      * Parse expression strings for used
