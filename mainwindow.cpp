@@ -2042,6 +2042,7 @@ void MainWindow::close_calibration_map(QObject *obj)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    Q_UNUSED(event)
     if (documentDialogActive || workspaceClosing) { event->ignore(); return; }
     QScopedValueRollback<bool> closing(workspaceClosing, true);
     for (int i = 0; i < ecuCalDefIndex; ++i)
