@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include <QCloseEvent>
+#include <QPushButton>
 #include "ui_mainwindow.h"
 #include <QSplashScreen>
 #include "serial_port_actions.h"
@@ -864,6 +866,8 @@ void MainWindow::check_serial_ports()
 
 void MainWindow::open_serial_port()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     if (serial_ports.length() > 0)
     {
         //QStringList serial_port = serial_ports.at(serial_port_list->currentIndex()).split(" - ");
@@ -1001,6 +1005,9 @@ bool MainWindow::flash_protocol_test_write_allowed()
 
 int MainWindow::start_ecu_operations(QString cmd_type)
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return 0;
+    ecu_operation_cmd_type = cmd_type;
     if (cmd_type == "test_write" && !flash_protocol_test_write_allowed())
     {
         emit LOG_E("Test write is not supported with flash method '" + configValues->flash_protocol_selected_protocol_name + "'", true, true);
@@ -1444,8 +1451,28 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                 calibrationTreeWidget->buildCalibrationFilesTree(ecuCalDefIndex, ui->calibrationFilesTreeWidget, ecuCalDef[ecuCalDefIndex]);
                 calibrationTreeWidget->buildCalibrationDataTree(ui->calibrationDataTreeWidget, ecuCalDef[ecuCalDefIndex]);
 
+                // The read's size against the MCU's flash size: checksum_correction checked it on this save before ("Bad ROM size!"),
+                // and the file of a read is no longer corrected.
+                for (int i = 0; flashdevices[i].name; i++)
+                {
+                    if (configValues->flash_protocol_selected_mcu != flashdevices[i].name)
+                        continue;
+                    uint32_t read_size = ecuCalDef[ecuCalDefIndex]->FullRomData.length();
+                    if (read_size != flashdevices[i].romsize)
+                    {
+                        QString msg = QString("The ROM read is 0x%1 bytes, %2 has 0x%3. The read may be incomplete; it is saved as read.")
+                                          .arg(read_size, 0, 16).arg(flashdevices[i].name).arg(flashdevices[i].romsize, 0, 16);
+                        emit LOG_W(msg, true, true);
+                        if (configValues->flash_protocol_selected_checksum == "yes")
+                            QMessageBox::warning(this, tr("Read ROM"), msg);
+                    }
+                    break;
+                }
+
                 ecuCalDefIndex++;
-                save_calibration_file_as();
+                // The file of a read is the ECU's bytes as they came: no checksum correction (a wrong checksum here means a bad read
+                // or a ROM changed elsewhere, and correcting it would hide that). A later save of the ROM corrects as usual.
+                save_calibration_file_as(false);
             }
         }
         else
@@ -1555,7 +1582,7 @@ void MainWindow::save_calibration_file()
     ecuCalDef[rom_number]->FullRomData = fullRomDataTmp;
 }
 
-void MainWindow::save_calibration_file_as()
+void MainWindow::save_calibration_file_as(bool correct_checksums)
 {
     if (ecuCalDefIndex == 0){
         QMessageBox::information(this, tr("Calibration file"), "No calibration to save!");
@@ -1588,7 +1615,10 @@ void MainWindow::save_calibration_file_as()
     else
         ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
 */
-    ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
+    if (correct_checksums)
+        ecuCalDef[rom_number] = fileActions->checksum_correction(ecuCalDef[rom_number]);
+    else
+        emit LOG_I("Saving the ROM exactly as read from the ECU: checksums are not corrected.", true, true);
 
     if (ecuCalDef[rom_number] != NULL)
     {
@@ -2282,7 +2312,25 @@ FLASH_CLASS* MainWindow::connect_signals_and_run_module(FLASH_CLASS *object)
     QObject::connect(object, &FLASH_CLASS::LOG_I, syslogger, &SystemLogger::log_messages);
     QObject::connect(object, &FLASH_CLASS::LOG_D, syslogger, &SystemLogger::log_messages);
 
+    // Stop in the operation window (ecu_operations.ui), for a read only: every module's closeEvent sets its kill_process, which its read
+    // loop checks before each page. The close event is sent to the module rather than close() called, so the window and its log stay
+    // open until the read has stopped. Writes have no Stop: a write stopped midway leaves the flash half-written.
+    QPushButton *stop_button = object->template findChild<QPushButton*>("stopButton");
+    if (stop_button)
+    {
+        stop_button->setVisible(ecu_operation_cmd_type == "read");
+        QObject::connect(stop_button, &QPushButton::clicked, object, [object, stop_button]() {
+            stop_button->setEnabled(false);
+            stop_button->setText("Stopping...");
+            emit object->LOG_I("Stopping the read after the current request...", true, true);
+            QCloseEvent close_event;
+            QCoreApplication::sendEvent(object, &close_event);
+        });
+    }
+
     object->run();
+    if (stop_button)
+        stop_button->setVisible(false);
     return object;
 }
 
@@ -2359,6 +2407,8 @@ void MainWindow::send_message_to_log_window(QString msg)
 
 void MainWindow::update_vbatt()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     unsigned long vBatt = 0;
 
     if (!serial->get_use_openport2_adapter())

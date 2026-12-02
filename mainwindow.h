@@ -293,7 +293,7 @@ private:
     // fileactions.c
     bool open_calibration_file(QString filename);
     void save_calibration_file();
-    void save_calibration_file_as();
+    void save_calibration_file_as(bool correct_checksums = true);
     QStringList parse_stringlist_from_expression_string(QString expression, QString x);
     float calculate_value_from_expression(QStringList expression);
 
@@ -316,6 +316,8 @@ private:
     //Connect signals for any flash class and execute ::run() method
     template <typename FLASH_CLASS>
     FLASH_CLASS* connect_signals_and_run_module(FLASH_CLASS *object);
+    // the operation start_ecu_operations runs ("read", "test_write", "write"): the operation window's Stop button is shown for a read only
+    QString ecu_operation_cmd_type;
     QByteArray aes_ecb_test(QByteArray challenge, QByteArray key);
     void aes_ecb_example();
     void SetComboBoxItemEnabled(QComboBox * comboBox, int index, bool enabled);

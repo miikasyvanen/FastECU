@@ -18,9 +18,15 @@ DEFINES += QT_DEPRECATED_WARNINGS #QT_SSL
 
 #Windows common
 win32 {
-    SOURCES += serial_port/J2534_win.cpp
+    SOURCES += serial_port/J2534_win.cpp \
+               serial_port/j2534_bridge/j2534_bridge_client.cpp \
+               serial_port/j2534_bridge/j2534_bridge_protocol.cpp \
+               serial_port/j2534_bridge/pe_bitness.cpp
     HEADERS += serial_port/J2534_win.h \
-               serial_port/J2534_tactrix_win.h
+               serial_port/J2534_tactrix_win.h \
+               serial_port/j2534_bridge/j2534_bridge_client.h \
+               serial_port/j2534_bridge/j2534_bridge_protocol.h \
+               serial_port/j2534_bridge/pe_bitness.h
 }
 
 #Windows x32 specific
@@ -234,6 +240,8 @@ HEADERS += \
     modules/ecu/flash_ecu_subaru_hitachi_m32r_kline.h \
     modules/ecu/flash_ecu_subaru_hitachi_sh7058_can.h \
     modules/ecu/flash_ecu_subaru_hitachi_sh72543r_can.h \
+    modules/page_write_retry.h \
+    modules/read_page_check.h \
     modules/ecu/flash_ecu_subaru_hitachi_rh850_can.h \
     modules/ecu/flash_ecu_subaru_mitsu_m32r_kline.h \
     modules/ecu/flash_ecu_subaru_unisia_jecs.h \
@@ -318,6 +326,8 @@ DISTFILES += \
     deployment/build_flatpak.sh \
     deployment/build_linux_appimage.sh \
     deployment/build_windows.sh \
+    serial_port/j2534_bridge/host_main.cpp \
+    serial_port/j2534_bridge/README.md \
     deployment/flatpak/fi.fastecu.FastECU.yml \
     deployment/flatpak/resources/fi.fastecu.FastECU.desktop \
     deployment/flatpak/resources/fi.fastecu.FastECU.ico \
