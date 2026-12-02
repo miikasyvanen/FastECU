@@ -247,6 +247,15 @@ private:
     uint16_t logging_poll_timer_timeout = 150;
     uint16_t logging_counter = 0;
     bool logging_request_active = false;
+    bool log_send_active = false;
+    bool terminal_active = false;
+    bool terminal_requested = false;
+    bool ecu_connection_active = false;
+    bool ecu_operation_active = false;
+    bool interface_operation_active = false;
+    bool logger_control_active = false;
+    void send_log_request();
+    void queue_terminal_handover();
 
     QTimer *logparams_poll_timer;
     uint16_t logparams_poll_timer_timeout = 10;

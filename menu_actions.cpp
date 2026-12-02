@@ -11,6 +11,7 @@ void MainWindow::menu_action_triggered(QString action)
 {
     if (documentDialogActive || workspaceClosing) return;
     // FILE MENU
+    if (terminal_active || terminal_requested) return;
     if (action == "new"){
         qDebug() << action;}
     if (action == "open_calibration")
@@ -587,6 +588,8 @@ void MainWindow::paste_value()
 
 int MainWindow::connect_to_ecu()
 {
+    if (terminal_active || terminal_requested || ecu_connection_active || interface_operation_active) return STATUS_ERROR;
+    QScopedValueRollback<bool> connecting(ecu_connection_active, true);
     ecuid.clear();
     ecu_init_complete = false;
     set_status_bar_label(false, false, "");
@@ -619,6 +622,8 @@ int MainWindow::connect_to_ecu()
 
 void MainWindow::disconnect_from_ecu()
 {
+    if (terminal_active || terminal_requested) return;
+    QScopedValueRollback<bool> changing(interface_operation_active, true);
     qDebug() << "Disconnecting...";
     ecuid.clear();
     ecu_init_complete = false;
@@ -703,6 +708,8 @@ void MainWindow::set_realtime_state(bool state)
 
 void MainWindow::toggle_realtime()
 {
+    if (terminal_active || terminal_requested || logger_control_active) return;
+    QScopedValueRollback<bool> controlling(logger_control_active, true);
     QAction *logger = nullptr;
     QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
     foreach (QMenu *menu, menus) {
@@ -905,16 +912,110 @@ void MainWindow::show_subaru_biu_window()
 
 void MainWindow::show_terminal_window()
 {
-    QStringList serial_port;
-    serial_port.append(serial_ports.at(serial_port_list->currentIndex()));
-    serial->set_serial_port_list(serial_port);
-    DataTerminal hexCommander(serial, this);
-    QObject::connect(&hexCommander, &DataTerminal::LOG_E, syslogger, &SystemLogger::log_messages);
-    QObject::connect(&hexCommander, &DataTerminal::LOG_W, syslogger, &SystemLogger::log_messages);
-    QObject::connect(&hexCommander, &DataTerminal::LOG_I, syslogger, &SystemLogger::log_messages);
-    QObject::connect(&hexCommander, &DataTerminal::LOG_D, syslogger, &SystemLogger::log_messages);
+    const int index = serial_port_list->currentIndex();
+    if (index < 0 || index >= serial_ports.size())
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Select an interface first."));
+        return;
+    }
+    if (terminal_active || terminal_requested) return;
+    const bool remote = !serial->isDirectConnection();
+    if (ecu_connection_active || ecu_operation_active || interface_operation_active || logger_control_active ||
+        can_listener_on || simulate_obd_on || haltech_ic7_display_on)
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("An interface operation is still in progress. Wait for it to finish before opening Terminal."));
+        return;
+    }
+    if (logparams_read_active || log_send_active || logging_request_active)
+    {
+        if (remote)
+        {
+            QMessageBox::warning(this, tr("Terminal"), tr("Wait for the current remote logger operation to finish, then open Terminal again."));
+            return;
+        }
+        // A logger callback may have pumped the event loop. Stop scheduling
+        // new work and open the terminal only after that callback unwinds.
+        terminal_requested = true;
+        logging_poll_timer->stop();
+        logparams_poll_timer->stop();
+        vbatt_timer->stop();
+        return;
+    }
+    // Stop the logger before acquiring the terminal's modal transport lease.
+    // Keep the lease during shutdown too, because the legacy stop call pumps events.
+    QScopedValueRollback<bool> owning(terminal_active, true);
+    if (remote && QMessageBox::question(this, tr("Remote Terminal (legacy transport)"),
+            tr("The existing remote server cannot verify exclusive adapter ownership or driver-level I/O status. Continue only if the remote operator has reserved the adapter and its current connection for this FastECU instance. The current connection will be released before opening Terminal."),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+    SerialPortActions::TerminalTransportScope transport(*serial);
+    if (!transport.available())
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Remote source unavailable or previous remote session uncertain. Check the remote endpoint and restart FastECU."));
+        return;
+    }
+    const bool wasLogging = logging_state;
+    logging_poll_timer->stop();
+    logparams_poll_timer->stop();
+    vbatt_timer->stop();
+    set_realtime_state(false);
+    logging_state = false;
+    log_params_request_started = false;
+    if (datalog_file_open)
+    {
+        datalog_file_open = false;
+        datalog_file.close();
+    }
+    if (wasLogging && ecu_init_complete && serial->is_serial_port_open())
+    {
+        send_log_request(); // existing logger stop request, never starts a new log
+        delay(200);
+    }
+    ecu_init_complete = false;
+    ecu_init_started = false;
+    ecuid.clear();
+    set_status_bar_label(false, false, "");
+    const bool released = serial->release_terminal_handover();
+    serial->set_comm_busy(false);
+    serial_port_list->setEnabled(true);
+    refresh_serial_port_list->setEnabled(true);
+    if (!released || !serial->terminal_transport_valid() || serial->is_serial_port_open() || !serial->terminal_transport_valid())
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Could not release the FastECU connection. Terminal was not opened."));
+        return;
+    }
+    const QStringList previousPorts = serial->get_serial_port_list();
+    if (!serial->terminal_can_configure() || !serial->set_serial_port_list(QStringList() << serial_ports.at(index)) || !serial->terminal_transport_valid())
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Could not select the terminal interface."));
+        return;
+    }
+    {
+        DataTerminal terminal(serial, this);
+        QObject::connect(&terminal, &DataTerminal::LOG_E, syslogger, &SystemLogger::log_messages);
+        QObject::connect(&terminal, &DataTerminal::LOG_W, syslogger, &SystemLogger::log_messages);
+        QObject::connect(&terminal, &DataTerminal::LOG_I, syslogger, &SystemLogger::log_messages);
+        QObject::connect(&terminal, &DataTerminal::LOG_D, syslogger, &SystemLogger::log_messages);
+        terminal.exec();
+    }
+    if (!remote)
+        serial->set_serial_port_list(previousPorts);
+    else if (!serial->terminal_can_configure() || !serial->set_serial_port_list(previousPorts) ||
+             !serial->terminal_transport_valid())
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Remote state could not be restored. Check the remote endpoint before restarting FastECU."));
+    }
+}
 
-    hexCommander.exec();
+void MainWindow::queue_terminal_handover()
+{
+    if (!terminal_requested || logparams_read_active || log_send_active || logging_request_active)
+        return;
+    QTimer::singleShot(0, this, [this] {
+        if (!terminal_requested) return;
+        terminal_requested = false;
+        show_terminal_window();
+    });
 }
 
 void MainWindow::show_subaru_get_key_window()

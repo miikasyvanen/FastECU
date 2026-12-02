@@ -188,6 +188,9 @@ HEADERS += \
     calibration_treewidget.h \
     cipher.h \
     dataterminal.h \
+    serial_port/terminal_protocol.h \
+    serial_port/terminal_reply.h \
+    serial_port/terminal_wait.h \
     definition_file_convert.h \
     dtc_operations.h \
     error_codes.h \

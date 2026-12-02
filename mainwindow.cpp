@@ -9,6 +9,7 @@
 #include <QSignalBlocker>
 #include <memory>
 #include "serial_port_actions.h"
+#include <QScopedValueRollback>
 
 const QColor MainWindow::RED_LIGHT_OFF = QColor(96, 32, 32);
 const QColor MainWindow::YELLOW_LIGHT_OFF = QColor(96, 96, 32);
@@ -703,6 +704,7 @@ void MainWindow::select_protocol()
 {
     if (documentDialogActive || workspaceClosing) return;
     //emit LOG_D("Select protocol", true, true);
+    if (terminal_active || terminal_requested) return;
     ProtocolSelect protocolSelect(configValues);
     connect(&protocolSelect, SIGNAL(finished (int)), this, SLOT(select_protocol_finished(int)));
     protocolSelect.exec();
@@ -718,6 +720,7 @@ void MainWindow::select_protocol()
 
 void MainWindow::select_protocol_finished(int result)
 {
+    if (terminal_active || terminal_requested) return;
     if(result == QDialog::Accepted)
     {
         create_flash_transports_list();
@@ -738,6 +741,7 @@ void MainWindow::select_vehicle()
 {
     if (documentDialogActive || workspaceClosing) return;
     //emit LOG_D("Select protocol";
+    if (terminal_active || terminal_requested) return;
     VehicleSelect vehicleSelect(configValues);
     connect(&vehicleSelect, SIGNAL(finished (int)), this, SLOT(select_vehicle_finished(int)));
     vehicleSelect.exec();
@@ -753,6 +757,7 @@ void MainWindow::select_vehicle()
 
 void MainWindow::select_vehicle_finished(int result)
 {
+    if (terminal_active || terminal_requested) return;
    if(result == QDialog::Accepted)
    {
         create_flash_transports_list();
@@ -834,6 +839,8 @@ void MainWindow::set_flash_arrow_state()
 
 void MainWindow::log_transport_changed()
 {
+    if (terminal_active || terminal_requested) return;
+    QScopedValueRollback<bool> changing(interface_operation_active, true);
     //emit LOG_D("Change log transport";
     QComboBox *log_transport_list = ui->toolBar->findChild<QComboBox*>("log_transport_list");
 
@@ -871,6 +878,7 @@ void MainWindow::log_transport_changed()
 
 void MainWindow::flash_transport_changed()
 {
+    if (terminal_active || terminal_requested) return;
     //emit LOG_D("Change flash transport";
     QComboBox *flash_transport_list = ui->toolBar->findChild<QComboBox*>("flash_transport_list");
 
@@ -880,6 +888,8 @@ void MainWindow::flash_transport_changed()
 
 void MainWindow::check_serial_ports()
 {
+    if (terminal_active || terminal_requested) return;
+    QScopedValueRollback<bool> changing(interface_operation_active, true);
     QComboBox *serial_port_list = ui->toolBar->findChild<QComboBox*>("serial_port_list");
     QString prev_serial_port = serial_port_list->currentText();
     int index = 0;
@@ -922,6 +932,8 @@ void MainWindow::open_serial_port()
 {
     if (serial->responsive_j2534_wait_enabled())
         return;
+    if (terminal_active || terminal_requested || interface_operation_active) return;
+    QScopedValueRollback<bool> changing(interface_operation_active, true);
     if (serial_ports.length() > 0)
     {
         //QStringList serial_port = serial_ports.at(serial_port_list->currentIndex()).split(" - ");
@@ -1061,6 +1073,8 @@ int MainWindow::start_ecu_operations(QString cmd_type)
 {
     if (serial->responsive_j2534_wait_enabled())
         return 0;
+    if (terminal_active || terminal_requested || ecu_operation_active || interface_operation_active) return 0;
+    QScopedValueRollback<bool> operating(ecu_operation_active, true);
     ecu_operation_cmd_type = cmd_type;
     if (cmd_type == "test_write" && !flash_protocol_test_write_allowed())
     {
@@ -2042,6 +2056,11 @@ void MainWindow::close_calibration_map(QObject *obj)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (terminal_active || terminal_requested)
+    {
+        event->ignore();
+        return;
+    }
     Q_UNUSED(event)
     if (documentDialogActive || workspaceClosing) { event->ignore(); return; }
     QScopedValueRollback<bool> closing(workspaceClosing, true);
@@ -2447,18 +2466,6 @@ void MainWindow::send_message_to_log_window(QString msg)
             textEdit->ensureCursorVisible();
         }
     }
-    QDialog *dataTerminalWindow = this->findChild<QDialog*>("DataTerminalWindow");
-    if (dataTerminalWindow)
-    {
-        emit LOG_D("Found dataTerminalWindow", true, true);
-        QTextEdit *textEdit = dataTerminalWindow->findChild<QTextEdit*>("text_edit");
-        if (textEdit)
-        {
-            emit LOG_D("Found dataTerminalWindow->textEdit", true, true);
-            textEdit->insertPlainText(msg);
-            textEdit->ensureCursorVisible();
-        }
-    }
 }
 
 void MainWindow::update_vbatt()
@@ -2467,9 +2474,10 @@ void MainWindow::update_vbatt()
         return;
     unsigned long vBatt = 0;
 
-    if (!serial->get_use_openport2_adapter())
+    if (terminal_active || terminal_requested || interface_operation_active || !serial->get_use_openport2_adapter())
         return;
 
+    QScopedValueRollback<bool> polling(interface_operation_active, true);
     vBatt = serial->read_vbatt();
 
     QDialog *ecuOperationsWindow = this->findChild<QDialog*>("EcuOperationsWindow");
