@@ -70,9 +70,10 @@ operator explicitly confirms that the adapter and its current connection are
 reserved for this FastECU instance. This is not a server-enforced lease.
 A remote handover during active logger I/O is refused without stopping timers;
 retry manually when idle. The logger is stopped before handing over the
-reserved connection, and is not restarted automatically. Automatic interface
-polling is paused and resumed only after successful restoration of a closed
-remote channel and the previous port selection; otherwise it stays stopped.
+reserved connection, and is not restarted automatically. Upstream has no
+active serial interface polling timer; Terminal does not create or start one.
+The previous port selection is restored only when the remote channel is
+confirmed closed and the transport remains valid.
 
 Scoped RPCs require a valid source and a completed, error-free reply, with a
 10-second per-call timeout. An open is checked against the reported port state.
