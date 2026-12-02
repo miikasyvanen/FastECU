@@ -76,7 +76,7 @@ struct SerialPortActions {
     struct ResponsiveJ2534Wait {
         ResponsiveJ2534Wait(SerialPortActions &, bool, const bool *) {}
     };
-    bool read_serial_frame_checked(uint16_t timeout, QByteArray &frame) {
+    bool read_terminal_frame(uint16_t timeout, QByteArray &frame) {
         assert(open && !reading);
         reading = true;
         ++reads;
@@ -88,7 +88,8 @@ struct SerialPortActions {
         return !failed;
     }
     bool is_serial_port_open() const { return open; }
-    bool release_serial_port_checked() { assert(!reading); ++resets; open = false; return true; }
+    bool terminal_transport_valid() const { return true; }
+    bool release_terminal_port() { assert(!reading); ++resets; open = false; return true; }
     void set_comm_busy(bool) {}
     void set_read_vbatt(bool) {}
 };

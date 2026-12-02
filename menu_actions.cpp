@@ -946,11 +946,7 @@ void MainWindow::show_terminal_window()
         return;
     }
     if (terminal_active || terminal_requested) return;
-    if (!serial->isDirectConnection())
-    {
-        QMessageBox::warning(this, tr("Terminal"), tr("Remote Terminal requires server-side checked session ownership. The current remote API cannot verify exclusive adapter acquisition."));
-        return;
-    }
+    const bool remote = !serial->isDirectConnection();
     if (ecu_connection_active || ecu_operation_active || interface_operation_active || logger_control_active ||
         can_listener_on || simulate_obd_on || haltech_ic7_display_on)
     {
@@ -959,6 +955,11 @@ void MainWindow::show_terminal_window()
     }
     if (logparams_read_active || log_send_active || logging_request_active)
     {
+        if (remote)
+        {
+            QMessageBox::warning(this, tr("Terminal"), tr("Wait for the current remote logger operation to finish, then open Terminal again."));
+            return;
+        }
         // A logger callback may have pumped the event loop. Stop scheduling
         // new work and open the terminal only after that callback unwinds.
         terminal_requested = true;
@@ -970,6 +971,18 @@ void MainWindow::show_terminal_window()
     // Stop the logger before acquiring the terminal's modal transport lease.
     // Keep the lease during shutdown too, because the legacy stop call pumps events.
     QScopedValueRollback<bool> owning(terminal_active, true);
+    if (remote && QMessageBox::question(this, tr("Remote Terminal (legacy transport)"),
+            tr("The existing remote server cannot verify exclusive adapter ownership or driver-level I/O status. Continue only if the remote operator has reserved the adapter and its current connection for this FastECU instance. The current connection will be released before opening Terminal."),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+    SerialPortActions::TerminalTransportScope transport(*serial);
+    if (!transport.available())
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Remote source unavailable or previous remote session uncertain. Check the remote endpoint and restart FastECU."));
+        return;
+    }
+    const bool resumeSerialPoll = remote && serial_poll_timer->isActive();
+    if (remote) serial_poll_timer->stop();
     const bool wasLogging = logging_state;
     logging_poll_timer->stop();
     logparams_poll_timer->stop();
@@ -991,17 +1004,17 @@ void MainWindow::show_terminal_window()
     ecu_init_started = false;
     ecuid.clear();
     set_status_bar_label(false, false, "");
-    const bool released = serial->release_serial_port_checked();
+    const bool released = serial->release_terminal_handover();
     serial->set_comm_busy(false);
     serial_port_list->setEnabled(true);
     refresh_serial_port_list->setEnabled(true);
-    if (!released || serial->is_serial_port_open())
+    if (!released || !serial->terminal_transport_valid() || serial->is_serial_port_open() || !serial->terminal_transport_valid())
     {
         QMessageBox::warning(this, tr("Terminal"), tr("Could not release the FastECU connection. Terminal was not opened."));
         return;
     }
     const QStringList previousPorts = serial->get_serial_port_list();
-    if (!serial->set_serial_port_list(QStringList() << serial_ports.at(index)))
+    if (!serial->terminal_can_configure() || !serial->set_serial_port_list(QStringList() << serial_ports.at(index)) || !serial->terminal_transport_valid())
     {
         QMessageBox::warning(this, tr("Terminal"), tr("Could not select the terminal interface."));
         return;
@@ -1014,7 +1027,17 @@ void MainWindow::show_terminal_window()
         QObject::connect(&terminal, &DataTerminal::LOG_D, syslogger, &SystemLogger::log_messages);
         terminal.exec();
     }
-    serial->set_serial_port_list(previousPorts);
+    if (!remote)
+        serial->set_serial_port_list(previousPorts);
+    else if (serial->terminal_can_configure() && serial->set_serial_port_list(previousPorts) &&
+             serial->terminal_transport_valid())
+    {
+        if (resumeSerialPoll) serial_poll_timer->start();
+    }
+    else
+    {
+        QMessageBox::warning(this, tr("Terminal"), tr("Remote state could not be restored. Automatic interface polling remains stopped. Check the remote endpoint before restarting FastECU."));
+    }
 }
 
 void MainWindow::queue_terminal_handover()

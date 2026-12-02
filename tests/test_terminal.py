@@ -36,8 +36,8 @@ struct UI {Checkbox box;Checkbox *correlate=&box;};
 struct SerialPort {
     bool open=true,sendOk=true;
     std::vector<std::string> sent;
-    bool is_serial_port_open()const{return open;}
-    bool write_serial_frame_checked(const QByteArray &frame){sent.push_back(frame.bytes);return sendOk;}
+    bool terminal_port_open()const{return open;}
+    bool write_terminal_frame(const QByteArray &frame){sent.push_back(frame.bytes);return sendOk;}
 };
 struct DataTerminal {
     SerialPort transport;SerialPort *serial=&transport;

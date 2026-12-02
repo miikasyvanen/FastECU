@@ -50,7 +50,8 @@ open/close availability probe). `ERR_DEVICE_IN_USE`, `ERR_CHANNEL_IN_USE`,
 other failures and OS serial-open refusal prevent exchanges. The driver/OS
 reports availability; this does not prove that every unrelated process will
 honor an exclusive-access convention. The terminal never kills another
-application, forcibly acquires its handle or resets a foreign connection.
+application, forcibly acquires its handle or resets a foreign connection in the
+checked local path. Remote ownership relies on the operator reservation below.
 
 **Follow-up architecture:** FastECU already has a common transport facade, but
 there is no common session owner shared by logger, terminal, flashing, DTC/BIU,
@@ -59,10 +60,31 @@ are a bounded improvement, not a complete solution. A future unified session
 manager in `SerialPortActions` should acquire a named/typed owner, serialize I/O
 and handover, reject conflicting consumers, cancel and await outstanding calls
 before releasing the owner, and expose equivalent checked ownership on the
-remote server. Avoid parallel J2534 stacks in individual dialogs. Until that
-server-side contract exists, the terminal refuses remote transport rather than
-claiming exclusive access. This is a deliberate remote-Terminal limitation of
-this proposal; other remote workflows retain their legacy API.
+remote server. Avoid parallel J2534 stacks in individual dialogs.
+
+## Remote compatibility
+
+The existing QtRO interface (`serial_port_actions.rep`) remains unchanged.
+The improved Terminal also works with the legacy remote transport after the
+operator explicitly confirms that the adapter and its current connection are
+reserved for this FastECU instance. This is not a server-enforced lease.
+A remote handover during active logger I/O is refused without stopping timers;
+retry manually when idle. The logger is stopped before handing over the
+reserved connection, and is not restarted automatically. Automatic interface
+polling is paused and resumed only after successful restoration of a closed
+remote channel and the previous port selection; otherwise it stays stopped.
+
+Scoped RPCs require a valid source and a completed, error-free reply, with a
+10-second per-call timeout. An open is checked against the reported port state.
+The legacy send reply does not prove driver-level delivery; only a correlated
+ECU response can confirm diagnostic success. Read-only Listen uses the same
+remote API. Network latency may extend the overall wait beyond the nominal ECU
+response budget; cancellation is cooperative between RPCs.
+On ambiguous RPC failure, source loss (including reconnection), or inconsistent
+open/release results, no new Terminal RPC, automatic reset, or retry is sent.
+Check the remote adapter at the endpoint before restarting FastECU. Other
+legacy remote workflows keep their existing API and behavior. Server-side
+ownership remains a separate task requiring access to FastECU-client sources.
 
 ## Terminal behavior
 
@@ -85,6 +107,7 @@ python3 tests/test_terminal_listen.py
 python3 tests/test_terminal_acquisition.py
 python3 tests/test_terminal_handover.py
 python3 tests/test_checked_serial_facade.py
+python3 tests/test_remote_terminal_compat.py
 ```
 
 These compile selected production functions and protocol helpers with C++
@@ -92,9 +115,9 @@ Qt/transport/driver doubles. They check exact frames and response handling,
 monotonic timing, acquisition failure and partial cleanup, logger handover,
 receive-only polling, full-frame logging and facade reentrancy. They are not
 native Qt/Windows or adapter tests. No vendor DLL, real ROM, real vehicle trace
-or adapter is included. The static UI wiring checks are additional to the 82
-executed scenarios (30 exchange, 10 Listen, 21 acquisition/release, 12 logger
-handover, 9 facade).
+or adapter is included. The static UI wiring checks are additional to the 101
+executed scenarios (30 exchange, 10 Listen, 21 acquisition/release, 17 logger
+handover, 9 facade, 14 remote compatibility).
 
 ## Required native acceptance (not run)
 
@@ -108,6 +131,9 @@ handover, 9 facade).
   the driver reports busy, no fallback/diagnostic send or foreign close occurs,
   and retry after normal external release works. Check device absent, failed
   channel creation, partial cleanup and failed release behavior.
+* Verify legacy remote named-pipe and WebSocket connections with an unchanged
+  FastECU-client; consent refusal, logger handover, Connect/Listen, transport
+  loss and reconnect during an RPC. Use only a reserved read-only bench.
 * Check native and bridged Windows drivers, Linux OpenPort and generic serial
   on a read-only bench, timeout/cancel/Listen, UI control transitions, and
   logger/diagnostic/remote regressions. Confirm local GUI handover guards do not

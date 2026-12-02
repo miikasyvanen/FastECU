@@ -102,6 +102,8 @@ DataTerminal::DataTerminal(SerialPortActions *serial, QWidget *parent)
     connect(ui->closeButton, &QPushButton::clicked, this, &DataTerminal::reject);
     modeChanged();
     appendLog(tr("Select the transport and Connect. Commands are hexadecimal bytes. Suggestions do not restrict manual input."));
+    if (!serial->isDirectConnection())
+        appendLog(tr("Remote compatibility mode: operator-reserved adapter; server ownership and driver-level I/O status are not verified."), 'W');
 }
 
 DataTerminal::~DataTerminal()
@@ -147,24 +149,36 @@ void DataTerminal::closeEvent(QCloseEvent *event)
 void DataTerminal::restoreSettings()
 {
     if (settingsRestored) return;
-    serial->set_is_can_connection(saved.can);
-    serial->set_is_iso15765_connection(saved.iso);
-    serial->set_is_iso14230_connection(saved.kwp);
-    serial->set_is_29_bit_id(saved.extended);
-    serial->set_add_ssm_header(saved.ssmHeader);
-    serial->set_add_iso9141_header(saved.iso9141Header);
-    serial->set_add_iso14230_header(saved.kwpHeader);
-    serial->set_can_speed(saved.canSpeed);
-    serial->set_serial_port_baudrate(saved.baud);
-    serial->set_can_source_address(saved.canTx);
-    serial->set_can_destination_address(saved.canRx);
-    serial->set_iso15765_source_address(saved.isoTx);
-    serial->set_iso15765_destination_address(saved.isoRx);
-    serial->set_kline_startbyte(saved.start);
-    serial->set_kline_tester_id(saved.tester);
-    serial->set_kline_target_id(saved.target);
-    serial->set_serial_port_parity(saved.parity);
+    if (!serial->terminal_can_configure())
+    {
+        settingsRestored = true;
+        appendLog(tr("Remote settings were not restored: source or adapter state is uncertain."), 'W');
+        return;
+    }
+    bool restored = true;
+    restored = serial->set_is_can_connection(saved.can) && restored;
+    restored = serial->set_is_iso15765_connection(saved.iso) && restored;
+    restored = serial->set_is_iso14230_connection(saved.kwp) && restored;
+    restored = serial->set_is_29_bit_id(saved.extended) && restored;
+    restored = serial->set_add_ssm_header(saved.ssmHeader) && restored;
+    restored = serial->set_add_iso9141_header(saved.iso9141Header) && restored;
+    restored = serial->set_add_iso14230_header(saved.kwpHeader) && restored;
+    restored = serial->set_can_speed(saved.canSpeed) && restored;
+    restored = serial->set_serial_port_baudrate(saved.baud) && restored;
+    restored = serial->set_can_source_address(saved.canTx) && restored;
+    restored = serial->set_can_destination_address(saved.canRx) && restored;
+    restored = serial->set_iso15765_source_address(saved.isoTx) && restored;
+    restored = serial->set_iso15765_destination_address(saved.isoRx) && restored;
+    restored = serial->set_kline_startbyte(saved.start) && restored;
+    restored = serial->set_kline_tester_id(saved.tester) && restored;
+    restored = serial->set_kline_target_id(saved.target) && restored;
+    restored = serial->set_serial_port_parity(saved.parity) && restored;
     serial->set_read_vbatt(saved.readBattery);
+    if (!restored || !serial->terminal_transport_valid())
+    {
+        serial->invalidate_terminal_transport();
+        appendLog(tr("Could not fully restore transport settings."), 'W');
+    }
     settingsRestored = true;
 }
 
@@ -217,11 +231,12 @@ void DataTerminal::updateControls()
 {
     const bool listening = ui->listenButton->isChecked();
     const bool idle = !busy && !listening;
-    const bool ready = connected && idle;
-    ui->settings->setEnabled(!connected && !busy);
-    ui->connectButton->setEnabled(!connected && !busy && !releaseFailed);
+    const bool valid = serial->terminal_transport_valid();
+    const bool ready = connected && idle && valid;
+    ui->settings->setEnabled(!connected && !busy && valid);
+    ui->connectButton->setEnabled(!connected && !busy && !releaseFailed && valid);
     ui->disconnectButton->setEnabled(ready);
-    ui->listenButton->setEnabled(connected && (!busy || listening));
+    ui->listenButton->setEnabled(connected && ((valid && !busy) || listening));
     ui->listenButton->setText(listening ? tr("Stop listening") : tr("Listen"));
     ui->known->setEnabled(ready && (mode == Mode::Iso15765 || mode == Mode::Ssm));
     ui->correlate->setEnabled(ready);
@@ -231,12 +246,12 @@ void DataTerminal::updateControls()
     ui->cancelButton->setEnabled(busy && !listening);
     ui->clearButton->setEnabled(idle);
     ui->saveButton->setEnabled(idle);
-    ui->connectionStatus->setText(listening ? tr("Listening") : busy ? tr("Busy") : !connected ? tr("Disconnected") : tr("Connected"));
+    ui->connectionStatus->setText(!valid ? tr("Remote session unavailable") : listening ? tr("Listening") : busy ? tr("Busy") : !connected ? tr("Disconnected") : tr("Connected"));
 }
 
 void DataTerminal::connectInterface()
 {
-    if (busy || connected || releaseFailed) return;
+    if (busy || connected || releaseFailed || !serial->terminal_transport_valid()) return;
     bool speedOk = false, txOk = false, rxOk = false;
     const unsigned speed = ui->baud->text().toUInt(&speedOk);
     const unsigned tx = ui->testerId->text().toUInt(&txOk, 16);
@@ -252,37 +267,44 @@ void DataTerminal::connectInterface()
     busy = true;
     cancelled = false;
     updateControls();
-    // The main window has already released its own connection. Never close
-    // another session to make a connection attempt succeed.
+    // Do not change remote configuration if an unexpected channel is open.
+    if (!serial->terminal_can_configure())
+    {
+        appendLog(tr("Interface unavailable; no configuration or acquisition attempted."), 'E');
+        finishBusy();
+        return;
+    }
+    bool configured = true;
     streamBuffer.clear();
     tester = tx; target = rx;
-    serial->set_is_can_connection(mode == Mode::RawCan);
-    serial->set_is_iso15765_connection(mode == Mode::Iso15765);
-    serial->set_is_iso14230_connection(mode == Mode::Kwp);
-    serial->set_is_29_bit_id(extended);
+    configured = configured && serial->set_is_can_connection(mode == Mode::RawCan);
+    configured = configured && serial->set_is_iso15765_connection(mode == Mode::Iso15765);
+    configured = configured && serial->set_is_iso14230_connection(mode == Mode::Kwp);
+    configured = configured && serial->set_is_29_bit_id(extended);
     // The terminal frames its own messages (including raw KWP input).
-    serial->set_add_ssm_header(false);
-    serial->set_add_iso9141_header(false);
-    serial->set_add_iso14230_header(false);
+    configured = configured && serial->set_add_ssm_header(false);
+    configured = configured && serial->set_add_iso9141_header(false);
+    configured = configured && serial->set_add_iso14230_header(false);
     if (can)
     {
-        serial->set_can_speed(QString::number(speed));
-        serial->set_can_source_address(tx);
-        serial->set_can_destination_address(rx);
-        serial->set_iso15765_source_address(tx);
-        serial->set_iso15765_destination_address(rx);
+        configured = configured && serial->set_can_speed(QString::number(speed));
+        configured = configured && serial->set_can_source_address(tx);
+        configured = configured && serial->set_can_destination_address(rx);
+        configured = configured && serial->set_iso15765_source_address(tx);
+        configured = configured && serial->set_iso15765_destination_address(rx);
     }
     else
     {
-        serial->set_serial_port_baudrate(QString::number(speed));
-        serial->set_serial_port_parity(ui->parity->currentData().toUInt());
-        serial->set_kline_startbyte(0x80);
-        serial->set_kline_tester_id(static_cast<uint8_t>(tx));
-        serial->set_kline_target_id(static_cast<uint8_t>(rx));
+        configured = configured && serial->set_serial_port_baudrate(QString::number(speed));
+        configured = configured && serial->set_serial_port_parity(ui->parity->currentData().toUInt());
+        configured = configured && serial->set_kline_startbyte(0x80);
+        configured = configured && serial->set_kline_tester_id(static_cast<uint8_t>(tx));
+        configured = configured && serial->set_kline_target_id(static_cast<uint8_t>(rx));
     }
     serial->set_read_vbatt(false);
     QString error;
-    connected = !cancelled && serial->open_serial_port_checked(error);
+    if (!configured) error = tr("Transport configuration failed.");
+    connected = configured && !cancelled && serial->open_terminal_port(error);
     if (!connected)
     {
         if (cancelled) appendLog(tr("Connection cancelled."));
@@ -302,7 +324,9 @@ void DataTerminal::connectInterface()
 #endif
         appendLog(tr("Connected: %1; %2 bit/s; TX %3; RX %4")
                   .arg(ui->transport->currentText()).arg(speed).arg(QString::number(tx,16).toUpper()).arg(QString::number(rx,16).toUpper()));
-        if (!checkedTransport)
+        if (!serial->isDirectConnection())
+            appendLog(tr("Remote port reported open. Send/receive RPC results do not confirm driver-level delivery."), 'W');
+        else if (!checkedTransport)
             appendLog(tr("OS serial port acquired; this transport does not expose all J2534 send/receive status."), 'W');
         previousIncomplete = false;
         refreshBattery();
@@ -317,7 +341,7 @@ void DataTerminal::closeTransport()
     listenTimer.stop();
     ui->listenButton->setChecked(false);
     const bool hadConnection = connected;
-    if (hadConnection && !serial->release_serial_port_checked())
+    if (hadConnection && !serial->release_terminal_port())
     {
         releaseFailed = true;
         appendLog(tr("Adapter release failed. Close the terminal and resolve the driver error before reconnecting."), 'E');
@@ -381,7 +405,7 @@ bool DataTerminal::readFrame(int timeout, QByteArray &frame)
         return true;
     }
     QByteArray received;
-    const bool ok = serial->read_serial_frame_checked(static_cast<uint16_t>(timeout), received);
+    const bool ok = serial->read_terminal_frame(static_cast<uint16_t>(timeout), received);
     if (ok && streamTransport)
     {
         streamBuffer += received.toStdString();
@@ -531,7 +555,7 @@ void DataTerminal::runSteps(const QList<Step> &steps)
     {
         for (const auto &step : steps)
         {
-            if (cancelled || !serial->is_serial_port_open()) { completed = false; break; }
+            if (cancelled || !serial->terminal_port_open()) { completed = false; break; }
             if (step.delayMs >= 0)
             {
                 QElapsedTimer timer;
@@ -551,7 +575,7 @@ void DataTerminal::runSteps(const QList<Step> &steps)
     }
     if (steps.size() > 1)
         appendLog(completed && !cancelled ? tr("Command file completed.") : tr("Command file stopped; no automatic retries."), completed && !cancelled ? 'I' : 'W');
-    if (!serial->is_serial_port_open()) closeTransport();
+    if (!serial->terminal_port_open()) closeTransport();
     if (connected && !cancelled && !previousIncomplete) refreshBattery();
     finishBusy();
 }
@@ -568,14 +592,14 @@ bool DataTerminal::exchange(const QByteArray &bytes)
     QElapsedTimer timer;
     timer.start();
     terminal_wait::Deadline wait;
-    if (!serial->write_serial_frame_checked(frame))
+    if (!serial->write_terminal_frame(frame))
     {
         previousIncomplete = true;
         appendLog(tr("Command send failed; delivery not confirmed. No retry."), 'E');
         return false;
     }
     qint64 nextLog = 10000;
-    while (!cancelled && serial->is_serial_port_open())
+    while (!cancelled && serial->terminal_port_open())
     {
         const qint64 remaining = wait.expires - timer.elapsed();
         if (remaining <= 0) break;
@@ -639,7 +663,7 @@ bool DataTerminal::exchange(const QByteArray &bytes)
     }
     previousIncomplete = true;
     if (cancelled) appendLog(tr("Request cancelled; delivery or final ECU result may be unknown."), 'W');
-    else if (!serial->is_serial_port_open()) appendLog(tr("ECU connection lost while waiting for response."), 'E');
+    else if (!serial->terminal_port_open()) appendLog(tr("ECU connection lost while waiting for response."), 'E');
     else if (wait.pending) appendLog(tr("Response Pending timeout: no final ECU response within %1 seconds.").arg(terminal_wait::pendingTimeoutMs / 1000), 'E');
     else appendLog(tr("No matching response within %1 seconds.").arg(terminal_wait::initialTimeoutMs / 1000), 'W');
     return false;
@@ -647,7 +671,7 @@ bool DataTerminal::exchange(const QByteArray &bytes)
 
 void DataTerminal::refreshBattery()
 {
-    if (cancelled || !serial->is_serial_port_open() || !serial->get_use_openport2_adapter()) return;
+    if (cancelled || !serial->terminal_port_open() || !serial->get_use_openport2_adapter()) return;
     const auto mv = serial->read_vbatt();
     serial->set_read_vbatt(false);
     if (mv == STATUS_ERROR || mv == 0)
