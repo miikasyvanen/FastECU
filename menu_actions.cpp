@@ -9,8 +9,8 @@
 
 void MainWindow::menu_action_triggered(QString action)
 {
-    if (terminal_active || terminal_requested) return;
     // FILE MENU
+    if (terminal_active || terminal_requested) return;
     if (action == "new"){
         qDebug() << action;}
     if (action == "open_calibration")

@@ -650,8 +650,8 @@ QStringList MainWindow::create_log_transports_list()
 
 void MainWindow::select_protocol()
 {
-    if (terminal_active || terminal_requested) return;
     //emit LOG_D("Select protocol", true, true);
+    if (terminal_active || terminal_requested) return;
     ProtocolSelect protocolSelect(configValues);
     connect(&protocolSelect, SIGNAL(finished (int)), this, SLOT(select_protocol_finished(int)));
     protocolSelect.exec();
@@ -686,8 +686,8 @@ void MainWindow::select_protocol_finished(int result)
 
 void MainWindow::select_vehicle()
 {
-    if (terminal_active || terminal_requested) return;
     //emit LOG_D("Select protocol";
+    if (terminal_active || terminal_requested) return;
     VehicleSelect vehicleSelect(configValues);
     connect(&vehicleSelect, SIGNAL(finished (int)), this, SLOT(select_vehicle_finished(int)));
     vehicleSelect.exec();
@@ -2009,6 +2009,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         event->ignore();
         return;
     }
+    Q_UNUSED(event)
     close_app();
 }
 
