@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_unisia_jecs_m32r.h"
+#include "../read_page_check.h"
 #include "serial_port_actions.h"
 
 FlashEcuSubaruUnisiaJecsM32r::FlashEcuSubaruUnisiaJecsM32r(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -334,7 +335,7 @@ int FlashEcuSubaruUnisiaJecsM32r::read_mem(uint32_t start_addr, uint32_t length)
         output.remove(10, 1);
         output.append(calculate_checksum(output, false));
         serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(serial_read_extra_long_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_extra_long_timeout), serial_read_extra_long_timeout);
         if (received.length() > 4)
         {
             if ((uint8_t)received.at(4) != 0xE0)
@@ -351,6 +352,14 @@ int FlashEcuSubaruUnisiaJecsM32r::read_mem(uint32_t start_addr, uint32_t length)
             return STATUS_ERROR;
         }
 
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize + 1), addr);
+        if (page_error.isEmpty() && !ReadPageCheck::ssm_sum_ok(received))
+            page_error = QString("Reading 0x%1: the answer's checksum byte is wrong").arg(addr, 0, 16);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
         received.remove(0, 5);
         received.remove(received.length() - 1, 1);
         mapdata.append(received);

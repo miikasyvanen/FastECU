@@ -303,7 +303,7 @@ private:
     void refresh_document_views(int index, bool bytesChanged);
     void record_rom_edit(int index);
     qint64 document_history(int index, bool redo);
-    bool save_document(int index, bool saveAs);
+    bool save_document(int index, bool saveAs, const QByteArray *rawReadback = nullptr);
     bool confirm_document_close(int index);
     void close_document_maps(int index);
     void save_calibration_file();
@@ -330,6 +330,8 @@ private:
     //Connect signals for any flash class and execute ::run() method
     template <typename FLASH_CLASS>
     FLASH_CLASS* connect_signals_and_run_module(FLASH_CLASS *object);
+    // Stop is only available for the active read operation.
+    QString ecu_operation_cmd_type;
     QByteArray aes_ecb_test(QByteArray challenge, QByteArray key);
     void aes_ecb_example();
     void SetComboBoxItemEnabled(QComboBox * comboBox, int index, bool enabled);

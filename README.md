@@ -34,6 +34,15 @@ https://www.paypal.com/paypalme/miikasyvanen
 I can also be reached via email: info@fastecu.fi
 Support forum found here: https://www.fastecu.fi/forum/
 
+### Optional 32-bit J2534 driver support in the 64-bit Windows build
+
+FastECU can use a native 64-bit J2534 DLL or an optional 32-bit helper for a
+registered x86 driver. The existing MXE build remains the default. To build
+and package the helper alongside the 64-bit executable, use
+`deployment/build_windows.sh qt6 64 --j2534-bridge` (also supports `qt5`).
+The MXE x86 C++ compiler is required for the helper; no x86 Qt SDK is needed.
+See [bridge setup, limitations and tests](serial_port/j2534_bridge/README.md).
+
 ### Reading and writing over OBD
 Read only where marked (the write is not implemented or not yet validated for those).
 
