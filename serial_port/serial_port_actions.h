@@ -34,6 +34,22 @@ public:
     ~SerialPortActions();
 
     bool isDirectConnection(void);
+    bool responsive_j2534_wait_enabled();
+
+    // Only the owning diagnostic dialog opts in; restore the previous policy
+    // even on early return. Remote and Linux transports retain their behavior.
+    class ResponsiveJ2534Wait
+    {
+    public:
+        explicit ResponsiveJ2534Wait(SerialPortActions &owner)
+            : owner(owner), previous(owner.set_responsive_j2534_reads(true)) {}
+        ~ResponsiveJ2534Wait() { owner.set_responsive_j2534_reads(previous); }
+        ResponsiveJ2534Wait(const ResponsiveJ2534Wait &) = delete;
+        ResponsiveJ2534Wait &operator=(const ResponsiveJ2534Wait &) = delete;
+    private:
+        SerialPortActions &owner;
+        const bool previous;
+    };
 
     bool get_serialPortAvailable();
     bool set_serialPortAvailable(bool value);
@@ -199,6 +215,7 @@ private:
     void sendAutoDiscoveryMessage();
     void delay(int timeout);
 
+    bool set_responsive_j2534_reads(bool enabled);
     QAtomicInteger<bool> is_read_vbatt = false;
     QAtomicInteger<bool> is_comm_busy = false;
     unsigned long vBatt = 0;
