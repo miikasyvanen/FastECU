@@ -2,6 +2,8 @@
 #include <stdarg.h>
 #include <string.h>
 #include "J2534_win.h"
+#include "j2534_bridge/pe_bitness.h"
+#include <string>
 #if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
 #else
 #include <dlfcn.h>
@@ -24,6 +26,16 @@ J2534::J2534()
 
 void J2534::setDllName(const char* name)
 {
+    if (!name)
+        return;
+    if (strcmp(dllName, name) != 0)
+        disable();
+    lastError[0] = '\0';
+    if (strlen(name) >= sizeof(dllName)) {
+        dllName[0] = '\0';
+        strcpy(lastError, "J2534 DLL path exceeds supported length");
+        return;
+    }
     strcpy(dllName,name);
 }
 
@@ -34,6 +46,8 @@ void J2534::getDllName(char* name)
 
 void J2534::disable()
 {
+    bridge.reset();
+    J2534_init_ok = false;
     if (hDLL)
     {
         FreeLibrary(hDLL);
@@ -48,24 +62,12 @@ char* J2534::getLastError()
 
 bool J2534::valid()
 {
-    return hDLL != NULL;
+    return bridge ? bridge->IsRunning() : hDLL != NULL;
 }
 
 J2534::~J2534()
 {
-#if defined(OP20PT32_USE_LIB)
-//	if (hDLL)
-//		::OP20PT32_Stop();
-//#else
-
-#if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
-    if (hDLL)
-        FreeLibrary(hDLL);
-#else
-    if (hDLL)
-        dlclose(hDLL);
-#endif
-#endif
+    disable();
 }
 
 #if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
@@ -198,7 +200,7 @@ long J2534::LoadJ2534DLL(const char* szDLL)
     hDLL = NULL;
 
 #if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
-    if (!(hDLL = LoadLibraryA(szDLL)))
+    if (!(hDLL = LoadLibraryExA(szDLL, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)))
     {
         strcpy(lastError,"error loading J2534 DLL");
         return false;
@@ -257,14 +259,47 @@ long J2534::LoadJ2534DLL(const char* szDLL)
 
 bool J2534::checkDLL()
 {
-    if (!hDLL)
-        LoadJ2534DLL(dllName);
-    return (hDLL != NULL);
+    if (bridge)
+        return bridge->IsRunning(); // never silently reconnect an active session
+    if (hDLL)
+        return true;
+    if (!dllName[0])
+        return false;
+#if defined(_WIN64)
+    bool is32Bit = false;
+    if (!IsDll32Bit(dllName, is32Bit)) {
+        strcpy(lastError, "J2534 DLL is missing or is not a supported PE image");
+        return false;
+    }
+    if (is32Bit) {
+        char executable[32768];
+        const DWORD size = GetModuleFileNameA(nullptr, executable, sizeof(executable));
+        if (!size || size >= sizeof(executable)) {
+            strcpy(lastError, "Cannot resolve FastECU executable path");
+            return false;
+        }
+        std::string host(executable, size);
+        const auto slash = host.find_last_of("\\/");
+        if (slash == std::string::npos)
+            return false;
+        host.resize(slash + 1);
+        host += "j2534_bridge\\j2534_bridge_host.exe";
+        bridge.reset(new J2534BridgeClient(host, dllName));
+        if (!bridge->Start()) {
+            strncpy(lastError, bridge->LastError().c_str(), sizeof(lastError)-1);
+            lastError[sizeof(lastError)-1] = '\0';
+            return false;
+        }
+        return true;
+    }
+#endif
+    LoadJ2534DLL(dllName);
+    return hDLL != NULL;
 }
 
 bool J2534::is_serial_port_open()
 {
-    return J2534_init_ok;
+    return J2534_init_ok && (!bridge || bridge->IsRunning());
 }
 
 long J2534::PassThruOpen(const void *pName, unsigned long *pDeviceID)
@@ -272,6 +307,8 @@ long J2534::PassThruOpen(const void *pName, unsigned long *pDeviceID)
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruOpen(pName,pDeviceID);
     DBGPRINT(("PassThruOpen(name=%s,pDeviceID=@%08X)\n",(char*)pName,pDeviceID));
 
     result = (*pfPassThruOpen)(pName,pDeviceID);
@@ -285,6 +322,8 @@ long J2534::PassThruClose(unsigned long DeviceID)
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruClose(DeviceID);
     DBGPRINT(("PassThruClose(%u)\n",DeviceID));
     result = (*pfPassThruClose)(DeviceID);
     DBGPRINT(("PassThruClose returned result %d\n",result));
@@ -297,6 +336,8 @@ long J2534::PassThruConnect(unsigned long DeviceID, unsigned long ProtocolID, un
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruConnect(DeviceID,ProtocolID,Flags,Baudrate,pChannelID);
     DBGPRINT(("PassThruConnect(DeviceID=%u,ProtocolID=%u,Flags=%08X,Baudrate=%u,pChannelID=@%08X)\n",DeviceID,ProtocolID,Flags,Baudrate,pChannelID));
     result = (*pfPassThruConnect)(DeviceID,ProtocolID,Flags,Baudrate,pChannelID);
     DBGPRINT(("PassThruConnect returned result %d and ChannelID %u\n",result,*pChannelID));
@@ -308,17 +349,22 @@ long J2534::PassThruDisconnect(unsigned long ChannelID)
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruDisconnect(ChannelID);
     DBGPRINT(("PassThruDisconnect(ChannelID=%u)\n",ChannelID));
     result = (*pfPassThruDisconnect)(ChannelID);
     DBGPRINT(("PassThruDisconnect returned result %d\n",result));
     return result;
 }
 
-long J2534::PassThruReadMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs, unsigned long Timeout)
+long J2534::PassThruReadMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs,
+                             unsigned long Timeout, j2534_bridge::IdleCallback idle)
 {
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruReadMsgs(ChannelID,pMsg,pNumMsgs,Timeout,idle);
     DBGPRINT(("PassThruReadMsgs(ChannelID=%u,pMsg=@%08X,pNumMsgs=%u,Timeout=%u)\n",ChannelID,pMsg,*pNumMsgs,Timeout));
     result = (*pfPassThruReadMsgs)(ChannelID,pMsg,pNumMsgs,Timeout);
     DBGPRINT(("PassThruReadMsgs returned result %d\n",result));
@@ -331,6 +377,8 @@ long J2534::PassThruWriteMsgs(unsigned long ChannelID, const PASSTHRU_MSG *pMsg,
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruWriteMsgs(ChannelID,pMsg,pNumMsgs,Timeout);
     DBGPRINT(("PassThruWriteMsgs(ChannelID=%u,pMsg=@%08X,NumMsgs=%u,Timeout=%u)\n",ChannelID,pMsg,*pNumMsgs,Timeout));
     result = (*pfPassThruWriteMsgs)(ChannelID,pMsg,pNumMsgs,Timeout);
     for (i = 0; i < *pNumMsgs; i++)
@@ -344,6 +392,8 @@ long J2534::PassThruStartPeriodicMsg(unsigned long ChannelID, const PASSTHRU_MSG
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruStartPeriodicMsg(ChannelID,pMsg,pMsgID,TimeInterval);
     DBGPRINT(("PassThruStartPeriodicMsg(ChannelID=%u,pMsg=@%08X,pMsgID=@%08X,TimeInterval=%u)\n",ChannelID,pMsg,pMsgID,TimeInterval));
     result = (*pfPassThruStartPeriodicMsg)(ChannelID,pMsg,pMsgID,TimeInterval);
     DBGPRINTPT((pMsg,0));
@@ -356,6 +406,8 @@ long J2534::PassThruStopPeriodicMsg(unsigned long ChannelID, unsigned long MsgID
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruStopPeriodicMsg(ChannelID,MsgID);
     DBGPRINT(("PassThruStopPeriodicMsg(ChannelID=%u,MsgID=@%08X,TimeInterval=%u)\n",ChannelID,MsgID));
     result = (*pfPassThruStopPeriodicMsg)(ChannelID,MsgID);
     DBGPRINT(("PassThruStopPeriodicMsg returned result %d\n",result));
@@ -369,6 +421,8 @@ long J2534::PassThruStartMsgFilter(unsigned long ChannelID,
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruStartMsgFilter(ChannelID,FilterType,pMaskMsg,pPatternMsg,pFlowControlMsg,pMsgID);
     DBGPRINT(("PassThruStartMsgFilter(ChannelID=%u,FilterType=%u,pMaskMsg=@%08X,pPatternMsg=@%08X,pFlowControlMsg=@%08X,pMsgID=@%08X)\n",
         ChannelID,FilterType,pMaskMsg,pPatternMsg,pFlowControlMsg,pMsgID));
     DBGPRINT(("MaskMsg\n",result));
@@ -387,6 +441,8 @@ long J2534::PassThruStopMsgFilter(unsigned long ChannelID, unsigned long MsgID)
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruStopMsgFilter(ChannelID,MsgID);
     DBGPRINT(("PassThruStopMsgFilter(ChannelID=%u,MsgID=@%08X,TimeInterval=%u)\n",ChannelID,MsgID));
     result = (*pfPassThruStopMsgFilter)(ChannelID,MsgID);
     DBGPRINT(("PassThruStopMsgFilter returned result %d\n",result));
@@ -398,6 +454,8 @@ long J2534::PassThruSetProgrammingVoltage(unsigned long DeviceID, unsigned long 
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruSetProgrammingVoltage(DeviceID,Pin,Voltage);
     DBGPRINT(("PassThruSetProgrammingVoltage(DeviceID=%u,Pin=%u,Voltage=%u)\n",DeviceID,Pin,Voltage));
     result = (*pfPassThruSetProgrammingVoltage)(DeviceID,Pin,Voltage);
     DBGPRINT(("PassThruSetProgrammingVoltage returned result %d\n",result));
@@ -409,6 +467,8 @@ long J2534::PassThruReadVersion(char *pApiVersion,char *pDllVersion,char *pFirmw
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruReadVersion(pApiVersion,pDllVersion,pFirmwareVersion,DeviceID);
     DBGPRINT(("PassThruReadVersion(DeviceID=%u,pFirmwareVersion=@%08X,pDllVersion=@%08X,pApiVersion=@%08X)\n",DeviceID,pFirmwareVersion,pDllVersion,pApiVersion));
     result = (*pfPassThruReadVersion)(DeviceID,pFirmwareVersion,pDllVersion,pApiVersion);
     DBGPRINT(("PassThruReadVersion returned result %d and FirmwareVersion [%s], DllVersion [%s], ApiVersion [%s]\n",result,pFirmwareVersion,pDllVersion,pApiVersion));
@@ -417,6 +477,16 @@ long J2534::PassThruReadVersion(char *pApiVersion,char *pDllVersion,char *pFirmw
 
 long J2534::PassThruGetLastError(char *pErrorDescription)
 {
+    if (bridge)
+        return bridge->PassThruGetLastError(pErrorDescription);
+    if (!hDLL) {
+        if (pErrorDescription) {
+            strncpy(pErrorDescription, lastError, 79);
+            pErrorDescription[79] = '\0';
+        }
+        return STATUS_NOERROR;
+    }
+
     long result = STATUS_NOERROR;
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
@@ -619,6 +689,8 @@ long J2534::PassThruIoctl(unsigned long ChannelID, unsigned long IoctlID, const 
 
     if (!checkDLL())
         return ERR_DEVICE_NOT_CONNECTED;
+    if (bridge)
+        return bridge->PassThruIoctl(ChannelID,IoctlID,pInput,pOutput);
 
     switch (IoctlID)
     {

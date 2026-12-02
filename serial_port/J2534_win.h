@@ -10,10 +10,15 @@
 #pragma once
 
 #if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
 #include "J2534_tactrix_win.h"
+#include <memory>
+#include "j2534_bridge/j2534_bridge_client.h"
 
 #define PTfn(name) PF_##name* pf##name
 #define PText(name) PT_API PF_##name name
@@ -51,6 +56,7 @@ public:
     void setDllName(const char* name);
     void getDllName(char* name);
     bool valid();
+    bool usesBridge() const { return bool(bridge); }
     void debug(bool enable) { debugMode = enable; };
     char* getLastError();
 
@@ -58,7 +64,8 @@ public:
     long PassThruClose(unsigned long DeviceID);
     long PassThruConnect(unsigned long DeviceID, unsigned long ProtocolID, unsigned long Flags, unsigned long Baudrate, unsigned long *pChannelID);
     long PassThruDisconnect(unsigned long ChannelID);
-    long PassThruReadMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs, unsigned long Timeout);
+    long PassThruReadMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs,
+                           unsigned long Timeout, j2534_bridge::IdleCallback idle = nullptr);
     long PassThruWriteMsgs(unsigned long ChannelID, const PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs, unsigned long Timeout);
     long PassThruStartPeriodicMsg(unsigned long ChannelID, const PASSTHRU_MSG *pMsg, unsigned long *pMsgID, unsigned long TimeInterval);
     long PassThruStopPeriodicMsg(unsigned long ChannelID, unsigned long MsgID);
@@ -81,7 +88,8 @@ private:
     void dump_sbyte_array(const SBYTE_ARRAY* s);
     void dump_sconfig_param(SCONFIG s);
 
-    char lastError[256];
+    std::unique_ptr<J2534BridgeClient> bridge;
+    char lastError[256] = {};
     char dllName[256];
     bool debugMode;
     bool isLibraryInitialized;
