@@ -67,6 +67,9 @@ public:
     void refreshDocuments();
     void setDefinitionLoader(rom_inspector::Loader loader);
     void setCalibrationDirectory(const QString &directory);
+    void setTableSearchConfigPath(const QString &path) { inspector->setTableSearchConfigPath(path); }
+    void enableRawCopyMode();
+    bool confirmRawClose();
     void refreshTablePalette();
     void saveWindowGeometry();
 

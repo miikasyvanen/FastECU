@@ -86,6 +86,11 @@ int main(int argc, char **argv)
     writeFixture(root + "kernels/" + kernel, "stale local copy");
     require(kernelFile(root + "kernels", kernel) == ":/kernels/" + kernel, "stale local file cannot override stock");
     require(readFixture(kernelFile(root + "kernels", kernel)) == stock, "resource content unchanged");
+    require(kernelFile(root+"kernels",kernel,true)==root+"kernels/"+kernel,"explicit external kernel");
+    require(kernelFile(root+"kernels","../bad.bin",true).isEmpty(),"reject kernel traversal");
+    writeFixture(root+"config/menu.cfg","custom menu");
+    require(configResource(root+"config","menu.cfg")==":/config/menu.cfg","embedded menu default");
+    require(configResource(root+"config","menu.cfg",true)==root+"config/menu.cfg","explicit external menu");
     require(readFixture(root + "kernels/" + kernel) == "stale local copy", "old file preserved");
     const QString custom = "custom-not-bundled.bin";
     writeFixture(root + "kernels/" + custom, "custom kernel fixture");

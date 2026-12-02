@@ -50,6 +50,7 @@ for field, widget in (('ecuflash_definition_files_directory', 'ecuflash_def_dir_
     assert f'configValues->{field} = {widget}->text();' in settings
 assert main.index('check_config_dirs(configValues)') < main.index('emit enable_log_write_to_file(true)')
 assert main.count('user_paths::kernelFile(') == 2
+assert 'configValues->external_resources).startsWith(":/")' in function(main, 'bool MainWindow::flash_protocol_test_write_allowed(')
 assert 'QFile::ReadOnly | QFile::Text' in function(source, 'FileActions::ConfigValuesStructure *FileActions::read_protocols_file(')
 assert 'config.qrc' in (ROOT / 'FastECU.pro').read_text() and 'kernels.qrc' in (ROOT / 'FastECU.pro').read_text()
 for qrc in ('config.qrc', 'kernels.qrc'):
@@ -195,7 +196,7 @@ struct FileActions {
         QString ecuflash_definition_files_directory,romraider_logger_definition_file;
         QStringList romraider_definition_files,calibration_files;
         QString use_ecuflash_definitions="disabled", use_romraider_definitions="disabled", primary_definition_base="romraider";
-        bool config_initial_setup=false;
+        bool config_initial_setup=false,portable_profile=false,external_resources=false;
     };
     QString tr(const char *s){return s;}void LOG_D(const QString&,bool,bool){}void LOG_I(const QString&,bool,bool){}
     ConfigValuesStructure* set_base_dirs(ConfigValuesStructure*);
@@ -273,6 +274,14 @@ int main(){
     addFile(targetRoot+"config/protocols.cfg","stale catalog");addFile(targetRoot+"config/menu.cfg","stale menu");
     check(fa.set_base_dirs(&cfg)==&cfg);check(cfg.protocols_file==":/config/protocols.cfg");check(cfg.menu_file==":/config/menu.cfg");
     check(tree.at(key(targetRoot+"config/protocols.cfg")).content=="stale catalog");
+    cfg.external_resources=true;
+    check(fa.set_base_dirs(&cfg)==&cfg);check(cfg.protocols_file==targetRoot+"config/protocols.cfg");check(cfg.menu_file==targetRoot+"config/menu.cfg");
+    check(kernelFile(targetRoot+"kernels/","test.bin",true)==targetRoot+"kernels/test.bin");
+    check(kernelFile(targetRoot+"kernels/","../test.bin",true).isEmpty());
+    FileActions::ConfigValuesStructure isolated;isolated.portable_profile=true;isolated.app_base_config_directory="/standalone/profile/";
+    check(fa.set_base_dirs(&isolated)==&isolated);check(isolated.config_file=="/standalone/profile/config/fastecu.cfg");
+    check(fa.check_config_dirs(&isolated)==&isolated);check(isolated.config_source_file==":/config/fastecu.cfg");
+    check(isolated.menu_file==":/config/menu.cfg");
     FileActions::ConfigValuesStructure fresh;fresh.config_source_file=":/config/fastecu.cfg";fresh.logger_file=targetRoot+"config/fresh-logger.cfg";
     check(fa.install_logger_config(&fresh));check(tree.at(key(fresh.logger_file)).content=="default logger");
 #ifdef Q_OS_WIN
@@ -282,6 +291,7 @@ int main(){
     addDir(pf86+"/OpenECU/EcuFlash/rommetadata");addDir(pf64+"/OpenECU/EcuFlash/rommetadata");
     env["ProgramFiles(x86)"]="C:\\Program Files (x86)";env["ProgramFiles"]="C:\\Program Files";env["ProgramW6432"]=pf64;
     check(installedEcuFlash()==pf86+"/OpenECU/EcuFlash/rommetadata/");
+    isolated.config_initial_setup=true;fa.configure_ecuflash_on_first_run(&isolated);check(isolated.ecuflash_definition_files_directory.isEmpty());
     fresh.config_initial_setup=true;fa.configure_ecuflash_on_first_run(&fresh);check(fresh.ecuflash_definition_files_directory==pf86+"/OpenECU/EcuFlash/rommetadata/");check(fresh.use_ecuflash_definitions=="enabled");check(fresh.primary_definition_base=="ecuflash");
     fresh.ecuflash_definition_files_directory="/custom/path";fresh.use_ecuflash_definitions="disabled";fa.configure_ecuflash_on_first_run(&fresh);check(fresh.ecuflash_definition_files_directory=="/custom/path");check(fresh.use_ecuflash_definitions=="disabled");
     fresh.ecuflash_definition_files_directory="";fresh.config_initial_setup=false;fa.configure_ecuflash_on_first_run(&fresh);check(fresh.ecuflash_definition_files_directory.isEmpty());

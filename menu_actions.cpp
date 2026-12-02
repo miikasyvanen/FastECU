@@ -25,6 +25,8 @@ void MainWindow::menu_action_triggered(QString action)
         save_calibration_file_as();
     if (action == "compare_rom")
         show_hex_editor(true);
+    if (action == "raw_binary_editor")
+        show_hex_editor(false,true);
     if (action == "close_calibration")
         close_calibration();
     if (action == "quit")
@@ -880,10 +882,18 @@ void MainWindow::show_dtc_window()
     emit LOG_D("DTC operations stopped", true, true);
 }
 
-void MainWindow::show_hex_editor(bool compare)
+void MainWindow::show_hex_editor(bool compare, bool rawCopy)
 {
     if(documentDialogActive||workspaceClosing||ecu_operation_active||terminal_active||terminal_requested||interface_operation_active)return;
     auto *editor=new HexEdit(QByteArray(),QString(),this);editor->setAttribute(Qt::WA_DeleteOnClose,true);
+    editor->setCalibrationDirectory(configValues->calibration_files_directory);
+    editor->setTableSearchConfigPath(QDir(configValues->config_files_directory).filePath("table_inspector.cfg"));
+    if(rawCopy){
+        editor->enableRawCopyMode();
+        const auto path=QFileDialog::getOpenFileName(editor,tr("Open Raw Binary"),configValues->calibration_files_directory,tr("All files (*)"));
+        if(path.isEmpty()){editor->close();return;}
+        editor->loadFile(path);return;
+    }
     const int selected=selected_document();const auto initial=selected>=0?ecuCalDef[selected]->documentId:ecuCalDefIndex?ecuCalDef[0]->documentId:0;
     auto busy=[this]{return documentDialogActive||workspaceClosing||ecu_operation_active||terminal_active||terminal_requested||interface_operation_active;};
     const auto legacyLayout=[](const FileActions::EcuCalDefStructure &cal){
@@ -907,7 +917,6 @@ void MainWindow::show_hex_editor(bool compare)
     };
     bridge.history=[this,busy,legacyLayout](quint64 id,bool redo)->qint64 {const int i=document_index(id);return busy()||i<0||legacyLayout(*ecuCalDef[i])?-1:document_history(i,redo);};
     bridge.save=[this,busy](quint64 id,bool saveAs){const int i=document_index(id);return !busy()&&i>=0&&save_document(i,saveAs);};
-    editor->setCalibrationDirectory(configValues->calibration_files_directory);
     editor->setDocuments(std::move(bridge),initial);
     connect(this,&MainWindow::romDocumentsChanged,editor,&HexEdit::refreshDocuments);
     if(!initial&&compare){const auto path=QFileDialog::getOpenFileName(editor,tr("Open Original ROM"),configValues->calibration_files_directory,tr("ROM files (*.bin *.hex);;All files (*)"));if(!path.isEmpty())editor->loadFile(path);}

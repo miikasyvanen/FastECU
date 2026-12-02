@@ -42,7 +42,8 @@ const QColor MainWindow::RED_LIGHT_ON = QColor(255, 64, 64);
 const QColor MainWindow::YELLOW_LIGHT_ON = QColor(223, 223, 64);
 const QColor MainWindow::GREEN_LIGHT_ON = QColor(64, 255, 64);
 
-MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *parent)
+MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *parent,
+                       const QString &portableDirectory, bool externalResources)
     : QMainWindow(parent)
     , peerAddress(peerAddress)
     , peerPassword(peerPassword)
@@ -88,6 +89,9 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     setSplashScreenProgress("Reading config files...", 10);
     fileActions = new FileActions();
     configValues = &fileActions->ConfigValuesStruct;
+    configValues->portable_profile=!portableDirectory.isEmpty();
+    configValues->external_resources=externalResources;
+    if(configValues->portable_profile)configValues->app_base_config_directory=portableDirectory;
     fileActions->set_base_dirs(configValues);
 
     software_name = configValues->software_name;
@@ -147,7 +151,7 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     appearance::setTablePalette(configValues->table_palette);
     appearance::applyTheme(configValues->theme);
 
-    fileActions->read_protocols_file(configValues);
+    if(!fileActions->read_protocols_file(configValues))exit(1);
     emit LOG_D("ECU protocols read", true, true);
     emit LOG_D("Protocols ID: " + configValues->flash_protocol_selected_id + "/" + QString::number(configValues->flash_protocol_id.length()), true, true);
 
@@ -209,6 +213,7 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
 
     setSplashScreenProgress("Setting up menus...", 10);
     QSignalMapper *mapper = fileActions->read_menu_file(ui->menubar, ui->toolBar);
+    if(!mapper)exit(1);
 #if QT_VERSION >=0x060000
     connect(mapper, SIGNAL(mappedString(QString)), this, SLOT(menu_action_triggered(QString)));
 #elif QT_VERSION >=0x050000
@@ -861,18 +866,18 @@ void MainWindow::set_flash_arrow_state()
             } else if (action->menu()) {
 
             } else {
-                if (action->text() == "Read from ecu")
+                if (action->objectName() == "read_rom_from_ecu")
                 {
                     if (configValues->flash_protocol_read.at(configValues->flash_protocol_selected_id.toInt()) == "yes")
                         action->setEnabled(true);
                     else
                         action->setEnabled(false);
                 }
-                if (action->text() == "Test write to ecu")
+                if (action->objectName() == "test_write_rom_to_ecu")
                 {
                     action->setEnabled(flash_protocol_test_write_allowed());
                 }
-                if (action->text() == "Write to ecu")
+                if (action->objectName() == "write_rom_to_ecu")
                 {
                     if (configValues->flash_protocol_write.at(configValues->flash_protocol_selected_id.toInt()) == "yes")
                         action->setEnabled(true);
@@ -1116,6 +1121,9 @@ bool MainWindow::flash_protocol_test_write_allowed()
     int id = configValues->flash_protocol_selected_id.toInt();
     if (id < 0 || id >= configValues->flash_protocol_test_write.length() || id >= configValues->flash_protocol_kernel.length())
         return false;
+    const QString name=configValues->flash_protocol_kernel.at(id).trimmed();
+    // External kernels have not been verified to implement the no-erase command.
+    if(!name.isEmpty()&&!user_paths::kernelFile(configValues->kernel_files_directory,name,configValues->external_resources).startsWith(":/"))return false;
     // Modules that implement their own dry run on the ECU's on-board loader (stop before erase)
     static const QStringList own_dry_run = { "sub_tcu_hitachi_m32r_kline", "sub_tcu_hitachi_m32r_kline_recovery" };
     if (own_dry_run.contains(configValues->flash_protocol_selected_protocol_name))
@@ -1130,14 +1138,32 @@ int MainWindow::start_ecu_operations(QString cmd_type)
         return 0;
     if (terminal_active || terminal_requested || ecu_operation_active || interface_operation_active) return 0;
     QScopedValueRollback<bool> operating(ecu_operation_active, true);
+    const int protocolIndex=configValues->flash_protocol_selected_id.toInt();
+    if ((cmd_type=="read" && configValues->flash_protocol_read.value(protocolIndex)!="yes") ||
+        (cmd_type=="write" && configValues->flash_protocol_write.value(protocolIndex)!="yes")) {
+        QMessageBox::warning(this,tr("ECU operation"),tr("This operation is not enabled for the selected protocol."));return 0;
+    }
     if (cmd_type == "test_write" && !flash_protocol_test_write_allowed())
     {
         emit LOG_E("Test write is not supported with flash method '" + configValues->flash_protocol_selected_protocol_name + "'", true, true);
-        QMessageBox::warning(this, tr("Test write"), "Test write is only supported with flash methods that use an external kernel!");
+        QMessageBox::warning(this, tr("Test write"), "Test write requires a supported dry-run implementation and a trusted bundled kernel when applicable.");
         return 0;
     }
 
     if (documentDialogActive || workspaceClosing) return 0;
+    const QString kernelName=configValues->flash_protocol_kernel.value(protocolIndex).trimmed();
+    const QString selectedKernel=user_paths::kernelFile(configValues->kernel_files_directory,kernelName,configValues->external_resources);
+    if(cmd_type=="test_write"&&!kernelName.isEmpty()&&!selectedKernel.startsWith(":/"))return 0;
+    if(!kernelName.isEmpty()&&!selectedKernel.startsWith(":/")){
+        QFile kernel(selectedKernel);
+        if(selectedKernel.isEmpty()||!QFileInfo(selectedKernel).isFile()||!kernel.open(QIODevice::ReadOnly)||kernel.size()<=0){
+            QMessageBox::warning(this,tr("Kernel file"),tr("Required kernel file is unavailable: %1").arg(kernelName));return 0;
+        }
+        kernel.close();
+        if(QMessageBox::question(this,tr("External kernel"),
+            tr("Use external kernel %1 for this ECU operation? Its hardware compatibility is not verified by FastECU.").arg(selectedKernel),
+            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return 0;
+    }
     if (cmd_type == "read" && !document_capacity_available())
     {
         QMessageBox::warning(this, tr("ROM workspace"), tr("Too many open ROM files."));
@@ -1228,7 +1254,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                 update_protocol_info(rom_number);
             }
             ecuCalDef[rom_number]->FlashMethod = configValues->flash_protocol_selected_protocol_name;
-            ecuCalDef[rom_number]->Kernel = user_paths::kernelFile(configValues->kernel_files_directory, configValues->flash_protocol_kernel.at(configValues->flash_protocol_selected_id.toInt())); //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
+            ecuCalDef[rom_number]->Kernel = selectedKernel; //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
             ecuCalDef[rom_number]->KernelStartAddr = configValues->flash_protocol_kernel_addr.at(configValues->flash_protocol_selected_id.toInt());
             ecuCalDef[rom_number]->McuType = configValues->flash_protocol_selected_mcu;
 
@@ -1269,7 +1295,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
             ecuCalDef[rom_number]->RomInfo.replace(fileActions->FlashMethod, configValues->flash_protocol_selected_protocol_name);
             update_protocol_info(rom_number);
             ecuCalDef[rom_number]->FlashMethod = configValues->flash_protocol_selected_protocol_name;
-            ecuCalDef[rom_number]->Kernel = user_paths::kernelFile(configValues->kernel_files_directory, configValues->flash_protocol_kernel.at(configValues->flash_protocol_selected_id.toInt())); //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
+            ecuCalDef[rom_number]->Kernel = selectedKernel; //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
             ecuCalDef[rom_number]->KernelStartAddr = configValues->flash_protocol_kernel_addr.at(configValues->flash_protocol_selected_id.toInt());
             ecuCalDef[rom_number]->McuType = configValues->flash_protocol_selected_mcu;
 
@@ -2090,6 +2116,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
     QScopedValueRollback<bool> closing(workspaceClosing, true);
     for (int i = 0; i < ecuCalDefIndex; ++i)
         if (!confirm_document_close(i)) { event->ignore(); return; }
+    for(auto *editor:findChildren<HexEdit *>())
+        if(!editor->confirmRawClose()){event->ignore();return;}
     for(auto *editor:findChildren<HexEdit *>()){editor->saveWindowGeometry();editor->hide();}
     event->accept();
     qApp->quit();

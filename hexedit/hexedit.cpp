@@ -75,12 +75,26 @@ void HexEdit::about()
 
 
 
+void HexEdit::enableRawCopyMode()
+{
+    inspector->enableRawCopyMode();
+    openAct->setText(tr("Open Raw Binary..."));
+    saveAct->setText(tr("Save Raw Copy..."));
+    saveAsAct->setText(tr("Save Raw Copy As..."));
+    updateEditorState();
+}
+
+bool HexEdit::confirmRawClose()
+{
+    return !inspector->isRawCopyMode() || (inspector->confirmClose(0) && inspector->confirmClose(1));
+}
+
 void HexEdit::open()
 {
     const QString path = inspector->path(0);
     const QString directory = path.isEmpty() ? calibrationDirectory : QFileInfo(path).absolutePath();
-    QString fileName = QFileDialog::getOpenFileName(this, tr("Open Original ROM"), directory,
-                                                  tr("ROM files (*.bin *.hex);;All files (*)"));
+    QString fileName = QFileDialog::getOpenFileName(this, inspector->isRawCopyMode()?tr("Open Raw Binary"):tr("Open Original ROM"), directory,
+                                                  inspector->isRawCopyMode()?tr("All files (*)"):tr("ROM files (*.bin *.hex);;All files (*)"));
     if (!fileName.isEmpty()) loadFile(fileName);
 }
 
@@ -112,6 +126,9 @@ void HexEdit::saveSelectionToReadableFile()
     QString fileName = QFileDialog::getSaveFileName(this, tr("Save To Readable File"));
     if (!fileName.isEmpty())
     {
+        if (inspector->isRawCopyMode() && (QFileInfo::exists(fileName) || QFileInfo(fileName).isSymLink())) {
+            QMessageBox::warning(this, tr("Raw Binary Editor"), tr("Choose a new output file."));return;
+        }
         QFile file(fileName);
         if (!file.open(QFile::WriteOnly | QFile::Text)) {
             QMessageBox::warning(this, tr("QHexEdit"),
@@ -134,6 +151,9 @@ void HexEdit::saveToReadableFile()
     QString fileName = QFileDialog::getSaveFileName(this, tr("Save To Readable File"));
     if (!fileName.isEmpty())
     {
+        if (inspector->isRawCopyMode() && (QFileInfo::exists(fileName) || QFileInfo(fileName).isSymLink())) {
+            QMessageBox::warning(this, tr("Raw Binary Editor"), tr("Choose a new output file."));return;
+        }
         QFile file(fileName);
         if (!file.open(QFile::WriteOnly | QFile::Text)) {
             QMessageBox::warning(this, tr("QHexEdit"),
@@ -504,7 +524,10 @@ void HexEdit::updateEditorState()
     const bool has=inspector->hasRom(side);
     const bool modified=inspector->view(0)->isModified()||inspector->view(1)->isModified();
     setWindowFilePath(path);
-    setWindowTitle(tr("%1: %2[*] - HEX Editor").arg(inspector->comparing()?(side==0?tr("Original ROM"):tr("Compared ROM")):tr("ROM")).arg(path.isEmpty()?tr("Untitled"):strippedName(path)));
+    if(inspector->isRawCopyMode())
+        setWindowTitle(tr("%1[*] - Raw Binary Editor (offline copy)").arg(path.isEmpty()?tr("Untitled"):strippedName(path)));
+    else
+        setWindowTitle(tr("%1: %2[*] - HEX Editor").arg(inspector->comparing()?(side==0?tr("Original ROM"):tr("Compared ROM")):tr("ROM")).arg(path.isEmpty()?tr("Untitled"):strippedName(path)));
     setWindowModified(modified);
     setAddress(view->cursorPosition()/2);
     setSize(view->dataSize());

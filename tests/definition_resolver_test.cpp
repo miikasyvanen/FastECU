@@ -126,6 +126,39 @@ static void ecuflash(){
     check(!span(0,4,1,std::numeric_limits<Offset>::max(),1,256,spanResult));
     check(!span(0,1,1,1,65537,131072,spanResult));check(!span(-1,1,1,1,1,256,spanResult));
 }
+static void singletonsAndDirectAxis(){
+    std::map<std::string,Node> nodes;
+    parse(nodes,R"XML(<rom><romid><xmlid>SCALAR</xmlid></romid>
+      <scaling name="S" storagetype="uint16" endian="big" toexpr="x*2" frexpr="x/2"/>
+      <table name="Singleton" type="2D" address="20" scaling="S"><table name="Axis" type="Static X Axis" elements="1"><data>Limit</data></table></table>
+      <table name="Dynamic" type="2D" address="22" scaling="S"><table name="Axis" type="X Axis" elements="1" address="40" scaling="S"/></table>
+      <table name="Direct" type="2D" address="24" scaling="S"><data>A</data><data>B</data></table>
+      <table name="Mixed" type="2D" address="28" scaling="S"><data>A</data><table name="Axis" type="X Axis" address="40" scaling="S" elements="1"/></table>
+      <table name="NoInverse" type="1D" address="2a"><scaling storagetype="uint16" toexpr="x*2"/></table>
+    </rom>)XML");
+    Node r;std::string reason;check(resolve("SCALAR",false,lookup(nodes),r,reason));
+    for(const char *name:{"Singleton","Dynamic"}){
+        auto n=named(r,"table",name);const auto main=normalize(n,r,false,256);
+        Table rich;check(normalizeTable(n,r,false,256,rich,reason,true));
+        check(main.type=="1D"&&main.columns==1&&main.rows==1&&!main.x.present&&rich.type=="2D"&&rich.x.present);
+        check(rom_inspector::sameLayout(main.data.layout,rich.data.layout)&&main.data.layout.count==1&&main.data.layout.width==2);
+        // Offline storage edit uses exactly the scalar data address, not the axis.
+        const auto v=rom_inspector::encodeScaled(main.data.scales[0].from,main.data.scales[0].to,100.,2,false,false,false);
+        check(bool(v)&&(*v).size()==2&&(*v)[0]==0&&(*v)[1]==50);
+        std::vector<unsigned char> original(256,0xff),bytes=original;
+        std::copy((*v).begin(),(*v).end(),bytes.begin()+main.data.layout.first);
+        for(std::size_t i=0;i<bytes.size();++i)if(Offset(i)<main.data.layout.first||Offset(i)>=main.data.layout.end())check(bytes[i]==original[i]);
+        if(name==std::string("Dynamic")){n.children[0].attributes["address"]="ff";check(rejects(n,r,false,256));}
+        else{n.children[0].children.clear();check(rejects(n,r,false,256));}
+    }
+    auto direct=named(r,"table","Direct");const auto t=normalize(direct,r,false,256);
+    check(t.type=="2D"&&t.columns==2&&t.x.fixed==std::vector<std::string>({"A","B"}));
+    direct.children[1].text="";check(rejects(direct,r,false,256));
+    check(rejects(named(r,"table","Mixed"),r,false,256));
+    check(rejects(named(r,"table","NoInverse"),r,false,256));
+    Table rich;check(normalizeTable(named(r,"table","NoInverse"),r,false,256,rich,reason,true));
+    check(rich.data.scales[0].to.empty());
+}
 static void romraider(){
     std::map<std::string,Node> nodes;
     parse(nodes,R"XML(<roms>
@@ -217,7 +250,7 @@ static void metric(const char *base,const char *xmlA,const char *binA,const char
     std::cout<<"Raw comparison: "<<actual<<" different bytes, "<<ranges.size()<<" ranges; exact TXT byte rows verified\n";
 }
 int main(int argc,char **argv){
-    identities();fallbackOrder();ecuflash();romraider();std::cout<<"Synthetic checks: "<<checks<<" PASS\n";
+    identities();fallbackOrder();ecuflash();singletonsAndDirectAxis();romraider();std::cout<<"Synthetic checks: "<<checks<<" PASS\n";
     if(argc==6)metric(argv[1],argv[2],argv[3],argv[4],argv[5]);else check(argc==1);
     std::cout<<"Total checks: "<<checks<<" PASS\n";
     return 0;

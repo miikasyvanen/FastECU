@@ -52,6 +52,9 @@ public:
     void setDocuments(RomDocumentBridge bridge,quint64 initial);
     void refreshDocuments();
     void setLoader(rom_inspector::Loader loader);
+    // Set on a new, empty standalone inspector before loading a file.
+    void enableRawCopyMode() { rawCopyMode=true; }
+    bool isRawCopyMode() const { return rawCopyMode; }
     void primaryLoaded(const QString &path);
     bool openPrimaryFile(const QString &path);
     void setCalibrationDirectory(const QString &directory) { calibrationDirectory=directory; }
@@ -98,6 +101,7 @@ private:
     RomDocumentBridge documents;
     quint64 documentIds[2]={0,0},definitionRevisions[2]={0,0},documentRevisions[2]={0,0};
     bool publishing=false,readOnlyPreference=false;
+    bool rawCopyMode=false;
     bool layoutReadOnly[2]={false,false},identityInvalid[2]={false,false};
     QMap<quint64,qint64> documentCursors;
     bool selectDocument(int side,quint64 id,bool confirm=true);

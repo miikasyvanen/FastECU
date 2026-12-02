@@ -100,6 +100,8 @@ public:
 
         QString config_source_file;
         QString config_moved_from;
+        bool portable_profile = false;
+        bool external_resources = false;
         bool config_initial_setup = false;
         bool config_write_allowed = true;
         QString config_file = "fastecu.cfg";

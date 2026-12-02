@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include "rom_checksum_profile.h"
+#include "resource_catalog.h"
 
 FileActions::FileActions(QWidget *parent)
     : QWidget(parent)
@@ -24,8 +25,8 @@ FileActions::ConfigValuesStructure *FileActions::set_base_dirs(ConfigValuesStruc
     configValues->datalog_files_directory = configValues->datalog_files_base_directory = base + "datalogs/";
     configValues->syslog_files_directory = configValues->syslog_files_base_directory = base + "syslogs/";
     configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
-    configValues->menu_file = QStringLiteral(":/config/menu.cfg");
-    configValues->protocols_file = QStringLiteral(":/config/protocols.cfg");
+    configValues->menu_file = user_paths::configResource(configValues->config_files_directory,"menu.cfg",configValues->external_resources);
+    configValues->protocols_file = user_paths::configResource(configValues->config_files_directory,"protocols.cfg",configValues->external_resources);
     configValues->logger_file = configValues->config_files_directory + "logger.cfg";
     return configValues;
 }
@@ -48,8 +49,9 @@ FileActions::ConfigValuesStructure *FileActions::check_config_dirs(ConfigValuesS
     // directly and write the new file atomically after validation/normalization.
     configValues->config_initial_setup = !user_paths::present(configValues->config_file);
     const auto source = user_paths::configSource(configValues->config_file,
-        configValues->base_config_directory, configValues->software_version, user_paths::legacyRoots(),
-        user_paths::portableProfile(QCoreApplication::applicationDirPath()));
+        configValues->base_config_directory, configValues->software_version,
+        configValues->portable_profile?QStringList():user_paths::legacyRoots(),
+        configValues->portable_profile?user_paths::ProfileSource():user_paths::portableProfile(QCoreApplication::applicationDirPath()));
     configValues->config_source_file = source.file;
     configValues->config_moved_from = source.movedFrom;
     emit LOG_D("Config base dir: " + configValues->base_config_directory, true, true);
@@ -142,7 +144,7 @@ bool FileActions::copy_directory_files(const QString &source_dir, const QString 
 
 void FileActions::configure_ecuflash_on_first_run(ConfigValuesStructure *configValues)
 {
-    if (configValues->config_initial_setup && configValues->ecuflash_definition_files_directory.isEmpty())
+    if (!configValues->portable_profile && configValues->config_initial_setup && configValues->ecuflash_definition_files_directory.isEmpty())
     {
         const QString detected = user_paths::installedEcuFlash();
         if (!detected.isEmpty())
@@ -654,6 +656,34 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     return configValues;
 }
 
+static definition_resolver::Node catalogNode(const QDomElement &element)
+{
+    definition_resolver::Node n;n.tag=element.tagName().toStdString();
+    const auto attributes=element.attributes();
+    for(int i=0;i<attributes.count();++i){const auto a=attributes.item(i);n.attributes[a.nodeName().toStdString()]=a.nodeValue().toStdString();}
+    QString text;
+    for(auto child=element.firstChild();!child.isNull();child=child.nextSibling()){
+        if(child.isElement())n.children.push_back(catalogNode(child.toElement()));
+        else if(child.isText()||child.isCDATASection())text+=child.nodeValue();
+    }
+    // Do not trim field values: the legacy parser consumes the original text.
+    n.text=text.toStdString();return n;
+}
+
+static bool validateExternalCatalog(const QDomDocument &document,const QString &filename,const QString &resource,bool menu,QString &error)
+{
+    if(filename==resource)return true;
+    QFile stock(resource);QDomDocument bundled;
+    if(!stock.open(QIODevice::ReadOnly)||!bundled.setContent(&stock)){
+        error=QObject::tr("Cannot read the bundled catalog.");return false;
+    }
+    std::string reason;
+    const auto external=catalogNode(document.documentElement()),reference=catalogNode(bundled.documentElement());
+    const bool ok=menu?resource_catalog::validateMenu(external,reference,reason):resource_catalog::validateProtocols(external,reference,reason);
+    if(!ok)error=QString::fromStdString(reason);
+    return ok;
+}
+
 FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions::ConfigValuesStructure *configValues)
 {
     QDomDocument xmlBOM;
@@ -688,14 +718,19 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
         QMessageBox::warning(this, tr("Protocols file"), "Unable to open protocols file '" + file.fileName() + "' for reading");
         return NULL;
     }
-    xmlBOM.setContent(&file);
+    const bool parsed=static_cast<bool>(xmlBOM.setContent(&file));
     file.close();
+    QString catalogError;
+    if(!parsed||!validateExternalCatalog(xmlBOM,filename,QStringLiteral(":/config/protocols.cfg"),false,catalogError)){
+        QMessageBox::critical(this,tr("Protocols file"),tr("Invalid protocol catalog %1: %2").arg(filename,catalogError));return nullptr;
+    }
+    if(!filename.startsWith(":/"))emit LOG_W(tr("External protocol catalog: %1").arg(filename),true,true);
 
     QDomElement root = xmlBOM.documentElement();
 
     if (root.tagName() == "config")// && root.attribute("name"," ") == configValues->software_version)
     {
-        QDomElement root_child = root.firstChild().toElement();
+        QDomElement root_child = root.firstChildElement();
         while (!root_child.isNull())
         {
             if (root_child.tagName() == "protocols")
@@ -703,7 +738,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                 //emit LOG_D("Protocols", true, true);
                 int index = 0;
 
-                QDomElement protocol = root_child.firstChild().toElement();
+                QDomElement protocol = root_child.firstChildElement();
                 while (!protocol.isNull())
                 {
                     if (protocol.tagName() == "protocol")
@@ -736,7 +771,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                         flash_protocol_protocol_name.append(" ");
                         flash_protocol_protocol_name.replace(index, protocol.attribute("name","No name"));
 
-                        QDomElement protocol_data = protocol.firstChild().toElement();
+                        QDomElement protocol_data = protocol.firstChildElement();
                         while (!protocol_data.isNull())
                         {
                             if (protocol_data.tagName() == "ecu")
@@ -780,20 +815,20 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                             //if (protocol_data.tagName() == "protocol_name")
                                 //flash_protocol_protocol_name.replace(index, protocol_data.text());
 
-                            protocol_data = protocol_data.nextSibling().toElement();
+                            protocol_data = protocol_data.nextSiblingElement();
 
                         }
                         //emit LOG_D("Flash protocol name: " + flash_protocol_name.at(index) + " and family: " + flash_protocol_protocol_name.at(index), true, true);
                         index++;
                     }
-                    protocol = protocol.nextSibling().toElement();
+                    protocol = protocol.nextSiblingElement();
                 }
             }
             if (root_child.tagName() == "car_models")
             {
                 int index = 0;
                 int id = 0;
-                QDomElement car_model = root_child.firstChild().toElement();
+                QDomElement car_model = root_child.firstChildElement();
                 while (!car_model.isNull())
                 {
                     if (car_model.tagName() == "car_model")
@@ -832,7 +867,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                         configValues->flash_protocol_protocol_name.append(" ");
 
                         id++;
-                        QDomElement car_model_data = car_model.firstChild().toElement();
+                        QDomElement car_model_data = car_model.firstChildElement();
                         while (!car_model_data.isNull())
                         {
                             //emit LOG_D(flash_protocol_data.tagName(), true, true);
@@ -889,15 +924,15 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                             //if (car_model_data.tagName() == "description")
                                 //configValues->flash_protocol_description.replace(index, car_model_data.text());
 
-                            car_model_data = car_model_data.nextSibling().toElement();
+                            car_model_data = car_model_data.nextSiblingElement();
                         }
                         //emit LOG_D("Flash protocol ID: " + configValues->flash_protocol_id.at(index) + " make: " + configValues->flash_protocol_make.at(index) + " model: " + configValues->flash_protocol_model.at(index) + " flash method: " + configValues->flash_protocol_protocol_name.at(index), true, true);
                         index++;
                     }
-                    car_model = car_model.nextSibling().toElement();
+                    car_model = car_model.nextSiblingElement();
                 }
             }
-            root_child = root_child.nextSibling().toElement();
+            root_child = root_child.nextSiblingElement();
         }
     }
 
@@ -1402,11 +1437,17 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
     {
         // Error while loading file
         QMessageBox::warning(this, tr("Ecu menu file"), "Unable to open menu config file '" + file.fileName() + "' for reading");
-        return mapper;
+        delete mapper;return nullptr;
     }
-    // Set data into the QDomDocument before processing
-    xmlBOM.setContent(&file);
+    // Validate before creating actions; never silently load a different menu.
+    const bool parsed=static_cast<bool>(xmlBOM.setContent(&file));
     file.close();
+    QString catalogError;
+    if(!parsed||!validateExternalCatalog(xmlBOM,configValues->menu_file,QStringLiteral(":/config/menu.cfg"),true,catalogError)){
+        QMessageBox::critical(this,tr("Ecu menu file"),tr("Invalid menu catalog %1: %2").arg(configValues->menu_file,catalogError));
+        delete mapper;return nullptr;
+    }
+    if(!configValues->menu_file.startsWith(":/"))emit LOG_W(tr("External menu catalog: %1").arg(configValues->menu_file),true,true);
 
     // Extract the root markup
     QDomElement root = xmlBOM.documentElement();
@@ -1415,13 +1456,13 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
     QString Type = root.tagName();
     QString Name = root.attribute("name","No name");
 
-    QDomElement TagType = root.firstChild().toElement();
+    QDomElement TagType = root.firstChildElement();
 
     while (!TagType.isNull())
     {
         if (TagType.tagName() == "ecu_menu_definitions")
         {
-            QDomElement Component = TagType.firstChild().toElement();
+            QDomElement Component = TagType.firstChildElement();
             while(!Component.isNull())
             {
                 // Check if the child tag name is categories
@@ -1431,7 +1472,7 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
                     mainWindowMenu = menubar->addMenu(menuName);
                     //emit LOG_D("Menu:  " + menuName;
 
-                    QDomElement menu_item = Component.firstChild().toElement();
+                    QDomElement menu_item = Component.firstChildElement();
                     while(!menu_item.isNull())
                     {
                         // Check if the child tag name is table
@@ -1439,7 +1480,7 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
                         {
                             QString subMenuName = menu_item.attribute("name","No name");
                             subMenu = mainWindowMenu->addMenu(subMenuName);
-                            QDomElement sub_menu_item = menu_item.firstChild().toElement();
+                            QDomElement sub_menu_item = menu_item.firstChildElement();
                             while(!sub_menu_item.isNull())
                             {
                                 if (sub_menu_item.tagName() == "menuitem")
@@ -1480,7 +1521,7 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
 
                                 }
 
-                                sub_menu_item = sub_menu_item.nextSibling().toElement();
+                                sub_menu_item = sub_menu_item.nextSiblingElement();
                             }
                         }
                         if (menu_item.tagName() == "menuitem")
@@ -1519,24 +1560,24 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
 
                             }
                         }
-                        menu_item = menu_item.nextSibling().toElement();
+                        menu_item = menu_item.nextSiblingElement();
                     }
                     if (toolBarIconSet)
                         toolBar->addSeparator();
                     toolBarIconSet = false;
                 }
-                Component = Component.nextSibling().toElement();
+                Component = Component.nextSiblingElement();
             }
         }
 /*
         if (TagType.tagName() == "popup_menu_definitions")
         {
-            QDomElement Component = TagType.firstChild().toElement();
+            QDomElement Component = TagType.firstChildElement();
             while(!Component.isNull())
             {
                 if (Component.tagName() == "menu")
                 {
-                    QDomElement Child = Component.firstChild().toElement();
+                    QDomElement Child = Component.firstChildElement();
                     while(!Child.isNull())
                     {
                         if (Child.tagName() == "menuitem")
@@ -1549,17 +1590,17 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
                             popupMenuItemIcon.append(Child.attribute("icon","No icon"));
                             popupMenuItemTooltip.append(Child.attribute("tooltip","No tooltip"));
                         }
-                        Child = Child.nextSibling().toElement();
+                        Child = Child.nextSiblingElement();
                     }
                     if (toolBarIconSet)
                         ui->mainToolBar->addSeparator();
                     toolBarIconSet = false;
                 }
-                Component = Component.nextSibling().toElement();
+                Component = Component.nextSiblingElement();
             }
         }
 */
-        TagType = TagType.nextSibling().toElement();
+        TagType = TagType.nextSiblingElement();
     }
     // Add the comparison action if it is absent from the bundled menu.
     if (!findChild<QAction *>(QStringLiteral("compare_rom"))) {

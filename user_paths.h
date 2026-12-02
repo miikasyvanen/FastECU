@@ -173,12 +173,22 @@ inline QString dataDirectory(const QString &path, const QString &sourceBase,
     return value;
 }
 
-// A shipped kernel always comes from this build. A custom file is used only
-// if the current executable has no such resource. Legacy files are not copied.
-inline QString kernelFile(const QString &directory, const QString &name)
+// Embedded resources remain authoritative unless the operator opts in.
+inline QString configResource(const QString &directory,const QString &name,bool overrides=false)
 {
+    const QString external=QDir(directory).filePath(name);
+    const QString resource=QStringLiteral(":/config/")+name;
+    return overrides&&present(external)?external:resource;
+}
+// Do not accept path components in a protocol kernel filename. The external
+// override is selected explicitly; a missing/invalid file is not substituted.
+inline QString kernelFile(const QString &directory, const QString &name,bool overrides=false)
+{
+    if(name.trimmed().isEmpty())return QString();
+    if(QFileInfo(name).fileName()!=name||name.contains("/")||name.contains("\\")||name.contains(":"))return QString();
     const QString resource = QStringLiteral(":/kernels/") + name;
-    return QFileInfo(resource).isFile() ? resource : QDir(directory).filePath(name);
+    const QString external=QDir(directory).filePath(name);
+    return overrides&&present(external)?external:(QFileInfo(resource).isFile()?resource:external);
 }
 
 inline QString findEcuFlash(const QStringList &programFiles)

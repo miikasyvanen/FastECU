@@ -200,7 +200,10 @@ public:
     delivering \param count bytes.
     */
     QByteArray dataAt(qint64 pos, qint64 count=-1);
-    void setDocumentMode(bool enabled,std::function<bool(bool)> history={});
+    void setDocumentMode(bool enabled,std::function<bool(bool)> history={},
+                         std::function<bool(qint64,const QByteArray &)> replaceMatch={});
+    bool documentMode() const { return _documentMode; }
+    bool replaceMatch(qint64 pos,const QByteArray &before,const QByteArray &after);
     void setDocumentBaseline(const QByteArray &saved,bool modified);
     qint64 dataSize() const { return _chunks->size(); }
     void setComparisonPeer(QHexEdit *peer, bool logicalWrx02=false);
@@ -513,6 +516,7 @@ private:
     bool _documentMode=false,_documentModified=false;
     QByteArray _documentSaved;
     std::function<bool(bool)> _documentHistory;
+    std::function<bool(qint64,const QByteArray &)> _documentReplaceMatch;
     qint64 _cursorPosition;                     // absolute position of cursor, 1 Byte == 2 tics
     QRect _cursorRect;                          // physical dimensions of cursor
     QByteArray _data;                           // QHexEdit's data, when setup with QByteArray

@@ -219,6 +219,18 @@ inline bool normalizeTableLogical(const Node &n,const Node &rom,bool rr,Offset s
         else if(role(a)=="Y"){if(y){reason="ambiguous Y axis";return false;}y=&a;}
         else {reason="unknown axis type";return false;}
     }
+    Node directAxis;
+    if(!rr&&t.type=="2D"){
+        for(const auto &child:n.children)if(child.tag=="data")directAxis.children.push_back(child);
+        if(!directAxis.children.empty()){
+            if(x||y){reason="ambiguous direct static axis and nested axis";return false;}
+            directAxis.tag="table";
+            directAxis.attributes["type"]="Static X Axis";
+            directAxis.attributes["name"]="Static X Axis";
+            directAxis.attributes["elements"]=std::to_string(directAxis.children.size());
+            x=&directAxis;
+        }
+    }
     auto axisCount=[&](const Node *a,const std::string &dim)->Offset{
         if(!a)return 1;
         const auto count=rr?fallback(n.attr(dim),fallback(a->attr(dim),a->attr("elements"))):a->attr("elements");
@@ -233,7 +245,6 @@ inline bool normalizeTableLogical(const Node &n,const Node &rom,bool rr,Offset s
         if((!x&&!y)||(x&&y)){reason="ambiguous 2D axis";return false;}
         const auto *a=x?x:y;t.columns=axisCount(a,x?"sizex":"sizey");
         if(!series(*a,rom,rr,t.columns,size,t.x,reason,extended))return false;
-        if(!extended&&t.columns==1){reason="single-element 2D axis unsupported by the legacy editor";return false;}
     }else if(t.type=="1D"||t.type=="Switch"||t.type=="Selectable"){
         if(x||y){reason="unexpected scalar axis";return false;}
     }else{reason="unsupported table type: "+t.type;return false;}
@@ -244,6 +255,13 @@ inline bool normalizeTableLogical(const Node &n,const Node &rom,bool rr,Offset s
         if(axis->present&&axis->fixed.empty()&&(axis->scales.empty()||axis->scales.front().storage=="bloblist")){reason="unsupported axis storage";return false;}
     if(t.data.scales.front().storage=="bloblist")t.type="Selectable";
     else if(t.type=="Selectable"||t.type=="Switch"){reason="missing selectable values";return false;}
+    // The main editor has no independent editable axis for a one-cell curve.
+    // Render its data as a scalar, only after validating the declared axis and
+    // data footprints. Inspector still receives the full original geometry.
+    if(!extended&&t.type=="2D"&&t.columns==1){
+        t.type="1D";
+        t.x=Series{};
+    }
     return true;
 }
 // Keep the existing padded legacy representation for the 160 KiB WRX02

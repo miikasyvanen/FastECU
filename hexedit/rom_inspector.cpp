@@ -40,6 +40,7 @@
 #include <QColor>
 #include <QDir>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <QStyle>
 #include <QApplication>
 #include <QShortcut>
@@ -761,7 +762,14 @@ bool RomInspector::selectDocument(int side,quint64 id,bool confirm){
     const auto state=documents.state(id);if(!state.id||state.bytes.isEmpty())return false;
     if(documentIds[side])documentCursors[documentIds[side]]=views[side]->cursorPosition();
     stopScan();editTimer->stop();documentIds[side]=id;definitionRevisions[side]=state.definitionRevision;documentRevisions[side]=state.revision;
-    {QScopedValueRollback<bool> guard(loading,true);views[side]->setData(state.bytes);views[side]->setDocumentMode(true,[this,side](bool redo){return documentUndo(side,redo);});views[side]->setDocumentBaseline(state.saved,state.modified);}
+    {QScopedValueRollback<bool> guard(loading,true);views[side]->setData(state.bytes);views[side]->setDocumentMode(true,[this,side](bool redo){return documentUndo(side,redo);},
+        [this,side](qint64 pos,const QByteArray &bytes){
+            // Revalidate shared state before writing; count only committed edits.
+            if(!documentIds[side]||!documents.state||documents.state(documentIds[side]).bytes!=views[side]->data())return false;
+            const bool ok=commitTableEdit(side,{qMakePair(pos,bytes)},tr("Replace bytes"));
+            if(!ok)refreshDocuments();
+            return ok;
+        });views[side]->setDocumentBaseline(state.saved,state.modified);}
     layoutReadOnly[side]=state.readOnlyLayout;identityInvalid[side]=false;
     opened[side]=true;imageLoaded(side,state.path);
     identityInvalid[side]=!defs[side].idBytes.isEmpty()&&views[side]->dataAt(defs[side].idAddress,defs[side].idBytes.size())!=defs[side].idBytes;
@@ -905,14 +913,14 @@ void RomInspector::loadDefinitions(int side){
     invalidateDifferences();clearTables();defs[side]=Definitions{};indices[side].clear();
     if(invalidGeometry[side])defs[side].notice=tr("XML offsets invalidated by insert/delete.");
     else if(documentIds[side]&&documents.definition)defs[side]=documents.definition(documentIds[side]);
-    else if(loader&&views[side]->dataSize()>0)defs[side]=loader(views[side]->dataSize(),[this,side](qint64 p,qint64 n){return views[side]->dataAt(p,n);});
+    else if(!rawCopyMode&&loader&&views[side]->dataSize()>0)defs[side]=loader(views[side]->dataSize(),[this,side](qint64 p,qint64 n){return views[side]->dataAt(p,n);});
     for(int i=0;i<defs[side].maps.size();++i){const auto &m=defs[side].maps.at(i);indices[side].add(m.data.bytes,i,0);indices[side].add(m.x.bytes,i,1);indices[side].add(m.y.bytes,i,2);}indices[side].finish();updateLabel(side);
 }
 void RomInspector::updateLabel(int side){
     const auto &d=defs[side];const QString name=paths[side].isEmpty()?tr("Untitled / snapshot"):QFileInfo(paths[side]).fileName();
     fileNames[side]->setText(name+(views[side]->isModified()?QStringLiteral(" *"):QString()));
     fileNames[side]->setToolTip(paths[side]);
-    const auto info=layoutReadOnly[side]?tr("Legacy workspace layout (read-only)"):invalidGeometry[side]?tr("XML offsets invalidated"):d.source.isEmpty()?tr("No definition"):d.source+QStringLiteral(" / ")+d.id+tr(" / %1 tables (%2 skipped)").arg(d.maps.size()).arg(d.rejected);
+    const auto info=rawCopyMode?tr("Raw file / no workspace or XML binding"):layoutReadOnly[side]?tr("Legacy workspace layout (read-only)"):invalidGeometry[side]?tr("XML offsets invalidated"):d.source.isEmpty()?tr("No definition"):d.source+QStringLiteral(" / ")+d.id+tr(" / %1 tables (%2 skipped)").arg(d.maps.size()).arg(d.rejected);
     names[side]->setText(tr("%1 — %2 bytes").arg(info).arg(views[side]->dataSize()));
     names[side]->setToolTip(paths[side]+QStringLiteral("\n")+d.path+QStringLiteral("\n")+d.notice);
 }
@@ -952,6 +960,19 @@ bool RomInspector::openFile(int side,const QString &path){
     }
     if(!confirmClose(side))return false;
     auto file=std::unique_ptr<QFile>(new QFile(path));
+    if(rawCopyMode){
+        // Take an independent snapshot. Never read a live/padded workspace
+        // image or a mutable backing file during an offline raw edit.
+        if(!file->open(QIODevice::ReadOnly)||file->size()>std::numeric_limits<int>::max()){
+            QMessageBox::warning(this,tr("Raw Binary Editor"),tr("Cannot open raw file: %1").arg(path));return false;
+        }
+        const qint64 expected=file->size();const QByteArray bytes=file->readAll();
+        if(file->error()!=QFile::NoError||bytes.size()!=expected){
+            QMessageBox::warning(this,tr("Raw Binary Editor"),tr("Incomplete raw file read: %1").arg(path));return false;
+        }
+        {QScopedValueRollback<bool> guard(loading,true);views[side]->setData(bytes);}
+        backing[side].reset();opened[side]=true;imageLoaded(side,path);fitPanels();views[side]->setFocus();return true;
+    }
     {QScopedValueRollback<bool> guard(loading,true);if(!views[side]->setData(*file)){
         QMessageBox::warning(this,tr("ROM editor"),tr("Cannot read ROM %1: %2").arg(side+1).arg(path));return false;
     }}
@@ -1031,6 +1052,35 @@ bool RomInspector::saveRom(int side,bool saveAs){
     }
     QString fileName=paths[side];
     const QFileInfo original(fileName);
+    if(rawCopyMode){
+        const auto proposed=QDir(initialDirectory(side)).filePath(original.completeBaseName()+QStringLiteral("_raw")+
+            (original.suffix().isEmpty()?QString():QStringLiteral(".")+original.suffix()));
+        fileName=QFileDialog::getSaveFileName(this,tr("Save raw copy (no checksum correction)"),proposed,tr("All files (*)"));
+        if(fileName.isEmpty())return false;
+        if(user_paths::present(fileName)){
+            QMessageBox::warning(this,tr("Raw Binary Editor"),tr("Choose a new file. Raw copy mode never overwrites an existing file."));return false;
+        }
+        auto *view=views[side];const auto cursor=view->cursorPosition();
+        // A temporary file in the same directory is renamed only if the
+        // destination does not exist. Do not truncate a source or workspace ROM.
+        QTemporaryFile output(QDir(QFileInfo(fileName).absolutePath()).filePath(".fastecu-raw-XXXXXX"));
+        if(!output.open()||!view->write(output)||!output.flush()){
+            QMessageBox::warning(this,tr("Raw Binary Editor"),output.errorString());return false;
+        }
+        output.close();
+        if(user_paths::present(fileName)||!output.rename(fileName)){
+            QMessageBox::warning(this,tr("Raw Binary Editor"),tr("Could not create the new raw copy: %1").arg(fileName));return false;
+        }
+        output.setAutoRemove(false);
+        // Rebase on the exact bytes just written, without checksums or XML.
+        const QByteArray bytes=view->data();
+        if(bytes.size()!=view->dataSize()){
+            QMessageBox::warning(this,tr("Raw Binary Editor"),tr("Copy saved, but the editor could not rebase its history."));return false;
+        }
+        {QScopedValueRollback<bool> guard(loading,true);view->setData(bytes);}
+        backing[side].reset();imageLoaded(side,fileName);view->setCursorPosition(cursor);view->ensureVisible();
+        emit editorStateChanged();return true;
+    }
     if(saveAs||fileName.isEmpty()){
         const QString proposed=QDir(initialDirectory(side)).filePath(original.completeBaseName().isEmpty()?QStringLiteral("ROM.bin"):original.completeBaseName()+QStringLiteral("_modified.bin"));
         fileName=QFileDialog::getSaveFileName(this,tr("Save ROM %1 As").arg(side+1),proposed,tr("ROM files (*.bin);;All files (*)"));
@@ -1909,6 +1959,7 @@ void RomInspector::findTables(){
         const auto path=QFileDialog::getSaveFileName(dialog,tr("Save unverified EcuFlash table fragment"),QDir(initialDirectory(side)).filePath(QStringLiteral("table_candidate.xml")),tr("XML files (*.xml)"));
         if(path.isEmpty()||!valid())return;
         if(!path.endsWith(QStringLiteral(".xml"),Qt::CaseInsensitive)){previewStatus->setText(tr("Choose a separate .xml file."));return;}
+        if(rawCopyMode&&user_paths::present(path)){previewStatus->setText(tr("Choose a new file in raw copy mode."));return;}
         for(const auto &p:paths)if(!p.isEmpty()&&QFileInfo(path)==QFileInfo(p)){previewStatus->setText(tr("Cannot overwrite a ROM."));return;}
         if(documents.list)for(const auto &doc:documents.list())if(!doc.path.isEmpty()&&QFileInfo(path)==QFileInfo(doc.path)){previewStatus->setText(tr("Cannot overwrite an open ROM."));return;}
         QSaveFile file(path);if(!file.open(QIODevice::WriteOnly)){previewStatus->setText(file.errorString());return;}
@@ -1960,6 +2011,7 @@ void RomInspector::exportSelectionXml(){
     const auto xa=axisAddress(xAddress,x),ya=axisAddress(yAddress,y);const bool staticX=x>1&&y==1&&xAddress->text().trimmed().isEmpty();
     if((x>1&&!staticX&&!xa)||(y>1&&!ya)){QMessageBox::warning(this,tr("Export XML"),tr("A physical axis must have an in-bounds address."));return;}
     const auto path=QFileDialog::getSaveFileName(this,tr("Save XML fragment"),QDir(initialDirectory(active)).filePath(QStringLiteral("table_fragment.xml")),tr("XML files (*.xml)"));if(path.isEmpty())return;
+    if(rawCopyMode&&user_paths::present(path)){QMessageBox::warning(this,tr("Export XML"),tr("Choose a new file in raw copy mode."));return;}
     // Never overwrite a ROM file through the XML exporter.
     for(int side=0;side<2;++side)if(!paths[side].isEmpty()&&QFileInfo(path)==QFileInfo(paths[side])){QMessageBox::warning(this,tr("Export XML"),tr("Choose a separate XML file."));return;}
     if(!path.endsWith(QStringLiteral(".xml"),Qt::CaseInsensitive)){QMessageBox::warning(this,tr("Export XML"),tr("Choose a file with the .xml extension."));return;}
@@ -2360,7 +2412,7 @@ bool RomInspector::tableClipboard(bool paste){
 // Enable logical comparison only for two identified, unchanged-layout wrx02
 // documents. Unknown ROMs always retain the existing raw-file comparison.
 bool RomInspector::logicalWrx02() const {
-    if(!secondOpen||invalidGeometry[0]||invalidGeometry[1])return false;
+    if(rawCopyMode||!secondOpen||invalidGeometry[0]||invalidGeometry[1])return false;
     for(int side=0;side<2;++side){
         const auto &d=defs[side];
         if(!definition_resolver::wrx02Method(d.flashMethod.toStdString())||
@@ -2631,6 +2683,7 @@ bool RomInspector::writeDifferenceReport(const QString &path,QString &error) con
     if(!path.endsWith(QStringLiteral(".txt"),Qt::CaseInsensitive)){
         error=tr("Choose a separate file with the .txt extension.");return false;
     }
+    if(rawCopyMode&&user_paths::present(path)){error=tr("Choose a new file in raw copy mode.");return false;}
     const QFileInfo target(path);
     const auto samePath=[&](const QString &source){
         if(source.isEmpty())return false;

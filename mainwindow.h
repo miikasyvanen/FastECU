@@ -116,7 +116,8 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    MainWindow(QString peerAddress = "", QString peerPassword = "", QWidget *parent = nullptr);
+    MainWindow(QString peerAddress = "", QString peerPassword = "", QWidget *parent = nullptr,
+               const QString &portableDirectory = QString(), bool externalResources = false);
     ~MainWindow();
 
     void delay(int n);
@@ -391,7 +392,7 @@ private:
     void toggle_can_listener();
     int simulate_obd();
     void show_dtc_window();
-    void show_hex_editor(bool compare = false);
+    void show_hex_editor(bool compare = false, bool rawCopy = false);
     void show_subaru_biu_window();
     void show_terminal_window();
     void show_subaru_get_key_window();

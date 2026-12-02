@@ -397,9 +397,11 @@ QColor QHexEdit::highlightingColor()
     return _brushHighlighted.color();
 }
 
-void QHexEdit::setDocumentMode(bool enabled,std::function<bool(bool)> history)
+void QHexEdit::setDocumentMode(bool enabled,std::function<bool(bool)> history,
+                               std::function<bool(qint64,const QByteArray &)> replaceMatch)
 {
     _documentMode=enabled;_documentHistory=std::move(history);
+    _documentReplaceMatch=std::move(replaceMatch);
     if(enabled){setOverwriteMode(true);if(_undoStack->count()==0)_undoStack->setUndoLimit(1);}else {_documentSaved.clear();_documentModified=false;}
 }
 void QHexEdit::setDocumentBaseline(const QByteArray &saved,bool modified)
@@ -537,6 +539,17 @@ void QHexEdit::replace(qint64 pos, qint64 len, const QByteArray &ba)
     if(_documentMode&&len!=ba.size())return;
     _undoStack->overwrite(pos, len, ba);
     refresh();
+}
+
+bool QHexEdit::replaceMatch(qint64 pos,const QByteArray &before,const QByteArray &after)
+{
+    if(isReadOnly()||before.isEmpty()||pos<0||pos>dataSize()||before.size()>dataSize()-pos||
+       dataAt(pos,before.size())!=before||before==after)return false;
+    if(_documentMode)
+        return before.size()==after.size()&&_documentReplaceMatch&&_documentReplaceMatch(pos,after);
+    const qint64 oldSize=dataSize();
+    replace(pos,before.size(),after);
+    return dataSize()==oldSize-before.size()+after.size()&&dataAt(pos,after.size())==after;
 }
 
 // ********************************************************************** Utility functions

@@ -201,6 +201,7 @@ HEADERS += \
     definition_file_convert.h \
     definition_resolver.h \
     definition_normalized.h \
+    resource_catalog.h \
     dtc_operations.h \
     error_codes.h \
     file_actions.h \
