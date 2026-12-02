@@ -1229,6 +1229,15 @@ int SerialPortActionsDirect::write_j2534_data(QByteArray output)
     unsigned long NumMsgs;
     long txMsgLen;
 
+    last_write_status = STATUS_SUCCESS;
+    last_write_error.clear();
+    if (ensure_iso15765_flow_filter() != STATUS_SUCCESS)
+    {
+        last_write_status = STATUS_ERROR;
+        last_write_error = "the adapter refused the ISO15765 flow control filter for this address";
+        return STATUS_ERROR;
+    }
+
     txMsgLen = output.length();
     if (txMsgLen > PASSTHRU_MSG_DATA_SIZE)
         txMsgLen = PASSTHRU_MSG_DATA_SIZE;
@@ -1253,11 +1262,16 @@ int SerialPortActionsDirect::write_j2534_data(QByteArray output)
         NumMsgs = 1;
 
 #if defined(_WIN32)
-        const long status = j2534->PassThruWriteMsgs(chanID, &txmsg, &NumMsgs, 100);
-        if (status != STATUS_NOERROR || NumMsgs != 1)
+        // A refused send is an error. ERR_TIMEOUT is not: with a 100 ms timeout a long multi-frame message is still being sent when the
+        // call returns, and J2534 keeps it queued.
+        long write_result = j2534->PassThruWriteMsgs(chanID, &txmsg, &NumMsgs, 100);
+        if (write_result != STATUS_NOERROR && write_result != ERR_TIMEOUT)
         {
-            emit LOG_E("J2534 write failed: status=" + QString::number(status), true, true);
-            reportJ2534Error();
+            char err[512] = {0};
+            j2534->PassThruGetLastError(err);
+            last_write_status = STATUS_ERROR;
+            last_write_error = "J2534 error " + QString::number(write_result) + ": " + QString(err);
+            emit LOG_D("Write refused, " + last_write_error, true, true);
             return STATUS_ERROR;
         }
 #else
@@ -1785,7 +1799,7 @@ int SerialPortActionsDirect::set_j2534_can_filters()
 {
     // now setup the filter(s)
     PASSTHRU_MSG txmsg;
-    PASSTHRU_MSG msgMask, msgPattern, msgFlow;
+    PASSTHRU_MSG msgMask, msgPattern;
     unsigned long msgId;
 
     if (!J2534_open_ok)
@@ -1819,31 +1833,9 @@ int SerialPortActionsDirect::set_j2534_can_filters()
     else if (is_iso15765_connection)
     {
         emit LOG_D("Set iso15765 filters", true, true);
-        txmsg.ProtocolID = protocol;
-        txmsg.RxStatus = 0;
-        txmsg.TxFlags = ISO15765_FRAME_PAD | can_id_flag();
-        txmsg.Timestamp = 0;
-        txmsg.DataSize = 4;
-        txmsg.ExtraDataIndex = 0;
-        msgMask = msgPattern = msgFlow = txmsg;
-        memset(msgMask.Data, 0xFF, txmsg.DataSize);
-        memset(msgPattern.Data, 0xFF, txmsg.DataSize);
-        memset(msgFlow.Data, 0xFF, txmsg.DataSize);
-
-        msgPattern.Data[0] = (iso15765_destination_address >> 24) & 0xFF;
-        msgPattern.Data[1] = (iso15765_destination_address >> 16) & 0xFF;
-        msgPattern.Data[2] = (iso15765_destination_address >> 8) & 0xFF;
-        msgPattern.Data[3] = iso15765_destination_address & 0xFF;
-        msgFlow.Data[0] = (iso15765_source_address >> 24) & 0xFF;
-        msgFlow.Data[1] = (iso15765_source_address >> 16) & 0xFF;
-        msgFlow.Data[2] = (iso15765_source_address >> 8) & 0xFF;
-        msgFlow.Data[3] = (iso15765_source_address & 0xFF);
-
-        if (j2534->PassThruStartMsgFilter(chanID, FLOW_CONTROL_FILTER, &msgMask, &msgPattern, &msgFlow, &msgId))
-        {
-            reportJ2534Error();
+        iso15765_flow_filters.clear();
+        if (start_iso15765_flow_filter(iso15765_source_address, iso15765_destination_address) != STATUS_SUCCESS)
             return STATUS_ERROR;
-        }
     }
     else
         return STATUS_ERROR;
@@ -1853,6 +1845,79 @@ int SerialPortActionsDirect::set_j2534_can_filters()
     else if (is_iso15765_connection)
         emit LOG_D("ISO15765 filters OK", true, true);
 
+    return STATUS_SUCCESS;
+}
+
+/*
+ * One ISO15765 flow control filter: answers from destination_address pass, and the adapter sends their flow control (and our multi-frame
+ * requests) on source_address. Remembered in iso15765_flow_filters.
+ */
+int SerialPortActionsDirect::start_iso15765_flow_filter(uint32_t source_address, uint32_t destination_address)
+{
+    PASSTHRU_MSG txmsg;
+    PASSTHRU_MSG msgMask, msgPattern, msgFlow;
+    unsigned long msgId;
+
+    txmsg.ProtocolID = protocol;
+    txmsg.RxStatus = 0;
+    txmsg.TxFlags = ISO15765_FRAME_PAD | can_id_flag();
+    txmsg.Timestamp = 0;
+    txmsg.DataSize = 4;
+    txmsg.ExtraDataIndex = 0;
+    msgMask = msgPattern = msgFlow = txmsg;
+    memset(msgMask.Data, 0xFF, txmsg.DataSize);
+
+    msgPattern.Data[0] = (destination_address >> 24) & 0xFF;
+    msgPattern.Data[1] = (destination_address >> 16) & 0xFF;
+    msgPattern.Data[2] = (destination_address >> 8) & 0xFF;
+    msgPattern.Data[3] = destination_address & 0xFF;
+    msgFlow.Data[0] = (source_address >> 24) & 0xFF;
+    msgFlow.Data[1] = (source_address >> 16) & 0xFF;
+    msgFlow.Data[2] = (source_address >> 8) & 0xFF;
+    msgFlow.Data[3] = (source_address & 0xFF);
+
+    if (j2534->PassThruStartMsgFilter(chanID, FLOW_CONTROL_FILTER, &msgMask, &msgPattern, &msgFlow, &msgId))
+    {
+        reportJ2534Error();
+        return STATUS_ERROR;
+    }
+    iso15765_flow_filters.insert(destination_address, source_address);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * A module that talks to several control units on one ISO15765 channel (the Hitachi RH850: OBD 0x7E0/0x7E8, the central gateway
+ * 0x763/0x76B, the engine 0x7A2/0x7AA) changes iso15765_source_address / iso15765_destination_address between requests. The channel's
+ * filter was set for the pair of the open, so answers from another id never came through. Before each send the current pair gets its
+ * own flow control filter if it has none (J2534 allows 10); a pair whose answer id already has a filter with another request id has the
+ * filters set again.
+ */
+int SerialPortActionsDirect::ensure_iso15765_flow_filter()
+{
+    if (!is_iso15765_connection || protocol != ISO15765)
+        return STATUS_SUCCESS;
+    if (iso15765_flow_filters.contains(iso15765_destination_address) && iso15765_flow_filters.value(iso15765_destination_address) == iso15765_source_address)
+        return STATUS_SUCCESS;
+
+    emit LOG_D(QString("ISO15765 flow control filter for 0x%1 -> 0x%2").arg(iso15765_source_address, 0, 16).arg(iso15765_destination_address, 0, 16), true, true);
+    if (!iso15765_flow_filters.contains(iso15765_destination_address) && iso15765_flow_filters.size() < 10)
+        return start_iso15765_flow_filter(iso15765_source_address, iso15765_destination_address);
+
+    // Set again: the new pair replaces the old one with the same answer id; past 10 the oldest by id go
+    QMap<uint32_t, uint32_t> pairs = iso15765_flow_filters;
+    pairs.insert(iso15765_destination_address, iso15765_source_address);
+    while (pairs.size() > 10)
+    {
+        auto drop = pairs.begin();
+        if (drop.key() == iso15765_destination_address)
+            ++drop;
+        pairs.erase(drop);
+    }
+    j2534->PassThruIoctl(chanID, CLEAR_MSG_FILTERS, NULL, NULL);
+    iso15765_flow_filters.clear();
+    for (auto it = pairs.constBegin(); it != pairs.constEnd(); ++it)
+        if (start_iso15765_flow_filter(it.value(), it.key()) != STATUS_SUCCESS)
+            return STATUS_ERROR;
     return STATUS_SUCCESS;
 }
 

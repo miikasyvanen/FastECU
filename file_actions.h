@@ -337,12 +337,13 @@ public:
         QString FlashMethod;
         QString McuType;
 
-        // The raw XML method/module and the result for the bytes at open time.
+        // The raw XML method/module and checksum status of the current ROM bytes.
+        QString checksumDocumentMethod; // raw linked method, independent of transport selection
         QString definitionFlashMethod;
         QString definitionChecksumModule;
         QString checksumProfileProtocol;
         QString checksumProfileAlgorithm;
-        QString checksumProfileAtOpen;
+        QString checksumProfileStatus;
         // Inspector maps come from the same inherited definition as the main editor.
         // Rich layouts are not inserted into the legacy parallel QStringLists.
         std::vector<definition_resolver::Table> inspectorTables;
@@ -567,6 +568,17 @@ public:
      * checksums
      **************************/
     EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel = false);
+    // Local Save/Save As: resolve from this document, never the active transport.
+    bool checksum_document(EcuCalDefStructure &output);
+    void refresh_document_checksum(EcuCalDefStructure &cal);
+    int document_protocol_index(const EcuCalDefStructure &cal) const;
+    bool document_manual_protocol_allowed(const EcuCalDefStructure &cal, int row) const;
+
+private:
+    EcuCalDefStructure *checksum_correction_for_protocol(EcuCalDefStructure *ecuCalDef,
+        const QString &flashMethod, const QString &make, const QString &policy,
+        const QString &mcu, bool abortOnCancel);
+public:
 
     /*************************************
      * Parse expression strings for used

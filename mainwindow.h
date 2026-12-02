@@ -313,7 +313,7 @@ private:
     void refresh_document_views(int index, bool bytesChanged);
     void record_rom_edit(int index);
     qint64 document_history(int index, bool redo);
-    bool save_document(int index, bool saveAs);
+    bool save_document(int index, bool saveAs, const QByteArray *rawReadback = nullptr);
     bool confirm_document_close(int index);
     void close_document_maps(int index);
     void save_calibration_file();
@@ -340,11 +340,19 @@ private:
     //Connect signals for any flash class and execute ::run() method
     template <typename FLASH_CLASS>
     FLASH_CLASS* connect_signals_and_run_module(FLASH_CLASS *object);
+    // Stop is only available for the active read operation.
+    QString ecu_operation_cmd_type;
     QByteArray aes_ecb_test(QByteArray challenge, QByteArray key);
     void aes_ecb_example();
     void SetComboBoxItemEnabled(QComboBox * comboBox, int index, bool enabled);
     void set_flash_arrow_state();
     void update_protocol_info(int rom_number);
+    bool protocol_change_blocked() const;
+    bool document_write_protocol_allowed() const;
+    void apply_protocol_row(int row, bool manual);
+    void refresh_protocol_controls();
+    void refresh_protocol_status();
+    quint64 manualProtocolDocumentId = 0;
     QStringList create_flash_transports_list();
     QStringList create_log_transports_list();
     //QString check_kernel(QString flash_method);
@@ -355,6 +363,7 @@ private:
     // menuactions.c
     void inc_dec_value(QString action);
     void set_value();
+    void set_selected_value(bool absolute);
     void interpolate_value(QString action);
     void copy_value();
     void paste_value();
@@ -427,9 +436,7 @@ private slots:
 
     // mainwindow.c
     void select_protocol();
-    void select_protocol_finished(int result);
     void select_vehicle();
-    void select_vehicle_finished(int result);
     void log_transport_changed();
     void flash_transport_changed();
     void check_serial_ports();

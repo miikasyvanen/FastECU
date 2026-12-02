@@ -112,7 +112,7 @@ private:
     bool documentUndo(int side,bool redo);
     QPushButton *modeButtons[3],*applyButton;
     int mapMode=0,hitSide=0;
-    bool keepMapAfterEdit=false, updatingTable=false, applyCompatible=false;
+    bool keepMapAfterEdit=false, updatingTable=false, applyCompatible=false, applyAxes=false, tableDialogActive=false;
     QPushButton *openSecond,*closeFirst,*closeSecond,*compareButton,*previous,*next,*cancelScan;
     QLineEdit *offset;
     QTimer *scanTimer,*editTimer,*differenceTimer=nullptr;
@@ -189,6 +189,8 @@ private:
     void updateModeButtons();
     void applyMap();
     void tableCellSelected(const QModelIndex &index);
+    void editTableCell(const QModelIndex &index);
+    void stepTableCells(bool increase,bool fine);
     bool tableClipboard(bool paste);
     void activateTableSide(int side);
     bool commitTableEdit(int side,QVector<QPair<qint64,QByteArray>> patches,const QString &label);

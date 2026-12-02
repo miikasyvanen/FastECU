@@ -10,7 +10,7 @@ class FileActions;
 namespace rom_inspector {
 using Reader = std::function<QByteArray(qint64,qint64)>;
 struct SeriesScaling {
-    QString unit, storage, endian, expression, inverse, format, minimum, maximum;
+    QString unit, storage, endian, expression, inverse, format, minimum, maximum, fine, coarse;
     QStringList labels, choices;
 };
 struct Series : SeriesScaling {

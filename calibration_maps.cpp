@@ -7,7 +7,35 @@
 #include <QHeaderView>
 #include <QRegularExpression>
 #include <QFontMetrics>
+#include <QStyledItemDelegate>
+#include <QPainter>
+#include <QStyle>
+#include <QVector>
 #include <cmath>
+
+namespace {
+// Preserve the normal cell palette, adding a contrast-independent border.
+class CalibrationSelectionDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit CalibrationSelectionDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        QStyledItemDelegate::paint(painter, option, index);
+        if (!(option.state & QStyle::State_Selected) || option.rect.width() < 7 || option.rect.height() < 7)
+            return;
+        painter->save();
+        painter->setClipRect(option.rect, Qt::IntersectClip);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(QPen(Qt::black, 2));
+        painter->drawRect(option.rect.adjusted(1, 1, -2, -2));
+        painter->setPen(QPen(Qt::white, 1));
+        painter->drawRect(option.rect.adjusted(3, 3, -4, -4));
+        painter->restore();
+    }
+};
+}
 
 CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, quint64 romIndex, int mapIndex, QRect mdiAreaSize, QWidget *parent)
     : QWidget(parent),
@@ -128,6 +156,7 @@ CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, qui
     ui->mapDataTableWidget->setColumnCount(xSize);
     ui->mapDataTableWidget->setRowCount(ySize);
     ui->mapDataTableWidget->setStyleSheet("QTableWidget::item { padding: 3px }");
+    ui->mapDataTableWidget->setItemDelegate(new CalibrationSelectionDelegate(ui->mapDataTableWidget));
     ui->mapNameLabel->setText(ecuCalDef->NameList.at(mapIndex));
 
     if (ecuCalDef->TypeList.at(mapIndex) == "3D")
@@ -248,7 +277,33 @@ void CalibrationMaps::refreshValues(FileActions::EcuCalDefStructure *ecuCalDef, 
         const int col = table->currentColumn();
         const int horizontal = table->horizontalScrollBar()->value();
         const int vertical = table->verticalScrollBar()->value();
+        // Refresh changes values, not the geometry or the permitted selection.
+        QVector<int> columnWidths, rowHeights;
+        QVector<Qt::ItemFlags> flags;
+        for (int c = 0; c < table->columnCount(); ++c)
+            columnWidths.append(table->columnWidth(c));
+        for (int r = 0; r < table->rowCount(); ++r)
+        {
+            rowHeights.append(table->rowHeight(r));
+            for (int c = 0; c < table->columnCount(); ++c)
+            {
+                const auto *item = table->item(r, c);
+                flags.append(item ? item->flags() : Qt::ItemFlags(Qt::NoItemFlags));
+            }
+        }
         setMapTableWidgetItems(ecuCalDef, mapIndex);
+        for (int c = 0; c < columnWidths.size(); ++c)
+            table->setColumnWidth(c, columnWidths.at(c));
+        for (int r = 0; r < rowHeights.size(); ++r)
+        {
+            table->setRowHeight(r, rowHeights.at(r));
+            for (int c = 0; c < columnWidths.size(); ++c)
+                if (auto *item = table->item(r, c))
+                {
+                    item->setFlags(flags.at(r * columnWidths.size() + c));
+                    item->setToolTip(item->text());
+                }
+        }
         table->clearSelection();
         if (row >= 0 && col >= 0)
             table->setCurrentCell(row, col, QItemSelectionModel::NoUpdate);
@@ -262,39 +317,30 @@ void CalibrationMaps::refreshValues(FileActions::EcuCalDefStructure *ecuCalDef, 
 void CalibrationMaps::setMapTableWidgetSize(int maxWidth, int maxHeight, int xSize)
 {
     Q_UNUSED(xSize)
-    int w = 0;
-    int h = 0;
-
-    w += ui->mapDataTableWidget->contentsMargins().left() + ui->mapDataTableWidget->contentsMargins().right();
-    h += ui->mapDataTableWidget->contentsMargins().top() + ui->mapDataTableWidget->contentsMargins().bottom();
-    w += ui->mapDataTableWidget->verticalHeader()->width();
-    for (int i = 0; i < ui->mapDataTableWidget->columnCount(); i++)
-        w += ui->mapDataTableWidget->columnWidth(i);
-    for (int i=0; i < ui->mapDataTableWidget->rowCount(); i++)
-        h += ui->mapDataTableWidget->rowHeight(i);
-
-    if (w > maxWidth)
+    auto *table = ui->mapDataTableWidget;
+    const auto margins = table->contentsMargins();
+    const int frame = 2 * table->frameWidth();
+    const int w = qMax(frame, margins.left() + margins.right())
+        + table->horizontalHeader()->length()
+        + (table->verticalHeader()->isHidden() ? 0 : table->verticalHeader()->width());
+    const int h = qMax(frame, margins.top() + margins.bottom())
+        + table->verticalHeader()->length()
+        + (table->horizontalHeader()->isHidden() ? 0 : table->horizontalHeader()->height());
+    // Leave room for the enclosing map window and its labels.
+    const int availableWidth = qMax(1, maxWidth - 40);
+    const int availableHeight = qMax(1, maxHeight - 40);
+    const int verticalExtent = table->verticalScrollBar()->sizeHint().width();
+    const int horizontalExtent = table->horizontalScrollBar()->sizeHint().height();
+    bool horizontal = w > availableWidth;
+    bool vertical = h > availableHeight;
+    // One scrollbar can cause the other to appear. Account for both.
+    for (int i = 0; i < 2; ++i)
     {
-        w = maxWidth - 40;
-        h += ui->mapDataTableWidget->horizontalHeader()->height() + 15;
+        horizontal = horizontal || w + (vertical ? verticalExtent : 0) > availableWidth;
+        vertical = vertical || h + (horizontal ? horizontalExtent : 0) > availableHeight;
     }
-    else
-        h += ui->mapDataTableWidget->horizontalHeader()->height();
-    if (h > maxHeight)
-    {
-        h = maxHeight - 40;
-        w += ui->mapDataTableWidget->verticalHeader()->width() + 15;
-    }
-    else
-        w += ui->mapDataTableWidget->verticalHeader()->width();
-
-    ui->mapDataTableWidget->setMinimumWidth(w);
-    ui->mapDataTableWidget->setMaximumWidth(w);
-    ui->mapDataTableWidget->setMinimumHeight(h);
-    ui->mapDataTableWidget->setMaximumHeight(h);
-
-    ui->mapDataTableWidget->setFixedWidth(w);
-    ui->mapDataTableWidget->setFixedHeight(h);
+    table->setFixedSize(qMin(availableWidth, w + (vertical ? verticalExtent : 0)),
+                        qMin(availableHeight, h + (horizontal ? horizontalExtent : 0)));
 }
 
 void CalibrationMaps::setMapTableWidgetItems(FileActions::EcuCalDefStructure *ecuCalDef, int mapIndex)
@@ -741,6 +787,7 @@ CalibrationMaps::CalibrationMaps(QWidget *parent)
     embeddedTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     embeddedTable->setWordWrap(false);
     embeddedTable->setStyleSheet("QTableView::item { padding: 1px 3px }");
+    embeddedTable->setItemDelegate(new CalibrationSelectionDelegate(embeddedTable));
     embeddedTable->horizontalHeader()->hide();
     embeddedTable->verticalHeader()->hide();
     embeddedTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);

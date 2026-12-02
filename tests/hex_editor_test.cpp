@@ -122,7 +122,7 @@ static void testComparison(QApplication &app,const QTemporaryDir &tmp)
     editor->setDefinitionLoader([&](qint64 size,const Reader&read){
         const bool left=read(0,1)==QByteArray("A",1);Definitions d;d.source="RomRaider";
         Map m;m.name="Test";m.category=left?"Test category":"Renamed category";m.type="1D";m.columns=m.rows=1;
-        m.data.name=m.name;m.data.format="%0.3f";m.data.minimum="0";m.data.maximum="40";m.data.unit="kPa";m.data.storage="uint16";m.data.endian="big";m.data.expression="x*2";m.data.inverse="x/2";m.data.declared=true;
+        m.data.name=m.name;m.data.format="%0.3f";m.data.minimum="0";m.data.maximum="40";m.data.coarse="2";m.data.fine="0.5";m.data.unit="kPa";m.data.storage="uint16";m.data.endian="big";m.data.expression="x*2";m.data.inverse="x/2";m.data.declared=true;
         m.data.bytes=*rom_inspector::span(left?4:8,2,1,1,1,size);
         m.definition={{"XML",(left?canonical:fragment(incompatible?modified:secondXml)).toStdString()}};
         d.maps.append(m);return d;
@@ -190,33 +190,41 @@ static void testComparison(QApplication &app,const QTemporaryDir &tmp)
     app.processEvents();require(v1->dataAt(4,2)==QByteArray::fromHex("000c"),"numeric edit writes raw bytes");
     require(!table->model()->setData(table->model()->index(0,0),QStringLiteral("not numeric")),"invalid value rejected");
     v1->undo();app.processEvents();require(v1->data()==first,"table edit uses HEX undo history");
-    // Real delegate editing, not just programmatic setData. Anchor at Original
-    // and edit both modes (the Compared map is at a different file offset).
+    // Exercise the real modal value editor and +/- stepping in both modes.
     for(int side:{0,1}){
         v1->setFocus();v1->gotoByte(4);app.processEvents();setMode(side);
         auto *model=table->model();require(model,"physical table available");
         const auto cell=model->index(0,0);require(model->flags(cell)&Qt::ItemIsEditable,"physical cell editable while comparing");
         table->setFocus();table->setCurrentIndex(cell);table->scrollTo(cell);app.processEvents();
+        auto *target=side==0?v1:v2;
+        bool edited=false;
+        QTimer::singleShot(0,editor,[&]{
+            auto *dialog=editor->findChild<QInputDialog*>("mapCellEditor");require(dialog,"modal map value editor opened");
+            auto *input=dialog->findChild<QLineEdit*>();require(input,"absolute value input");
+            target->setCursorPosition(target->cursorPosition());app.processEvents();
+            require(table->model()==model,"passive HEX notification preserves model");
+            input->setText(side==0?"24":"28");QTest::keyClick(input,Qt::Key_Return);edited=true;
+        });
         if(side==0)QTest::keyClick(table,Qt::Key_F2);
         else QTest::mouseDClick(table->viewport(),Qt::LeftButton,Qt::NoModifier,table->visualRect(cell).center());
-        app.processEvents();
-        auto *input=qobject_cast<QLineEdit*>(QApplication::focusWidget());
-        require(input&&table->isAncestorOf(input),"real Qt cell editor opened");
-        auto *target=side==0?v1:v2;
-        // QHexEdit::adjust reports the cursor during a repaint/resize, even
-        // without user navigation. Do not lose the delegate or its model.
-        target->setCursorPosition(target->cursorPosition());app.processEvents();
-        require(table->model()==model&&QApplication::focusWidget()==input,"passive HEX notification preserves delegate");
-        input->selectAll();QTest::keyClicks(input,side==0?"24":"28");QTest::keyClick(input,Qt::Key_Return);app.processEvents();
+        app.processEvents();require(edited,"editor accepted Enter");
         require(table->model()==model,"physical edit keeps the live model");
-        require(target->dataAt(side==0?4:8,2)==QByteArray::fromHex(side==0?"000c":"000e"),"delegate writes exact scaled bytes");
-        require((side==0?v2->data()==second:v1->data()==first),"delegate never changes the other ROM");
+        require(target->dataAt(side==0?4:8,2)==QByteArray::fromHex(side==0?"000c":"000e"),"dialog writes exact scaled bytes");
+        require((side==0?v2->data()==second:v1->data()==first),"dialog never changes the other ROM");
         table->setFocus();QTest::keyClick(table,Qt::Key_Z,Qt::ControlModifier);app.processEvents();
         require(v1->data()==first&&v2->data()==second&&table->model()==model,"table Ctrl+Z restores selected ROM without model reset");
         QTest::keyClick(table,Qt::Key_Y,Qt::ControlModifier);app.processEvents();
         require(target->dataAt(side==0?4:8,2)==QByteArray::fromHex(side==0?"000c":"000e"),"table Ctrl+Y restores selected ROM edit");
         QTest::keyClick(table,Qt::Key_Z,Qt::ControlModifier);app.processEvents();
-        require(v1->data()==first&&v2->data()==second,"delegate test cleanup");
+        require(v1->data()==first&&v2->data()==second,"dialog test cleanup");
+        QTimer::singleShot(0,editor,[&]{auto *dialog=editor->findChild<QInputDialog*>("mapCellEditor");require(dialog,"cancel dialog");dialog->setTextValue("31");dialog->reject();});
+        QTest::keyClick(table,Qt::Key_F2);app.processEvents();require(v1->data()==first&&v2->data()==second,"cancel leaves both ROMs unchanged");
+        table->setFocus();QTest::keyClick(table,Qt::Key_Plus);app.processEvents();
+        require(target->dataAt(side==0?4:8,2)==QByteArray::fromHex(side==0?"000b":"000e"),"coarse plus uses XML increment");
+        QTest::keyClick(table,Qt::Key_Minus);app.processEvents();require(v1->data()==first&&v2->data()==second,"coarse minus restores original bytes");
+        QTest::keyClick(table,Qt::Key_Plus,Qt::ControlModifier);app.processEvents();
+        require(target->dataAt(side==0?4:8,2)==QByteArray::fromHex(side==0?"000b":"000e"),"fine plus advances past quantization plateau");
+        QTest::keyClick(table,Qt::Key_Z,Qt::ControlModifier);app.processEvents();require(v1->data()==first&&v2->data()==second,"fine step one Undo");
     }
     setMode(2);
     require(!(table->model()->flags(table->model()->index(0,0))&Qt::ItemIsEditable),"delta remains read-only");
@@ -777,8 +785,21 @@ static void testDifferentAxes(QApplication &app,const QTemporaryDir &tmp)
     auto *tabs=editor->findChild<QTabWidget*>("ecuDifferenceTabs");auto *raw=editor->findChild<QTableView*>("addressDifferenceList");
     v1->setFocus();v1->gotoByte(0x104);app.processEvents();compare->click();
     require(table->model()&&title->text().contains("Different axes")&&table->model()->index(1,0).data().toString()=="+5","unequal verified axes permit read-only index delta");
-    require(table->model()->index(0,0).data().toString().contains(QStringLiteral("10 \u2192 11"))&&!apply->isEnabled(),"both axis values shown; Apply blocked");
+    require(table->model()->index(0,0).data().toString().contains(QStringLiteral("10 \u2192 11"))&&apply->isEnabled(),"both axis values shown; whole-map Apply enabled");
     require(!(table->model()->flags(table->model()->index(1,0))&Qt::ItemIsEditable),"index delta is read-only");
+    // Selecting one cell cannot lead to a partially transferred grid.
+    table->selectionModel()->select(table->model()->index(1,0),QItemSelectionModel::ClearAndSelect);
+    auto chooseApply=[&](QMessageBox::StandardButton button){
+        QTimer::singleShot(0,editor,[editor,button]{auto *choice=editor->findChild<QMessageBox*>("applyAxesConfirmation");require(choice,"whole-map confirmation");choice->button(button)->click();});
+        apply->click();app.processEvents();
+    };
+    chooseApply(QMessageBox::Cancel);require(v1->data()==first&&v2->data()==second,"cancel whole-map Apply is non-mutating");
+    chooseApply(QMessageBox::Ok);
+    QByteArray expected=first;expected.replace(0x104,2,second.mid(0x2104,2));expected.replace(0x200,2,second.mid(0x3100,2));
+    require(v1->data()==expected&&v2->data()==second&&!apply->isEnabled(),"whole data and relocated axis transferred despite one selected cell");
+    v1->undo();app.processEvents();require(v1->data()==first&&v2->data()==second&&apply->isEnabled(),"one Undo restores complete original grid");
+    v1->redo();app.processEvents();require(v1->data()==expected&&v2->data()==second,"one Redo restores complete transfer");
+    v1->undo();app.processEvents();require(v1->data()==first,"whole-map test cleanup");
     editor->findChild<QPushButton*>("differencesPageButton")->click();waitDifferences(status);
     require(list->model()->rowCount()==2&&raw->model()->rowCount()>0,"data and axis changed separately");
     list->clicked(list->model()->index(0,0));require(v1->cursorPosition()/2==0x104&&v2->cursorPosition()/2==0x2104,"each side jumps to its data offset");
@@ -795,8 +816,10 @@ static void testDifferentAxes(QApplication &app,const QTemporaryDir &tmp)
     QTest::keyClick(v1,Qt::Key_F11);app.processEvents();
     require(v1->dataAt(0x104,2)==v2->dataAt(0x2104,2),"F11 transfers exact bytes with common XML scaling");
     v1->undo();app.processEvents();require(v1->data()==first,"cross-format Apply is one undo operation");
-    v2->undo();app.processEvents();require(title->text().contains("Different axes")&&!apply->isEnabled(),"undo restores read-only index compare");
-    QTest::keyClick(v1,Qt::Key_F11);app.processEvents();require(v1->data()==first,"F11 with unequal axes must not change ROM");
+    v2->undo();app.processEvents();require(title->text().contains("Different axes")&&apply->isEnabled(),"undo restores whole-grid Apply");
+    QTimer::singleShot(0,editor,[&]{auto *choice=editor->findChild<QMessageBox*>("applyAxesConfirmation");require(choice,"F11 whole-grid confirmation");choice->button(QMessageBox::Ok)->click();});
+    QTest::keyClick(v1,Qt::Key_F11);app.processEvents();require(v1->data()==expected&&v2->data()==second,"F11 with unequal axes transfers complete grid");
+    v1->undo();app.processEvents();require(v1->data()==first,"F11 undo restores original");
     editor->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);app.processEvents();
 }
 

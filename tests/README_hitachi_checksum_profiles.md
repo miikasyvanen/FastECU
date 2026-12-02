@@ -1,11 +1,11 @@
-# Hitachi checksum profiles (read-only)
+# ROM-bound checksum and protocol selection (R17)
 
-The EcuFlash `subaruhitachi` family alias is ambiguous. The checksum profile
-is derived independently from the linked definition's flashmethod, memmodel,
-checksummodule, actual image size and matching eight-byte ASCII internal ID.
-Explicit contradictory metadata is rejected. An absent checksum module is
-accepted for an otherwise matching family or explicit protocol name. The
-optional make must be Subaru if present.
+Checksum correction during Save/Save As is based on the document, not the
+currently selected vehicle or connection. The linked XML's original
+flashmethod, memmodel, checksummodule, image size and internal ID determine the
+Hitachi profile. Explicit contradictory metadata is rejected. An absent checksum
+module is accepted for an otherwise matching family or explicit protocol name.
+The optional make must be Subaru if present.
 
 | MCU | Expected FastECU protocol | Size | BE16 sum range (end exclusive) |
 | --- | --- | --- | --- |
@@ -13,45 +13,68 @@ optional make must be Subaru if present.
 | SH72543R | sub_ecu_hitachi_sh72543r_can | 0x200000 | [0x6000, 0x200000) |
 | SH72544R | sub_ecu_hitachi_sh72544r_can_2_5mb | 0x280000 | [0x6000, 0x280000) |
 
-All three sums are modulo 65536 with target 0x5AA5. Before inspection the
-image must have the expected start/end markers and matching boot/application
-format words. The SH7059 layout also checks the fixed ASCII calibration ID
-and mirrored part number. SH7059 is **offline only** in the current upstream:
-there is no factory Hitachi SH7059 dispatcher. A configuration entry alone
-cannot establish transport support.
+All three sums are modulo 65536 with target 0x5AA5. Expected start/end
+markers and matching boot/application format words are mandatory. SH7059
+also checks the fixed ASCII calibration ID and mirrored part number. SH7059
+remains inspection-only: no correction or factory transport is enabled.
+For SH72543R/SH72544R, correction adjusts only the existing final BE16 balance
+word and verifies the result. The arithmetic is shared with the existing
+checksum module. An already valid image is unchanged. The live document is
+updated only after successful atomic file commit. Invalid or unsupported
+profiles require explicit consent to save an uncorrected image; they cannot
+silently select a different checksum. The current Hitachi checksum status is
+refreshed after document edits, Undo/Redo and successful Save/Save As.
 
-The two SH7254x profiles are checked against the existing vehicle-expanded
-protocol catalog (make, exact protocol name, MCU, checksum policy). Missing
-or contradictory entries are reported separately from the arithmetic result.
-The range matches the existing `checksum_ecu_subaru_hitachi_sh72543r.cpp`.
-No correction algorithm, firmware data, flash driver or programming path is
-changed. The SH7059 geometry comes from our existing offline Hitachi profile.
+Other existing checksum modules retain their calculations. Local save uses a
+resolved document catalog row, including its checksum policy and MCU, with an
+explicit uncorrected-save decision when the profile is unresolved or invalid.
+No live arithmetic verification is newly claimed for those legacy modules.
 
-The common ROM-open hook runs before the existing checksum-module display
-rewrite. Only the known Hitachi family/explicit aliases are deferred from the
-old first/last-match XML parsing. Their original alias lookup is replayed to
-preserve legacy transport selection (EcuFlash first match, RomRaider last
-match). This avoids requiring changes to either legacy parser or the new XML
-resolver proposed in PR #171. A disagreement with the expected checksum
-profile is visible in ROM Info; this PR does not fix or authorize automatic
-transport selection. In particular a generic SH72544R definition can still
-map to SH72543R in the legacy selection path. Binding and enforcing the
-correct programming protocol is deliberately a separate contribution.
+## Connection binding
 
-The additional ROM Info entries are explicitly labeled **Checksum on open
-(not live)**. They are a snapshot of the loaded bytes, not a validation of
-subsequent edits, the selected adapter, the current ECU or programming safety.
-A matching checksum does not establish ECU compatibility.
+The active ROM in Calibration Files selects an unambiguous registered protocol.
+Both transport lists and the selection metadata are updated together. The
+`subaruhitachi` family alias resolves using the exact Hitachi profile, not the
+first/last XML alias match. Legacy aliases resolve by exact name or equivalent
+catalog rows, with memory model and known image size used to disambiguate.
+Conflicting catalog rows and unknown images are not automatically bound.
+The current compatible vehicle row is preferred; otherwise the first equivalent
+row supplies the display/connection settings. This does not identify a vehicle.
+
+Manual connection selection is available without a document. An explicit
+manual choice remains scoped to the current document until it is reselected
+or another document becomes active. An unresolved ROM cannot inherit write
+permission from another ROM; legacy/raw workflows require explicit manual
+selection, and a known Hitachi profile cannot be bypassed by selecting a
+mismatched protocol. Compare pane focus does not change the main-window target.
+During an active terminal, diagnostic operation or logger, the connection is
+not switched; the status indicates a mismatch, and write admission requires
+an appropriate document binding in addition to the existing catalog permissions.
+Reselect the document once the connection is idle if necessary.
+
+Write/Test Write also use the existing permission checks. The Hitachi
+preparation path verifies the same profile and correction; it rejects invalid
+or mismatched images. No flash transport, driver, command sequence, recovery
+functionality, or new programming permission is introduced. A valid checksum
+is not proof of ECU compatibility.
 
 ## Offline checks
 
-From the repository root, with Python 3 and g++:
-
 ```sh
 python3 tests/test_hitachi_checksum_profiles.py
+python3 tests/test_rom_workspace.py
+python3 tests/test_r17_protocol_binding.py
 ```
 
-Optional external fixtures (not included in this repository):
+These compile production C++11 core and extracted adapter/workspace/UI logic
+with UBSan and minimal Qt/I/O/transport doubles. Tests cover profile/identity
+conflicts, invalid markers, both Hitachi sizes, offline-only SH7059, unchanged
+valid images, two-byte correction, independent checksum sums, ambiguous/duplicate
+catalog rows, local save independence, failed/canceled save, document selection,
+manual selection, transport list updates and active-operation guards. They are
+not native Qt or hardware tests.
+
+Optional matching real XML/BIN fixtures (not included):
 
 ```sh
 python3 tests/test_hitachi_checksum_profiles.py \
@@ -59,31 +82,7 @@ python3 tests/test_hitachi_checksum_profiles.py \
   --fixture /path/to/definition.xml /path/to/rom.bin
 ```
 
-Repeat `--fixture` for each matching definition/BIN pair. The read templates
-only establish metadata mappings, not image identities. The test compiles the
-actual C++11 core and the production ROM-open profile helper with UBSan and
-minimal Qt doubles. The checks cover geometry, alias/explicit method
-conflicts, missing IDs, invalid/overflowing addresses, marker mismatches,
-valid and invalid sums, both legacy alias lookup orders, registry conflicts,
-SH7059 offline-only behavior, and unrelated aliases in the actual catalog.
-The optional tests compare the C++ result against an independent Python
-big-endian sum and ensure the original XML/BIN hashes remain unchanged.
-
-The fixtures used during development were two matching 2 MiB SH72543R images
-and their EcuFlash definitions. Both independent sums were 0x5AA5. SH7059 and
-SH72544R have synthetic image coverage, not real image validation.
-
-## Native acceptance (not run in the offline environment)
-
-- Build on the supported Qt5/Qt6 Linux and Windows toolchains.
-- Open matched EcuFlash and RomRaider definitions, verify the expected profile
-  and the independently calculated checksum in ROM Info. Open several ROMs
-  and ensure each retains its own load-time status.
-- Test explicit method/MCU/module conflicts, incorrect identity, wrong sizes,
-  missing registration, invalid markers, and no linked definition.
-- Compare behavior with the original protocol catalog and a custom catalog;
-  verify that unrelated aliases and the legacy checksum dispatch are retained.
-- Edit a map and verify the information is clearly marked as an open-time
-  snapshot. No live checksum calculation or shared HEX editor is added here.
-- Test real SH7059/SH72544R images separately. Do not infer write compatibility
-  or safe hardware operation from the offline checksum tests.
+The original profile development used two matching 2 MiB SH72543R images
+with independently confirmed sums of 0x5AA5. R17's new offline tests use
+synthetic images; real SH7059/SH72544R verification and native builds remain
+pending. No real ECU operation was executed.

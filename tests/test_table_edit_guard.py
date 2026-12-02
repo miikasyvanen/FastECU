@@ -29,7 +29,9 @@ assert 'commitTableEdit(mode,{qMakePair(patch.pos,patch.value)}' in source
 assert 'commitTableEdit(mapMode,batch.patches()' in source
 assert 'commitTableEdit(0,batch.patches()' in source
 assert 'if(refreshValues&&model){model->refreshValues();updateApplyAvailability();return;}' in source
-assert 'QAbstractItemView::AnyKeyPressed' in source
+assert 'table->setEditTriggers(QAbstractItemView::NoEditTriggers);' in source
+assert 'connect(table,&QTableView::doubleClicked,this,&RomInspector::editTableCell);' in source
+assert 'if(!model->setData(cell,dialog.textValue()))' in source
 assert 'if(!deltaMode&&!view->isReadOnly()' in source
 assert 'if(mapMode==2||views[mapMode]->isReadOnly())return false;' in source
 assert 'if(!keepMapAfterEdit)shownAddress=-1' in method('void RomInspector::refreshDocuments(')

@@ -130,7 +130,7 @@ bool sameScaling(const SeriesScaling &a,const SeriesScaling &b){
 }
 // Prefer the Original ROM's displayed scaling, then the Compared default.
 // A common XML-declared scaling establishes exact raw interpretation; no
-// inferred conversion, interpolation, or copying of axes is performed.
+// inferred conversion or interpolation is performed.
 std::pair<const SeriesScaling *,const SeriesScaling *> commonScaling(const Series &a,const Series &b){
     if(sameScaling(a,b))return {&a,&b};
     if(!a.fixed.isEmpty()||!b.fixed.isEmpty()||a.storage=="bloblist"||b.storage=="bloblist"||
@@ -174,7 +174,7 @@ QString mapMismatch(const Map&a,const Map&b,Map *commonA=nullptr,Map *commonB=nu
 }
 
 // A numeric index comparison may display different, fully decoded axes.
-// Applying calibration values still requires exact physical grid equality.
+// Unequal stored axes require an atomic whole-map transfer, never a partial one.
 enum class AxisComparison { Equal, Different, Unverified };
 AxisComparison compareAxis(const Series &a,QHexEdit *av,const Series &b,QHexEdit *bv,int count){
     if(!a.valid()&&!b.valid())return count==1&&!a.declared&&!b.declared?AxisComparison::Equal:AxisComparison::Unverified;
@@ -185,13 +185,14 @@ AxisComparison compareAxis(const Series &a,QHexEdit *av,const Series &b,QHexEdit
     bool different=false;
     for(int i=0;i<count;++i){
         const auto x=valueAt(a,i,av),y=valueAt(b,i,bv);
-        if(!x.valid||!y.valid||bool(x.numeric)!=bool(y.numeric))return AxisComparison::Unverified;
+        if(!x.valid||!y.valid||bool(x.numeric)!=bool(y.numeric)||
+           (a.fixed.isEmpty()&&(!x.numeric||!y.numeric)))return AxisComparison::Unverified;
         if(x.key!=y.key)different=true;
     }
     return different?AxisComparison::Different:AxisComparison::Equal;
 }
-bool equalAxis(const Series &a,QHexEdit *av,const Series &b,QHexEdit *bv,int count){
-    return compareAxis(a,av,b,bv,count)==AxisComparison::Equal;
+bool axesVerified(AxisComparison x,AxisComparison y){
+    return x!=AxisComparison::Unverified&&y!=AxisComparison::Unverified;
 }
 // Encode a physical value through the definition's inverse scaling. Do not
 // guess an inverse or truncate a value outside the storage representation.
@@ -210,6 +211,35 @@ QByteArray encodeCell(const Series &s,qint64 i,const QString &text,QHexEdit *vie
     const auto check=decodeCell(s.bytes,i,(*bytes).data(),s.endian=="little",s.storage.startsWith("int"),s.storage=="float"||s.storage=="float32");
     if(!check||!scaled(s.expression.toStdString(),*check))return {};
     return QByteArray(reinterpret_cast<const char*>((*bytes).data()),int((*bytes).size()));
+}
+// Respect XML increments and bounds, advancing across quantization plateaus.
+// Empty result means invalid/unrepresentable; unchanged bytes mean a limit.
+QByteArray stepCell(const Series &s,qint64 i,QHexEdit *view,double step){
+    const auto current=valueAt(s,i,view);
+    if(!current.numeric||!std::isfinite(step)||step==0)return {};
+    bool minOk=false,maxOk=false;
+    const double low=s.minimum.toDouble(&minOk),high=s.maximum.toDouble(&maxOk);
+    if((minOk&&!std::isfinite(low))||(maxOk&&!std::isfinite(high))||(minOk&&maxOk&&low>high))return {};
+    const auto before=view->dataAt(s.bytes.address(i),s.bytes.width);
+    if(before.size()!=s.bytes.width)return {};
+    double next=*current.numeric;
+    for(int n=0;n<1000;++n){
+        next+=step;
+        if(!std::isfinite(next))return {};
+        if(minOk)next=std::max(low,next);
+        if(maxOk)next=std::min(high,next);
+        if((step>0&&next<=*current.numeric)||(step<0&&next>=*current.numeric))return before;
+        const auto raw=encodeCell(s,i,QString::number(next,'g',17),view);
+        // Never wrap or truncate outside the represented storage range.
+        if(raw.isEmpty())return {};
+        const auto decoded=decodeCell(s.bytes,i,reinterpret_cast<const unsigned char*>(raw.constData()),s.endian=="little",s.storage.startsWith("int"),s.storage=="float"||s.storage=="float32");
+        const auto physical=decoded?scaled(s.expression.toStdString(),*decoded):Result<double>();
+        if(!physical)return {};
+        if((minOk&&*physical<low)||(maxOk&&*physical>high))return before;
+        if((step>0&&*physical>*current.numeric)||(step<0&&*physical<*current.numeric))return raw;
+        if((minOk&&next==low)||(maxOk&&next==high))return before;
+    }
+    return before;
 }
 struct CellPatch {qint64 pos=0;QByteArray value,mask;};
 CellPatch cellPatch(const Span &s,qint64 index,const QByteArray &value){
@@ -245,6 +275,42 @@ public:
     }
 };
 
+// Plan all requested cells against the original snapshots. Any invalid or
+// conflicting patch rejects the entire transfer before the undo batch starts.
+QString planCalibrationTransfer(const Map &a,const Map &b,QHexEdit *original,QHexEdit *compared,
+        const QSet<qint64> &elements,bool wholeMap,PatchBatch &batch,qint64 &firstChanged,qint64 &peerChanged){
+    if(wholeMap&&qint64(elements.size())!=a.data.bytes.count)
+        return RomInspector::tr("Apply blocked: incomplete whole-map transfer.");
+    const auto add=[&](const Series &target,const Series &source,qint64 i){
+        if(i<0||i>=target.bytes.count||i>=source.bytes.count||!valueAt(source,i,compared).numeric)return false;
+        const auto raw=compared->dataAt(source.bytes.address(i),source.bytes.width);
+        if(raw.size()!=target.bytes.width)return false;
+        const auto patch=cellPatch(target.bytes,i,raw);
+        const auto before=original->dataAt(patch.pos,patch.value.size());
+        if(before.size()!=patch.value.size()||!batch.add(patch,original))return false;
+        for(qint64 j=0;j<before.size();++j){
+            if((static_cast<unsigned char>(before.at(j))^static_cast<unsigned char>(patch.value.at(j)))&static_cast<unsigned char>(patch.mask.at(j))){
+                if(firstChanged<0||patch.pos+j<firstChanged){firstChanged=patch.pos+j;peerChanged=source.bytes.address(i)+j;}
+                break;
+            }
+        }
+        return true;
+    };
+    for(qint64 i:elements)if(!add(a.data,b.data,i)){
+        return RomInspector::tr("Apply blocked: invalid source data or conflicting cell writes.");
+    }
+    // An unequal grid cannot be combined with a partially copied table.
+    // Include both stored axes in the same masked patch batch; static labels
+    // have no bytes and were already checked by mapMismatch.
+    if(wholeMap)for(int part=1;part<3;++part){
+        const auto &target=partSeries(a,part),&source=partSeries(b,part);
+        for(qint64 i=0;i<target.bytes.count;++i)if(!add(target,source,i)){
+            return RomInspector::tr("Apply blocked: invalid axis value or conflicting axis/data writes.");
+        }
+    }
+    return {};
+}
+
 class MapModel : public QAbstractTableModel {
     Map map,peer;QHexEdit *view,*other=nullptr;bool deltaMode;
     std::function<bool(const CellPatch &)> commit;
@@ -276,6 +342,16 @@ public:
     bool patchFor(const QModelIndex &idx,const QString &text,CellPatch &patch)const{
         int part;qint64 i;if(!(flags(idx)&Qt::ItemIsEditable)||!locate(idx,part,i))return false;
         const auto &s=partSeries(map,part);const auto bytes=encodeCell(s,i,text,view);
+        if(bytes.isEmpty())return false;
+        patch=cellPatch(s.bytes,i,bytes);return true;
+    }
+    bool stepFor(const QModelIndex &idx,bool increase,bool fine,bool ecuflash,CellPatch &patch)const{
+        int part;qint64 i;if(!(flags(idx)&Qt::ItemIsEditable)||!locate(idx,part,i))return false;
+        const auto &s=partSeries(map,part);
+        bool ok=false;double step=(fine?s.fine:s.coarse).toDouble(&ok);
+        if(fine&&ecuflash&&s.fine.isEmpty()){step=s.coarse.toDouble(&ok)/10.0;}
+        if(!ok||!std::isfinite(step)||step<=0)return false;
+        const auto bytes=stepCell(s,i,view,increase?step:-step);
         if(bytes.isEmpty())return false;
         patch=cellPatch(s.bytes,i,bytes);return true;
     }
@@ -595,8 +671,8 @@ RomInspector::RomInspector(QHexEdit *primary,QWidget *parent):QWidget(parent){
     matches=new QComboBox;matches->setObjectName("romMapSelector");matches->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);matches->setMinimumContentsLength(18);right->addWidget(matches);
     comparisonModes=new QWidget(details);auto *modeRow=new QHBoxLayout(comparisonModes);modeRow->setContentsMargins(0,0,0,0);right->addWidget(comparisonModes);
     const QString labels[]={tr("Original ROM"),tr("Compared ROM"),tr("Compare")};
-    const QString descriptions[]={tr("Original ROM values (F2 or double-click to edit; F10: cycle table modes)"),
-                                  tr("Compared ROM values (F2 or double-click to edit; F10: cycle table modes)"),
+    const QString descriptions[]={tr("Original ROM values (F2/double-click: set value; +/-: step; F10: cycle table modes)"),
+                                  tr("Compared ROM values (F2/double-click: set value; +/-: step; F10: cycle table modes)"),
                                   tr("Compared minus Original (read-only; F10: cycle table modes)")};
     for(int i=0;i<3;++i){
         modeButtons[i]=new QPushButton(labels[i]);modeButtons[i]->setObjectName(QStringLiteral("mapMode%1").arg(i));
@@ -605,7 +681,7 @@ RomInspector::RomInspector(QHexEdit *primary,QWidget *parent):QWidget(parent){
         connect(modeButtons[i],&QPushButton::clicked,this,[this,i]{setMapMode(i);});
     }
     applyButton=new QPushButton(tr("Apply"));applyButton->setObjectName("applyMapButton");modeRow->addWidget(applyButton);
-    applyButton->setToolTip(tr("Apply (F11): copy selected data cells, or the entire table if none are selected, from Compared ROM to Original ROM. Does not save the file."));
+    applyButton->setToolTip(tr("Apply (F11): copy selected data cells (or the entire table) from Compared to Original. If stored axes differ, transfer the whole table and axes together. Does not save."));
     applyButton->setStatusTip(applyButton->toolTip());applyButton->setAccessibleDescription(applyButton->toolTip());
     connect(applyButton,&QPushButton::clicked,this,&RomInspector::applyMap);
     auto *cycle=new QShortcut(QKeySequence(Qt::Key_F10),this);cycle->setContext(Qt::WindowShortcut);cycle->setAutoRepeat(false);
@@ -623,7 +699,8 @@ RomInspector::RomInspector(QHexEdit *primary,QWidget *parent):QWidget(parent){
     table=mapWidget->inspectorTable();table->setObjectName("romMapTable");
     table->setSelectionMode(QAbstractItemView::ExtendedSelection);
     table->setSelectionBehavior(QAbstractItemView::SelectItems);
-    table->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    connect(table,&QTableView::doubleClicked,this,&RomInspector::editTableCell);
     table->installEventFilter(this);table->viewport()->installEventFilter(this);
     connect(table,&QTableView::clicked,this,&RomInspector::tableCellSelected);
     auto *differences=new QWidget;auto *differenceLayout=new QVBoxLayout(differences);differenceLayout->setContentsMargins(0,0,0,0);
@@ -2049,6 +2126,16 @@ bool RomInspector::eventFilter(QObject *object,QEvent *event){
         activateTableSide(mapMode==2?0:mapMode);
     if(table&&(object==table||object==table->viewport())&&(event->type()==QEvent::KeyPress||event->type()==QEvent::ShortcutOverride)){
         auto *key=static_cast<QKeyEvent*>(event);
+        const bool step=(key->key()==Qt::Key_Plus||key->key()==Qt::Key_Minus)&&!(key->modifiers()&(Qt::AltModifier|Qt::MetaModifier));
+        const bool edit=key->key()==Qt::Key_F2&&key->modifiers()==Qt::NoModifier;
+        if(step||edit){
+            key->accept();
+            if(event->type()==QEvent::KeyPress&&!editingTable()){
+                if(edit)editTableCell(table->currentIndex());
+                else stepTableCells(key->key()==Qt::Key_Plus,key->modifiers().testFlag(Qt::ControlModifier));
+            }
+            return true;
+        }
         const bool undo=key->matches(QKeySequence::Undo),redo=key->matches(QKeySequence::Redo)||(key->key()==Qt::Key_Y&&key->modifiers()==Qt::ControlModifier);
         if(undo||redo||key->matches(QKeySequence::Copy)||key->matches(QKeySequence::Paste)){
             key->accept();
@@ -2066,12 +2153,21 @@ bool RomInspector::eventFilter(QObject *object,QEvent *event){
             return true;
         }
     }
-    if(!loading&&!synchronizing&&(event->type()==QEvent::FocusIn||event->type()==QEvent::MouseButtonPress||event->type()==QEvent::KeyPress)){
+    if(!loading&&!synchronizing&&!updatingTable&&(event->type()==QEvent::FocusIn||event->type()==QEvent::MouseButtonPress||event->type()==QEvent::KeyPress)){
         for(int i=0;i<2;++i)if((opened[i]||(i==0&&!opened[1]))&&(object==views[i]||object==views[i]->viewport())){
-            // An explicit click/key may inspect the very same byte after a
-            // close. Passive focus and resize events must not restore it.
-            if(event->type()!=QEvent::FocusIn&&hits.empty())shownAddress=-1;
-            if(event->type()!=QEvent::KeyPress||active!=i||shownAddress<0){active=i;selectAddress(i,views[i]->cursorPosition()/2);emit editorStateChanged();}break;
+            // The input event is delivered before QHexEdit moves its cursor.
+            // Activate the side now; inspect only currentAddressChanged.
+            const bool sideChanged=active!=i;
+            active=i;
+            if(sideChanged){
+                QScopedValueRollback<bool> guard(updatingTable,true);
+                emit editorStateChanged();
+            }
+            if(event->type()!=QEvent::FocusIn){
+                if(hits.empty())shownAddress=-1;
+                lastHexAddresses[i]=-1; // also inspect an explicit same-byte click
+            }
+            break;
         }
     }
     return QWidget::eventFilter(object,event);
@@ -2085,7 +2181,9 @@ void RomInspector::syncScroll(int side,int value){
     if(peer>=0)views[1-side]->verticalScrollBar()->setValue(int(peer/views[1-side]->bytesPerLine()));
 }
 void RomInspector::clearTables(){
-    applyCompatible=false;applyButton->setEnabled(false);hits.clear();
+    QScopedValueRollback<bool> guard(updatingTable,true);
+    applyCompatible=false;applyAxes=false;applyButton->setEnabled(false);hits.clear();
+    applyButton->setToolTip(tr("Select a defined table in both ROMs."));
     {QSignalBlocker blocker(matches);matches->clear();matches->hide();}
     replaceModel(table,nullptr);table->hide();tableTitle->clear();tableTitle->hide();mapWidget->setInspectorLabels({}, {}, {});mapWidget->hide();
     mapDescription->clear();mapDescription->hide();
@@ -2094,7 +2192,8 @@ void RomInspector::clearTables(){
     updateTableComparison(-1,-1);
 }
 void RomInspector::selectAddress(int side,qint64 address,int preferredMap){
-    if(loading||synchronizing||!opened[side]||(preferredMap<0&&shownAddress==address&&shownSide==side))return;
+    if(loading||synchronizing||updatingTable||!opened[side]||(preferredMap<0&&shownAddress==address&&shownSide==side))return;
+    QScopedValueRollback<bool> guard(updatingTable,true);
     shownAddress=address;hitSide=side;const auto priorSide=shownSide;const int priorMap=shownMap;
     offset->setText(QString::number(address,16).toUpper());hits=indices[side].find(address);
     // A masked first storage byte can have no occupied bits. Explicit map
@@ -2111,6 +2210,7 @@ void RomInspector::selectAddress(int side,qint64 address,int preferredMap){
 }
 void RomInspector::showMap(int selection,bool refreshValues){
     if(selection<0||selection>=int(hits.size()))return;
+    QScopedValueRollback<bool> tableGuard(updatingTable,true);
     const auto h=hits[selection];const int side=hitSide,other=1-side;const Map &m=defs[side].maps.at(h.map);
     const int counterpart=secondOpen?uniqueCounterpart(defs[side],h.map,defs[other]):-1;
     const Map *peer=counterpart>=0?&defs[other].maps.at(counterpart):nullptr;
@@ -2128,13 +2228,13 @@ void RomInspector::showMap(int selection,bool refreshValues){
     const int mode=mapMode;
     updateTableComparison(side,h.map);
     updateModeButtons();
-    QScopedValueRollback<bool> tableGuard(updatingTable,true);
     const bool comparable=secondOpen&&peer&&mismatch.isEmpty();
     const auto xAxis=comparable?compareAxis(maps[0]->x,views[0],maps[1]->x,views[1],m.columns):AxisComparison::Unverified;
     const auto yAxis=comparable?compareAxis(maps[0]->y,views[0],maps[1]->y,views[1],m.rows):AxisComparison::Unverified;
     const bool commonAxes=xAxis==AxisComparison::Equal&&yAxis==AxisComparison::Equal;
-    const bool verifiedAxes=xAxis!=AxisComparison::Unverified&&yAxis!=AxisComparison::Unverified;
-    applyCompatible=comparable&&m.data.storage!="bloblist"&&commonAxes;
+    const bool verifiedAxes=axesVerified(xAxis,yAxis);
+    applyCompatible=comparable&&m.data.storage!="bloblist"&&m.type!="Selectable"&&verifiedAxes;
+    applyAxes=applyCompatible&&!commonAxes;
     applyButton->setEnabled(false);
     const auto location=[&](int i){
         return maps[i]&&maps[i]->data.bytes.count>0&&maps[i]->data.bytes.first>=0?
@@ -2145,8 +2245,18 @@ void RomInspector::showMap(int selection,bool refreshValues){
     if(secondOpen&&!peer)information+=QStringLiteral("\n")+tr("No unique matching table in the other ROM.");
     else if(!mismatch.isEmpty())information+=QStringLiteral("\n")+tr("Definitions differ: %1").arg(mismatch);
     if(alternativeScaling)information+=QStringLiteral("\n")+tr("Using common XML-declared scaling for both ROMs.");
-    if(comparable&&!commonAxes)information+=QStringLiteral("\n")+tr("Apply blocked: calibration axes differ or cannot be verified.");
+    if(comparable&&!commonAxes){
+        const auto axisStatus=[this](AxisComparison result){
+            return result==AxisComparison::Equal?tr("equal"):
+                result==AxisComparison::Different?tr("different"):tr("not verified");
+        };
+        information+=QStringLiteral("\n")+(applyAxes?
+            tr("X axis %1; Y axis %2. Apply copies the whole table and stored axes together."):
+            tr("Apply blocked: X axis %1; Y axis %2.")).arg(axisStatus(xAxis),axisStatus(yAxis));
+    }
+    if(comparable&&m.data.storage=="bloblist")information+=QStringLiteral("\n")+tr("Apply blocked: non-numeric data.");
     mapInfo->setText(information);
+    applyButton->setToolTip(information);
     QString description;
     if(mode==2){
         const QString original=maps[0]?maps[0]->description:QString();
@@ -2185,7 +2295,7 @@ void RomInspector::showMap(int selection,bool refreshValues){
                 tableTitle->setText(tr("Compare unavailable: axes are unverified or exceed the validation limit (16384 points per axis)."));return;
             }
             const auto gridNote=commonAxes?tr("Common axes; N/A = unavailable numeric value"):
-                tr("Different axes: read-only index comparison, not equal operating points. Changed axis cells show Original to Compared. Apply is disabled.");
+                tr("Different axes: read-only index comparison, not equal operating points. Changed axis cells show Original to Compared. Apply transfers the whole table and stored axes.");
             tableTitle->setText(gridNote);
             replaceModel(table,new MapModel(*maps[0],views[0],maps[1],views[1],true,table));
         }else{
@@ -2247,9 +2357,48 @@ bool RomInspector::commitTableEdit(int side,QVector<QPair<qint64,QByteArray>> pa
     if(!accepted||!editTimer->isActive())keepMapAfterEdit=false;
     return accepted;
 }
-bool RomInspector::editingTable() const {
-    const auto *focus=QApplication::focusWidget();
-    return focus&&table&&focus!=table&&focus!=table->viewport()&&table->isAncestorOf(focus)&&qobject_cast<const QLineEdit*>(focus);
+bool RomInspector::editingTable() const {return tableDialogActive;}
+void RomInspector::editTableCell(const QModelIndex &index){
+    if(editingTable()||mapMode==2||!table->model())return;
+    auto *model=static_cast<MapModel*>(table->model());
+    if(index.model()!=model||!(model->flags(index)&Qt::ItemIsEditable))return;
+    const int side=mapMode;
+    const auto revision=searchImageRevisions[side],definitionRevision=definitionRevisions[side];
+    QPointer<QAbstractItemModel> originalModel(model);
+    const QPersistentModelIndex cell(index);
+    QScopedValueRollback<bool> dialogGuard(tableDialogActive,true);
+    QInputDialog dialog(this);
+    dialog.setObjectName("mapCellEditor");
+    dialog.setWindowTitle(tr("Set value"));dialog.setLabelText(tr("Set absolute value:"));
+    dialog.setInputMode(QInputDialog::TextInput);dialog.setTextValue(model->exactText(index));
+    if(auto *input=dialog.findChild<QLineEdit*>())input->selectAll();
+    if(dialog.exec()!=QDialog::Accepted)return;
+    // Do not commit a stale editor after a shared document change.
+    if(!originalModel||originalModel.data()!=table->model()||mapMode!=side||!cell.isValid()||
+       revision!=searchImageRevisions[side]||definitionRevision!=definitionRevisions[side]){
+        summary->setText(tr("Edit cancelled: the ROM or table changed."));return;
+    }
+    if(!model->setData(cell,dialog.textValue()))summary->setText(tr("Edit rejected: invalid or non-editable value."));
+}
+void RomInspector::stepTableCells(bool increase,bool fine){
+    if(editingTable()||mapMode==2||views[mapMode]->isReadOnly()||!table->model()||!table->selectionModel())return;
+    auto *model=static_cast<MapModel*>(table->model());
+    qint64 count=0;
+    for(const auto &range:table->selectionModel()->selection()){
+        count+=qint64(range.height())*range.width();
+        if(count>65536){summary->setText(tr("Selection too large."));return;}
+    }
+    auto cells=table->selectionModel()->selectedIndexes();
+    if(cells.isEmpty()&&table->currentIndex().isValid())cells.append(table->currentIndex());
+    if(cells.isEmpty())return;
+    PatchBatch batch;
+    for(const auto &cell:cells){
+        CellPatch patch;
+        if(!model->stepFor(cell,increase,fine,defs[mapMode].source=="EcuFlash",patch)||!batch.add(patch,views[mapMode])){
+            summary->setText(tr("Step rejected: missing XML increment, invalid value or non-editable cell."));return;
+        }
+    }
+    if(!commitTableEdit(mapMode,batch.patches(),tr("Step calibration cells")))summary->setText(tr("Step rejected."));
 }
 void RomInspector::refreshEditability(){
     for(int side=0;side<2;++side)if(views[side]->isReadOnly()!=(readOnlyPreference||layoutReadOnly[side]))views[side]->setReadOnly(readOnlyPreference||layoutReadOnly[side]);
@@ -2258,9 +2407,17 @@ void RomInspector::refreshEditability(){
 void RomInspector::updateApplyAvailability(){
     const auto *model=static_cast<MapModel*>(table->model());
     applyButton->setEnabled(false);
-    if(!applyCompatible||!model||!model->hasPeer()||views[0]->isReadOnly()||!secondOpen)return;
+    applyButton->setToolTip(mapInfo->text());
+    if(!applyCompatible||!model||!model->hasPeer()||!secondOpen)return;
+    if(views[0]->isReadOnly()){applyButton->setToolTip(tr("Apply blocked: Original ROM is read-only."));return;}
     const auto &a=model->definition().data.bytes,&b=model->peerDefinition().data.bytes;
-    if(!sameLayout(a,b)||a.count<=0)return;
+    if(!sameLayout(a,b)||a.count<=0){applyButton->setToolTip(tr("Apply blocked: incompatible data layout."));return;}
+    if(applyAxes){
+        applyButton->setToolTip(mapInfo->text()+QStringLiteral("\n")+tr("F11: transfer all data and stored axes (confirmation required). Shared axes may affect other maps."));
+        applyButton->setEnabled(a.count<=65536);
+        return;
+    }
+    applyButton->setToolTip(tr("Apply (F11) copies differing data cells from Compared to Original; select differing cells or clear the selection."));
     const auto ranges=table->selectionModel()->selection();
     if(ranges.isEmpty()){
         if(a.count>65536)return;
@@ -2335,17 +2492,16 @@ void RomInspector::applyMap(){
     // Recheck at the moment of the write, not only when the button was drawn.
     const auto mismatch=mapMismatch(original,compared,&a,&b);
     if(!mismatch.isEmpty()){summary->setText(tr("Apply blocked: %1").arg(mismatch));return;}
-    if(a.data.storage=="bloblist"){summary->setText(tr("Apply blocked: selectable states are not numeric tables."));return;}
-    if(!equalAxis(a.x,views[0],b.x,views[1],a.columns)||!equalAxis(a.y,views[0],b.y,views[1],a.rows)){
-        summary->setText(tr("Apply blocked: calibration axes differ or cannot be verified."));return;
-    }
-    if(!applyButton->isEnabled()){summary->setText(tr("Apply unavailable: select differing data cells within the selection limit."));return;}
-    auto *model=static_cast<MapModel*>(table->model());if(!model||!table->isVisible())return;
+    if(a.data.storage=="bloblist"||a.type=="Selectable"){summary->setText(tr("Apply blocked: selectable states are not numeric tables."));return;}
+    const auto x=compareAxis(a.x,views[0],b.x,views[1],a.columns),y=compareAxis(a.y,views[0],b.y,views[1],a.rows);
+    if(!axesVerified(x,y)){summary->setText(tr("Apply blocked: calibration axes cannot be verified."));return;}
+    const bool wholeMap=x==AxisComparison::Different||y==AxisComparison::Different;
+    auto *model=static_cast<MapModel*>(table->model());if(!model||!model->hasPeer()||!table->isVisible())return;
     const auto selectionRanges=table->selectionModel()->selection();
     QSet<qint64> elements;
     constexpr qint64 limit=65536;
-    if(selectionRanges.isEmpty()){
-        if(a.data.bytes.count>limit){summary->setText(tr("Select at most %1 cells per Apply.").arg(limit));return;}
+    if(wholeMap||selectionRanges.isEmpty()){
+        if(a.data.bytes.count>limit){summary->setText(wholeMap?tr("Apply blocked: whole table exceeds the transfer limit."):tr("Select at most %1 cells per Apply.").arg(limit));return;}
         for(qint64 i=0;i<a.data.bytes.count;++i)elements.insert(i);
     }else{
         qint64 count=0;for(const auto &r:selectionRanges){count+=qint64(r.height())*r.width();if(count>limit){summary->setText(tr("Selection too large."));return;}}
@@ -2354,19 +2510,22 @@ void RomInspector::applyMap(){
     if(elements.isEmpty()){summary->setText(tr("Select data cells, not axis headers."));return;}
     PatchBatch batch;
     qint64 firstChanged=-1,peerChanged=-1;
-    for(qint64 i:elements){
-        if(i<0||i>=a.data.bytes.count||i>=b.data.bytes.count)return;
-        if(!valueAt(b.data,i,views[1]).numeric){summary->setText(tr("Apply blocked: source cell is not a valid numeric value."));return;}
-        const auto raw=views[1]->dataAt(b.data.bytes.address(i),b.data.bytes.width);
-        if(raw.size()!=a.data.bytes.width){summary->setText(tr("Apply failed: incomplete source read."));return;}
-        const auto patch=cellPatch(a.data.bytes,i,raw);
-        const auto before=views[0]->dataAt(patch.pos,patch.value.size());
-        if(before.size()!=patch.value.size()||!batch.add(patch,views[0])){summary->setText(tr("Apply failed: overlapping or invalid cell writes."));return;}
-        for(qint64 j=0;j<before.size();++j){
-            if((static_cast<unsigned char>(before.at(j))^static_cast<unsigned char>(patch.value.at(j)))&static_cast<unsigned char>(patch.mask.at(j))){
-                if(firstChanged<0||patch.pos+j<firstChanged){firstChanged=patch.pos+j;peerChanged=b.data.bytes.address(i)+j;}
-                break;
-            }
+    const auto error=planCalibrationTransfer(a,b,views[0],views[1],elements,wholeMap,batch,firstChanged,peerChanged);
+    if(!error.isEmpty()){summary->setText(error);return;}
+    if(wholeMap&&firstChanged>=0){
+        const auto revision0=searchImageRevisions[0],revision1=searchImageRevisions[1];
+        const auto def0=definitionRevisions[0],def1=definitionRevisions[1];
+        QPointer<QAbstractItemModel> originalModel(model);
+        QScopedValueRollback<bool> guard(tableDialogActive,true);
+        QMessageBox confirm(QMessageBox::Question,tr("Apply calibration"),
+            tr("Axis values differ. Copy all data cells and stored X/Y axes from Compared to Original, regardless of the selection? Shared axes may also change other maps. The file is not saved."),
+            QMessageBox::Ok|QMessageBox::Cancel,this);
+        confirm.setObjectName("applyAxesConfirmation");confirm.setDefaultButton(QMessageBox::Cancel);
+        if(confirm.exec()!=QMessageBox::Ok)return;
+        if(!originalModel||originalModel.data()!=table->model()||!secondOpen||views[0]->isReadOnly()||
+           revision0!=searchImageRevisions[0]||revision1!=searchImageRevisions[1]||
+           def0!=definitionRevisions[0]||def1!=definitionRevisions[1]){
+            summary->setText(tr("Apply cancelled: a ROM or table changed."));return;
         }
     }
     if(firstChanged<0){updateApplyAvailability();return;}
@@ -2382,7 +2541,7 @@ void RomInspector::applyMap(){
     offset->setText(QString::number(firstChanged,16).toUpper());
     refreshDataInspector();updateApplyAvailability();
     views[0]->viewport()->update();views[1]->viewport()->update();
-    summary->setText(tr("Applied %1 data cells from Compared to Original (not saved).").arg(elements.size()));
+    summary->setText((wholeMap?tr("Applied %1 data cells and stored axes from Compared to Original (not saved)."):tr("Applied %1 data cells from Compared to Original (not saved).")).arg(elements.size()));
 }
 bool RomInspector::tableClipboard(bool paste){
     auto *model=static_cast<MapModel*>(table->model());if(!model||!table->selectionModel())return false;

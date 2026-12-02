@@ -1,4 +1,5 @@
 #include "checksum_ecu_subaru_hitachi_sh72543r.h"
+#include "../../rom_checksum_profile.h"
 
 ChecksumEcuSubaruHitachiSh72543r::ChecksumEcuSubaruHitachiSh72543r()
 {
@@ -37,16 +38,11 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
     if (flash_end != 0x200000 && flash_end != 0x280000)
         return romData;   // not a 2 MB / 2.5 MB SH725xx image - leave untouched
 
-    uint16_t chksum = 0;
-
-    for (int i = 0x6000; i < flash_end; i+=2)
-    {
-        chksum += ((uint8_t)romData.at(i) << 8) + (uint8_t)romData.at(i + 1);
-    }
+    const uint16_t chksum = rom_checksum_profile::sumWords(romData.constData(), 0x6000, flash_end);
     msg.clear();
     msg.append(QString("CHKSUM: 0x%1").arg(chksum,4,16,QLatin1Char('0')).toUtf8());
     qDebug() << msg;
-    if (chksum != 0x5aa5)
+    if (chksum != rom_checksum_profile::checksumTarget)
     {
         qDebug() << "Checksum mismatch!";
 
@@ -58,7 +54,7 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
         msg.append(QString("Balance value before: 0x%1").arg(balance_value,4,16,QLatin1Char('0')).toUtf8());
         qDebug() << msg;
 
-        balance_value += 0x5aa5 - chksum;
+        balance_value = rom_checksum_profile::balancedWord(balance_value, chksum);
 
         msg.clear();
         msg.append(QString("Balance value after: 0x%1").arg(balance_value,4,16,QLatin1Char('0')).toUtf8());

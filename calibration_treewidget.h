@@ -25,6 +25,7 @@ public:
     QTreeWidget *buildCalibrationFilesTree(int ecuCalDefIndex, QTreeWidget *filesTreeWidget, FileActions::EcuCalDefStructure *ecuCalDef);
     QTreeWidget *buildCalibrationDataTree(QTreeWidget *dataTreeWidget, FileActions::EcuCalDefStructure *ecuCalDef);
     static void refreshModifiedMaps(QTreeWidget *dataTreeWidget, const FileActions::EcuCalDefStructure *ecuCalDef);
+    static void refreshChecksumStatus(QTreeWidget *dataTreeWidget, const FileActions::EcuCalDefStructure *ecuCalDef);
     void *calibrationDataTreeWidgetItemExpanded(FileActions::EcuCalDefStructure *ecuCalDef, QString categoryName);
     void *calibrationDataTreeWidgetItemCollapsed(FileActions::EcuCalDefStructure *ecuCalDef, QString categoryName);
 /*

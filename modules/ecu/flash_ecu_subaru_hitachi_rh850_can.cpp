@@ -2,12 +2,23 @@
 #include "serial_port_actions.h"
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QRegularExpression>
 
 /*
  * Subaru DI (RH850, 2022+) UDS-native read/write over CAN.
  * Crypto (AES-128, Feistel transport) validated standalone against FIPS-197 and
  * the captured 2024 WRX flash before being embedded here.
- * NOT yet compiled against the Qt tree — build on the target before use.
+ *
+ * How a request is handled (the same as FastECU-v2 core/ecu/subaruHitachiRh850Can.ts):
+ *  - the three components (OBD, gateway, engine) each get their own ISO15765 flow control filter from the serial layer when their
+ *    address is first used (SerialPortActionsDirect::ensure_iso15765_flow_filter);
+ *  - a send the adapter refuses is an error (serial->last_write_ok());
+ *  - a reply is only taken from the id it is expected from; "response pending" (7F sid 78) for this request is waited out;
+ *  - every positive answer is checked beyond its service byte (expect()): echoed session, security level, DID, routine id, block counter;
+ *  - a 23 answer must carry exactly the bytes asked for; after the read the image is checked (check_image) and what does not hold is
+ *    reported; the bytes are kept as read.
+ * Not run on a car.
  */
 
 // ---- AES-128 (SecurityAccess answer) ----
@@ -113,15 +124,19 @@ static uint32_t feistel_enc_sym(uint32_t cleartext, const uint16_t keys[4]) {
 FlashEcuSubaruHitachiRH850Can::FlashEcuSubaruHitachiRH850Can(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
     : QDialog(parent), ecuCalDef(ecuCalDef), cmd_type(cmd_type), serial(serial)
 {
+    // the operation window (log, progress bar, battery, Stop) like every other flash module
+    ui = new Ui::EcuOperationsWindow;
+    ui->setupUi(this);
     if (cmd_type == "test_write")      this->setWindowTitle("Test write ROM " + ecuCalDef->FileName + " to ECU");
     else if (cmd_type == "write")      this->setWindowTitle("Write ROM " + ecuCalDef->FileName + " to ECU");
     else if (cmd_type == "read")       this->setWindowTitle("Read ROM from ECU");
 }
 
-FlashEcuSubaruHitachiRH850Can::~FlashEcuSubaruHitachiRH850Can() { }
+FlashEcuSubaruHitachiRH850Can::~FlashEcuSubaruHitachiRH850Can() { delete ui; }
 
 void FlashEcuSubaruHitachiRH850Can::run()
 {
+    this->show();
     result = STATUS_ERROR;
     flash_method = ecuCalDef->FlashMethod;
     test_write = (cmd_type == "test_write");
@@ -167,15 +182,25 @@ int FlashEcuSubaruHitachiRH850Can::connect_ecu()
 int FlashEcuSubaruHitachiRH850Can::identify()
 {
     emit LOG_I("Requesting CAL ID...", true, true);
-    // ReadDataByIdentifier of the CAL ID DID on the OBD channel.
+    cal_id.clear();
+    // ReadDataByIdentifier of the CAL ID DID on the OBD channel: the answer must echo the DID.
     QByteArray req; req.append((uint8_t)0x22); req.append((uint8_t)0xF1); req.append((uint8_t)0x94);
     QByteArray rep = uds_request(CAN_OBD_TX, CAN_OBD_RX, req, serial_read_timeout);
-    if (positive(rep, 0x22) && rep.length() > 3) {
-        QString cal = QString(rep.mid(3));
-        emit LOG_I("CAL ID: " + cal, true, true);
-        if (cmd_type == "read") ecuCalDef->RomId = cal;
+    if (rep.length() > 3 && (uint8_t)rep.at(0) == 0x62 && (uint8_t)rep.at(1) == 0xF1 && (uint8_t)rep.at(2) == 0x94) {
+        QString cal;
+        for (int i = 3; i < rep.length(); i++)
+            if ((uint8_t)rep.at(i) >= 0x20 && (uint8_t)rep.at(i) <= 0x7E)
+                cal.append(QChar(rep.at(i)));
+        cal = cal.trimmed();
+        if (QRegularExpression("^[0-9A-Za-z]{6,16}$").match(cal).hasMatch()) {
+            cal_id = cal;
+            emit LOG_I("CAL ID: " + cal, true, true);
+            if (cmd_type == "read") ecuCalDef->RomId = cal;
+        } else {
+            emit LOG_W("The CAL ID answer \"" + cal + "\" is not a CAL ID (6-16 letters and digits): the ECU identity is unverified (continuing)", true, true);
+        }
     } else {
-        emit LOG_W("No CAL ID via DID 0xF194 (continuing)", true, true);
+        emit LOG_W("No CAL ID via DID 0xF194 (" + describe(rep) + "): the ECU identity is unverified (continuing)", true, true);
     }
     return STATUS_SUCCESS;
 }
@@ -185,9 +210,8 @@ int FlashEcuSubaruHitachiRH850Can::gateway_disarm()
     emit LOG_I("Disarming central gateway (0x763)...", true, true);
     // Extended session
     QByteArray s; s.append((uint8_t)0x10); s.append((uint8_t)0x03);
-    if (!positive(uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, s, serial_read_timeout), 0x10)) {
-        emit LOG_E("Gateway session control failed", true, true); return STATUS_ERROR;
-    }
+    if (!expect(uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, s, serial_read_timeout), QByteArray::fromHex("5003"), "Gateway session control"))
+        return STATUS_ERROR;
 
     // Gateway (L7) key isn't recovered from our own ROM dumps - we have three
     // candidate keys pulled from Atlas's CGW_12265 profile and don't yet know
@@ -207,9 +231,8 @@ int FlashEcuSubaruHitachiRH850Can::gateway_disarm()
 
     // RoutineControl START 0x0200 -> allow comms to the ECU
     QByteArray r; r.append((uint8_t)0x31); r.append((uint8_t)0x01); r.append((uint8_t)0x02); r.append((uint8_t)0x00);
-    if (!positive(uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, r, serial_read_timeout), 0x31)) {
-        emit LOG_E("Gateway RoutineControl 0x0200 failed", true, true); return STATUS_ERROR;
-    }
+    if (!expect(uds_request(CAN_GATEWAY_TX, CAN_GATEWAY_RX, r, serial_read_timeout), QByteArray::fromHex("71010200"), "Gateway RoutineControl 0x0200"))
+        return STATUS_ERROR;
     emit LOG_I("Gateway disarmed.", true, true);
     return STATUS_SUCCESS;
 }
@@ -230,25 +253,26 @@ int FlashEcuSubaruHitachiRH850Can::engine_security(uint8_t seed_level, const uin
 
     if (seed_level != SEC_GATEWAY) {
         QByteArray s; s.append((uint8_t)0x10); s.append((uint8_t)0x03);
-        if (!positive(uds_request(tx, rx, s, serial_read_timeout), 0x10)) {
-            emit LOG_E("Engine session control failed", true, true); return STATUS_ERROR;
-        }
+        if (!expect(uds_request(tx, rx, s, serial_read_timeout), QByteArray::fromHex("5003"), "Engine session control"))
+            return STATUS_ERROR;
     }
-    // request seed
+    // request seed: 67 level seed16
     QByteArray sreq; sreq.append((uint8_t)0x27); sreq.append(seed_level);
     QByteArray srep = uds_request(tx, rx, sreq, serial_read_timeout);
-    if (!positive(srep, 0x27) || srep.length() != 2 + 16) {
-        emit LOG_E("Seed request (level " + QString::number(seed_level) + ") failed", true, true);
+    QByteArray seed_echo; seed_echo.append((uint8_t)0x67); seed_echo.append(seed_level);
+    if (!expect(srep, seed_echo, "Seed request (level " + QString::number(seed_level) + ")"))
+        return STATUS_ERROR;
+    if (srep.length() != 2 + 16) {
+        emit LOG_E("Seed request (level " + QString::number(seed_level) + "): the seed is " + QString::number(srep.length() - 2) + " bytes, expected 16", true, true);
         return STATUS_ERROR;
     }
     QByteArray seed = srep.mid(2, 16);
     QByteArray answer = aes128_answer(aes_key, seed);
-    // send key
+    // send key: 67 level+1
     QByteArray kreq; kreq.append((uint8_t)0x27); kreq.append((uint8_t)(seed_level + 1)); kreq.append(answer);
-    if (!positive(uds_request(tx, rx, kreq, serial_read_timeout), 0x27)) {
-        emit LOG_E("Key rejected (level " + QString::number(seed_level + 1) + ") - wrong AES key?", true, true);
+    QByteArray key_echo; key_echo.append((uint8_t)0x67); key_echo.append((uint8_t)(seed_level + 1));
+    if (!expect(uds_request(tx, rx, kreq, serial_read_timeout), key_echo, "Key (level " + QString::number(seed_level + 1) + ") rejected - wrong AES key?"))
         return STATUS_ERROR;
-    }
     emit LOG_I("Security level " + QString::number(seed_level) + " granted.", true, true);
     return STATUS_SUCCESS;
 }
@@ -263,8 +287,12 @@ int FlashEcuSubaruHitachiRH850Can::read_mem(uint32_t start_addr, uint32_t length
     flashbytescount = length; flashbytesindex = 0;
     emit LOG_I(QString("Reading 0x%1..0x%2 via UDS 0x23").arg(start_addr,0,16).arg(end,0,16), true, true);
 
+    int last_percent = -1;
     while (addr < end) {
-        if (kill_process) return STATUS_ERROR;
+        if (kill_process) {
+            emit LOG_E(QString("Read cancelled at 0x%1").arg(addr,0,16), true, true);
+            return STATUS_ERROR;
+        }
         uint32_t n = qMin(READ_CHUNK, end - addr);
         // 0x23, ALFID 0x14 (4-byte addr, 1-byte size)
         QByteArray req;
@@ -273,16 +301,29 @@ int FlashEcuSubaruHitachiRH850Can::read_mem(uint32_t start_addr, uint32_t length
         req.append((uint8_t)((addr>>8)&0xFF));   req.append((uint8_t)(addr&0xFF));
         req.append((uint8_t)(n & 0xFF));
         QByteArray rep = uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, req, serial_read_timeout);
-        if (!positive(rep, 0x23) || (uint32_t)rep.length() < 1 + n) {
-            emit LOG_E(QString("0x23 read failed at 0x%1").arg(addr,0,16), true, true);
+        if (rep.length() < 1 || (uint8_t)rep.at(0) != 0x63) {
+            emit LOG_E(QString("0x23 read failed at 0x%1: ").arg(addr,0,16) + describe(rep), true, true);
+            return STATUS_ERROR;
+        }
+        if ((uint32_t)rep.length() != 1 + n) {
+            emit LOG_E(QString("0x23 read failed at 0x%1: %2 data bytes came, %3 were asked for").arg(addr,0,16).arg(rep.length() - 1).arg(n), true, true);
             return STATUS_ERROR;
         }
         image.append(rep.mid(1, n));   // plaintext; no decrypt needed
         addr += n; flashbytesindex += n;
-        if ((flashbytesindex & 0x3FFF) == 0) set_progressbar_value(100 * flashbytesindex / flashbytescount);
+        int percent = (int)(100ULL * flashbytesindex / flashbytescount);
+        if (percent != last_percent) { set_progressbar_value(percent); last_percent = percent; }
+    }
+    QStringList problems = check_image(image, cal_id);
+    if (problems.isEmpty())
+        emit LOG_I("Read complete. Image checked: size, checksum, trailer marker and CAL ID are right.", true, true);
+    else {
+        emit LOG_I("Read complete.", true, true);
+        for (const QString &problem : problems)
+            emit LOG_W("Image check: " + problem + ".", true, true);
+        emit LOG_W("The image is kept as read (nothing corrected); do not write it back or base a tune on it before the cause is known.", true, true);
     }
     ecuCalDef->FullRomData = image;
-    emit LOG_I("Read complete.", true, true);
     return STATUS_SUCCESS;
 }
 
@@ -297,9 +338,10 @@ int FlashEcuSubaruHitachiRH850Can::erase_mem(uint32_t start_addr, uint32_t lengt
     r.append((uint8_t)((length>>24)&0xFF)); r.append((uint8_t)((length>>16)&0xFF));
     r.append((uint8_t)((length>>8)&0xFF));   r.append((uint8_t)(length&0xFF));
     emit LOG_I("Erasing flash (RoutineControl 0xFF00)...", true, true);
-    if (!positive(uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, r, serial_read_extra_long_timeout), 0x31)) {
-        emit LOG_E("Erase failed", true, true); return STATUS_ERROR;
-    }
+    QByteArray rep = uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, r, serial_read_extra_long_timeout);
+    if (!expect(rep, QByteArray::fromHex("7101ff00"), "Erase"))
+        return STATUS_ERROR;
+    routine_status(rep, "Erase");
     return STATUS_SUCCESS;
 }
 
@@ -323,12 +365,26 @@ int FlashEcuSubaruHitachiRH850Can::write_mem(bool test_write)
     d.append((uint8_t)((size>>24)&0xFF)); d.append((uint8_t)((size>>16)&0xFF));
     d.append((uint8_t)((size>>8)&0xFF));   d.append((uint8_t)(size&0xFF));
     QByteArray drep = uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, d, serial_read_timeout);
-    if (!positive(drep, 0x34)) { emit LOG_E("RequestDownload failed", true, true); return STATUS_ERROR; }
+    if (!expect(drep, QByteArray::fromHex("74"), "RequestDownload")) return STATUS_ERROR;
+    // 74 LFID maxNumberOfBlockLength: the high nibble of LFID is how many bytes the length has; a TransferData message (36 bsc data)
+    // may not be longer
+    int length_bytes = drep.length() > 1 ? ((uint8_t)drep.at(1) >> 4) & 0x0F : 0;
+    if (length_bytes >= 1 && length_bytes <= 4 && drep.length() >= 2 + length_bytes) {
+        uint32_t max_block = 0;
+        for (int i = 0; i < length_bytes; i++) max_block = (max_block << 8) | (uint8_t)drep.at(2 + i);
+        if (max_block < WRITE_BLOCK + 2) {
+            emit LOG_E(QString("RequestDownload: the ECU takes at most %1 bytes a block, %2 would be sent").arg(max_block).arg(WRITE_BLOCK + 2), true, true);
+            return STATUS_ERROR;
+        }
+    } else {
+        emit LOG_W("RequestDownload answer " + parse_message_to_hex(drep) + "has no block length; going on with 0xFF0-byte pieces", true, true);
+    }
 
     // TransferData 0x36 in <=WRITE_BLOCK plaintext chunks, Feistel-encrypted on the wire.
     const QByteArray &rom = ecuCalDef->FullRomData;
     uint32_t off = 0; uint8_t bsc = 1;
     flashbytescount = size; flashbytesindex = 0;
+    int last_percent = -1;
     while (off < size) {
         if (kill_process) return STATUS_ERROR;
         uint32_t n = qMin(WRITE_BLOCK, size - off);
@@ -336,19 +392,18 @@ int FlashEcuSubaruHitachiRH850Can::write_mem(bool test_write)
         QByteArray enc = feistel_encrypt_block(plain);
         QByteArray t; t.append((uint8_t)0x36); t.append((uint8_t)bsc); t.append(enc);
         if (!test_write) {
-            if (!positive(uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, t, serial_read_timeout), 0x36)) {
-                emit LOG_E(QString("TransferData failed at 0x%1").arg(FLASH_START+off,0,16), true, true);
+            QByteArray echo; echo.append((uint8_t)0x76); echo.append((uint8_t)bsc);
+            if (!expect(uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, t, serial_read_timeout), echo, QString("TransferData at 0x%1").arg(FLASH_START+off,0,16)))
                 return STATUS_ERROR;
-            }
         }
         off += n; bsc++; flashbytesindex += n;
-        if ((flashbytesindex & 0x3FFF) == 0) set_progressbar_value(100 * flashbytesindex / flashbytescount);
+        int percent = (int)(100ULL * flashbytesindex / flashbytescount);
+        if (percent != last_percent) { set_progressbar_value(percent); last_percent = percent; }
     }
     // TransferExit 0x37
     QByteArray ex; ex.append((uint8_t)0x37);
-    if (!test_write && !positive(uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, ex, serial_read_timeout), 0x37)) {
-        emit LOG_E("TransferExit failed", true, true); return STATUS_ERROR;
-    }
+    if (!test_write && !expect(uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, ex, serial_read_timeout), QByteArray::fromHex("77"), "TransferExit"))
+        return STATUS_ERROR;
     // Checksum verify RoutineControl 0xFF01 (same ALFID/addr/size)
     QByteArray c;
     c.append((uint8_t)0x31); c.append((uint8_t)0x01); c.append((uint8_t)0xFF); c.append((uint8_t)0x01);
@@ -357,8 +412,11 @@ int FlashEcuSubaruHitachiRH850Can::write_mem(bool test_write)
     c.append((uint8_t)((FLASH_START>>8)&0xFF));   c.append((uint8_t)(FLASH_START&0xFF));
     c.append((uint8_t)((size>>24)&0xFF)); c.append((uint8_t)((size>>16)&0xFF));
     c.append((uint8_t)((size>>8)&0xFF));   c.append((uint8_t)(size&0xFF));
-    if (!test_write && !positive(uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, c, serial_read_timeout), 0x31)) {
-        emit LOG_E("Post-write checksum verify failed", true, true); return STATUS_ERROR;
+    if (!test_write) {
+        QByteArray crep = uds_request(CAN_ENGINE_TX, CAN_ENGINE_RX, c, serial_read_extra_long_timeout);
+        if (!expect(crep, QByteArray::fromHex("7101ff01"), "Post-write checksum verify"))
+            return STATUS_ERROR;
+        routine_status(crep, "Post-write checksum verify");
     }
     emit LOG_I(test_write ? "Test write complete (nothing written)." : "Write complete.", true, true);
     return STATUS_SUCCESS;
@@ -372,8 +430,9 @@ bool FlashEcuSubaruHitachiRH850Can::is_zero_key(const uint8_t *k)
     return true;
 }
 
-QByteArray FlashEcuSubaruHitachiRH850Can::uds_request(uint32_t tx_id, uint32_t rx_id, QByteArray payload, uint16_t timeout, bool expect_reply)
+QByteArray FlashEcuSubaruHitachiRH850Can::uds_request(uint32_t tx_id, uint32_t rx_id, QByteArray payload, int timeout_ms)
 {
+    last_error.clear();
     serial->set_iso15765_source_address(tx_id);
     serial->set_iso15765_destination_address(rx_id);
     QByteArray output;
@@ -381,20 +440,89 @@ QByteArray FlashEcuSubaruHitachiRH850Can::uds_request(uint32_t tx_id, uint32_t r
     output.append((uint8_t)((tx_id>>8)&0xFF));   output.append((uint8_t)(tx_id&0xFF));
     output.append(payload);
     serial->write_serial_data_echo_check(output);
-    if (!expect_reply) return QByteArray();
-    delay(1);
-    QByteArray received = serial->read_serial_data(timeout);
-    if (received.length() > 4) return received.mid(4);   // strip the 4-byte arbitration id
+    if (!serial->last_write_ok()) {
+        last_error = "the adapter could not send the request (" + serial->last_write_error() + ")";
+        return QByteArray();
+    }
+
+    // Short reads, so a Cancel (kill_process) and the window stay live during a long wait (the erase); the deadline moves on with
+    // every "response pending" for this service, up to pending_max_ms in all.
+    QElapsedTimer timer;
+    timer.start();
+    qint64 deadline = timeout_ms;
+    while (timer.elapsed() < deadline) {
+        if (kill_process) {
+            last_error = "cancelled";
+            return QByteArray();
+        }
+        int slice = (int)qMin<qint64>(100, deadline - timer.elapsed());
+        if (slice <= 0) break;
+        QByteArray received = serial->read_serial_data(slice);
+        if (received.length() < 4) continue;
+        uint32_t id = ((uint8_t)received.at(0) << 24) | ((uint8_t)received.at(1) << 16) | ((uint8_t)received.at(2) << 8) | (uint8_t)received.at(3);
+        if (id != rx_id) {
+            emit LOG_D(QString("Dropped a message from 0x%1: ").arg(id, 0, 16) + parse_message_to_hex(received.mid(4)), true, true);
+            continue;
+        }
+        QByteArray reply = received.mid(4);   // strip the 4-byte arbitration id
+        if (reply.length() >= 3 && (uint8_t)reply.at(0) == 0x7F && reply.at(1) == payload.at(0) && (uint8_t)reply.at(2) == 0x78) {
+            deadline = qMin<qint64>(pending_max_ms, timer.elapsed() + timeout_ms);
+            continue;
+        }
+        return reply;
+    }
+    last_error = "no answer";
     return QByteArray();
 }
 
-bool FlashEcuSubaruHitachiRH850Can::positive(QByteArray reply, uint8_t req_sid)
+QString FlashEcuSubaruHitachiRH850Can::describe(const QByteArray &reply)
 {
-    if (reply.length() < 1) return false;
-    if ((uint8_t)reply.at(0) == (uint8_t)(req_sid + 0x40)) return true;
-    if ((uint8_t)reply.at(0) == 0x7F)
-        emit LOG_E("Negative response: " + FileActions::parse_nrc_message(reply), true, true);
+    if (reply.isEmpty()) return last_error.isEmpty() ? QString("no answer") : last_error;
+    if ((uint8_t)reply.at(0) == 0x7F && reply.length() >= 3)
+        return "negative response: " + FileActions::parse_nrc_message(reply);
+    return "unexpected reply " + parse_message_to_hex(reply).trimmed();
+}
+
+bool FlashEcuSubaruHitachiRH850Can::expect(const QByteArray &reply, const QByteArray &expected, const QString &step)
+{
+    if (reply.startsWith(expected)) return true;
+    if (!reply.isEmpty() && reply.at(0) == expected.at(0))
+        emit LOG_E(step + ": wrong answer " + parse_message_to_hex(reply).trimmed() + ", expected " + parse_message_to_hex(expected).trimmed() + "...", true, true);
+    else
+        emit LOG_E(step + ": " + describe(reply), true, true);
     return false;
+}
+
+// A routine's answer may carry status bytes after 71 01 rid; what they mean on this ECU is not known, so a non-zero one is only shown.
+void FlashEcuSubaruHitachiRH850Can::routine_status(const QByteArray &reply, const QString &step)
+{
+    QByteArray status = reply.mid(4);
+    for (int i = 0; i < status.length(); i++)
+        if (status.at(i)) {
+            emit LOG_W(step + ": the answer has status bytes " + parse_message_to_hex(status).trimmed() + " (their meaning on this ECU is not known)", true, true);
+            return;
+        }
+}
+
+QStringList FlashEcuSubaruHitachiRH850Can::check_image(const QByteArray &image, const QString &cal_id)
+{
+    QStringList problems;
+    const int size = (int)(FLASH_END - FLASH_START);
+    if (image.length() != size)
+        return QStringList() << QString("the image is 0x%1 bytes, expected 0x%2").arg(image.length(), 0, 16).arg(size, 0, 16);
+    uint16_t sum = 0;
+    for (int i = 0; i + 1 < image.length(); i += 2)
+        sum += (uint16_t)((uint8_t)image.at(i) | ((uint8_t)image.at(i + 1) << 8));
+    if (sum != 0x5AA5)
+        problems << QString("the checksum word sum is 0x%1, expected 0x5aa5").arg(sum, 4, 16, QLatin1Char('0'));
+    // the factory's trailer marker at CPU 0x3FFF72 (file 0x3EFF72): AA AA in every stock image
+    if ((uint8_t)image.at(0x3EFF72) != 0xAA || (uint8_t)image.at(0x3EFF73) != 0xAA)
+        problems << "the trailer marker at 0x3fff72 is not AA AA";
+    if (cal_id.isEmpty())
+        problems << "the ECU gave no CAL ID, so the image could not be matched with it";
+    else if (image.indexOf(cal_id.toLatin1()) < 0)
+        problems << "the CAL ID " + cal_id + " is not in the image";
+    return problems;
 }
 
 QByteArray FlashEcuSubaruHitachiRH850Can::aes128_answer(const uint8_t key[16], QByteArray seed16)
@@ -436,7 +564,13 @@ QString FlashEcuSubaruHitachiRH850Can::parse_message_to_hex(QByteArray received)
     return msg;
 }
 
-void FlashEcuSubaruHitachiRH850Can::set_progressbar_value(int value) { emit external_logger(value); }
+void FlashEcuSubaruHitachiRH850Can::set_progressbar_value(int value)
+{
+    if (ui->progressbar)
+        ui->progressbar->setValue(value);
+    emit external_logger(value);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+}
 
 void FlashEcuSubaruHitachiRH850Can::delay(int timeout)
 {

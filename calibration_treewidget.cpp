@@ -78,18 +78,18 @@ QTreeWidget *CalibrationTreeWidget::buildCalibrationDataTree(QTreeWidget *dataTr
             item->setText(0, ecuCalDef->RomInfoStrings.at(i) + ": " + ecuCalDef->RomInfo.at(i));
             calDataTree->topLevelItem(0)->addChild(item);
         }
-        if (!ecuCalDef->checksumProfileAtOpen.isEmpty()) {
-            const auto addInfo = [topLevelDataTreeItem](const QString &label, const QString &value) {
-                if (value.isEmpty())
+        if (!ecuCalDef->checksumProfileStatus.isEmpty()) {
+            const auto addInfo = [topLevelDataTreeItem](const QString &label, const QString &value, bool dynamic) {
+                if (value.isEmpty() && !dynamic)
                     return;
                 QTreeWidgetItem *item = new QTreeWidgetItem(topLevelDataTreeItem);
                 item->setText(0, label + ": " + value);
             };
-            addInfo(QObject::tr("XML flash method"), ecuCalDef->definitionFlashMethod);
-            addInfo(QObject::tr("XML checksum module"), ecuCalDef->definitionChecksumModule);
-            addInfo(QObject::tr("Checksum profile protocol (expected)"), ecuCalDef->checksumProfileProtocol);
-            addInfo(QObject::tr("Checksum algorithm"), ecuCalDef->checksumProfileAlgorithm);
-            addInfo(QObject::tr("Checksum on open (not live)"), ecuCalDef->checksumProfileAtOpen);
+            addInfo(QObject::tr("XML flash method"), ecuCalDef->definitionFlashMethod, false);
+            addInfo(QObject::tr("XML checksum module"), ecuCalDef->definitionChecksumModule, false);
+            addInfo(QObject::tr("Checksum profile protocol (expected)"), ecuCalDef->checksumProfileProtocol, true);
+            addInfo(QObject::tr("Checksum algorithm"), ecuCalDef->checksumProfileAlgorithm, true);
+            addInfo(QObject::tr("Checksum (current ROM bytes)"), ecuCalDef->checksumProfileStatus, true);
         }
     }
 
@@ -187,6 +187,27 @@ void CalibrationTreeWidget::refreshModifiedMaps(QTreeWidget *tree, const FileAct
         QFont font = category->font(0);
         if (font.bold() != categoryModified) { font.setBold(categoryModified); category->setFont(0, font); }
     }
+}
+
+void CalibrationTreeWidget::refreshChecksumStatus(QTreeWidget *tree, const FileActions::EcuCalDefStructure *cal)
+{
+    if (!tree->topLevelItemCount() || cal->checksumProfileStatus.isEmpty()) return;
+    auto *info = tree->topLevelItem(0);
+    if (info->text(0) != "ROM Info") return;
+    const QSignalBlocker blocker(tree);
+    const auto update = [info](const QString &label, const QString &value) {
+        const QString prefix = label + ": ";
+        for (int i = 0; i < info->childCount(); ++i) {
+            auto *item = info->child(i);
+            if (item->text(0).startsWith(prefix)) {
+                item->setText(0, prefix + value);
+                return;
+            }
+        }
+    };
+    update(QObject::tr("Checksum profile protocol (expected)"), cal->checksumProfileProtocol);
+    update(QObject::tr("Checksum algorithm"), cal->checksumProfileAlgorithm);
+    update(QObject::tr("Checksum (current ROM bytes)"), cal->checksumProfileStatus);
 }
 
 void *CalibrationTreeWidget::calibrationDataTreeWidgetItemExpanded(FileActions::EcuCalDefStructure *ecuCalDef, QString categoryName)

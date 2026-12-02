@@ -28,10 +28,14 @@ methods += '\n' + function('QByteArray RomInspector::comparisonRead(')
 # The production display path must distinguish verified unequal axes from missing/invalid axes.
 show = function('void RomInspector::showMap(')
 assert 'if(!verifiedAxes)' in show and 'commonAxes?tr(' in show
-assert 'applyCompatible=comparable&&m.data.storage!="bloblist"&&commonAxes;' in show
+assert 'applyCompatible=comparable&&m.data.storage!="bloblist"&&m.type!="Selectable"&&verifiedAxes;' in show
+assert 'applyAxes=applyCompatible&&!commonAxes;' in show
 assert 'if(!equalAxis(' not in show
 assert 'new MapModel(*maps[0],views[0],maps[1],views[1],true,table)' in show
-assert 'equalAxis(a.x' in function('void RomInspector::applyMap(')
+assert 'compareAxis(a.x' in function('void RomInspector::applyMap(')
+assert 'if(wholeMap||selectionRanges.isEmpty())' in function('void RomInspector::applyMap(')
+assert 'if(!axesVerified(x,y))' in function('void RomInspector::applyMap(')
+assert 'planCalibrationTransfer(a,b,views[0],views[1],elements,wholeMap' in function('void RomInspector::applyMap(')
 assert 'mapWidget->setInspectorLabels({}, {}, {});' in show
 assert 'gotoOffset(' not in function('void RomInspector::selectMapPair(')
 assert 'uncoveredDifferenceBlock(logicalRead,a,b,differenceRawPosition,length,{},rawChanges)' in methods
@@ -109,7 +113,7 @@ struct DifferenceModel {
     Result<Offset> offsetAt(int i)const{DifferenceIndex index;index.replace(ranges);return index.offsetAt(i);}
 };
 struct RomInspector {
-    bool secondOpen=true,loading=false,synchronizing=false,tableNavigation=false,differencesDirty=true,invalidGeometry[2]={false,false},logical=false;
+    bool secondOpen=true,loading=false,synchronizing=false,updatingTable=false,tableNavigation=false,differencesDirty=true,invalidGeometry[2]={false,false},logical=false;
     int active=0,mode=0,differenceMap=0,differencePart=-1,differencePeer=-1;
     int shownSide=-1,shownMap=-1,hitSide=0;bool opened[2]={true,true};
     qint64 shownAddress=-1;Offset differenceRelative=0,differenceRawPosition=0;QString differenceMismatch;
@@ -128,7 +132,7 @@ struct RomInspector {
     void editorStateChanged(){++signals;}
     void selectAddress(int side,qint64 p,int preferred=-1);
     void clearTables(){hits.clear();shownMap=-1;shownSide=-1;shownAddress=-1;updateTableComparison(-1,-1);}
-    void showMap(int i){assert(i>=0&&i<int(hits.size()));shownSide=hitSide;shownMap=hits[i].map;updateTableComparison(shownSide,shownMap);}
+    void showMap(int i){assert(updatingTable&&i>=0&&i<int(hits.size()));shownSide=hitSide;shownMap=hits[i].map;updateTableComparison(shownSide,shownMap);}
     void setMapMode(int i){mode=i;}
     void index(){for(int i=0;i<2;++i){indices[i].clear();for(int j=0;j<defs[i].maps.size();++j)for(int p=0;p<3;++p)indices[i].add(partSeries(defs[i].maps[j],p).bytes,j,p);indices[i].finish();}}
     void run(){configureComparisonPeers();startDifferenceScan();int limit=10000;while(differenceTimer->isActive()&&--limit)differenceStep();assert(limit);}
@@ -214,12 +218,13 @@ int main(){
         r.jumpToDifference(0);assert(r.a.cursor==0x21000&&r.b.cursor==0x29000);++checks;
         r.jumpToAddressDifference(0);assert(r.a.cursor==0x21000&&r.b.cursor==0x29000&&!r.tableNavigation);++checks;}
     {RomInspector r;r.b.bytes.resize(140);r.run();assert(r.addresses.ranges.size()==1&&r.addresses.ranges[0].first==128);r.jumpToAddressDifference(0);assert(r.a.cursor==127&&r.b.cursor==128&&r.active==1);++checks;}
-    {RomInspector r;auto x=mapAt("Axis",4,12),y=mapAt("Axis",80,90);assert(equalAxis(x.x,&r.a,y.x,&r.b,2));++checks;
-        r.b.bytes[90]=1;assert(!equalAxis(x.x,&r.a,y.x,&r.b,2)&&compareAxis(x.x,&r.a,y.x,&r.b,2)==AxisComparison::Different);++checks;
+    {RomInspector r;auto x=mapAt("Axis",4,12),y=mapAt("Axis",80,90);assert(compareAxis(x.x,&r.a,y.x,&r.b,2)==AxisComparison::Equal);++checks;
+        r.b.bytes[90]=1;assert(compareAxis(x.x,&r.a,y.x,&r.b,2)==AxisComparison::Different);++checks;
         r.b.badRead=true;assert(compareAxis(x.x,&r.a,y.x,&r.b,2)==AxisComparison::Unverified);++checks;
         r.b.badRead=false;assert(compareAxis(x.x,&r.a,y.x,&r.b,1)==AxisComparison::Unverified);++checks;
         assert(compareAxis(x.x,&r.a,y.x,&r.b,16385)==AxisComparison::Unverified);++checks;
-        assert(equalAxis(Series{},&r.a,Series{},&r.b,1)&&!equalAxis(Series{},&r.a,Series{},&r.b,2));++checks;}
+        assert(compareAxis(Series{},&r.a,Series{},&r.b,1)==AxisComparison::Equal&&compareAxis(Series{},&r.a,Series{},&r.b,2)==AxisComparison::Unverified);
+        assert(axesVerified(AxisComparison::Equal,AxisComparison::Different)&&!axesVerified(AxisComparison::Different,AxisComparison::Unverified));++checks;}
     // Distinct XML defaults may describe identical bytes through an explicit
     // common alternative. Never guess a unit conversion or permit changed geometry.
     {RomInspector r;auto x=mapAt("Cross XML",4,12),y=mapAt("Cross XML",80,90);
@@ -232,8 +237,8 @@ int main(){
         assert(a.data.bytes.first==4&&b.data.bytes.first==80&&b.data.unit=="degrees C"&&y.data.unit=="degrees F");++checks;
         assert(mapMismatch(y,x).isEmpty());++checks;
         r.a.bytes[12]=r.b.bytes[90]=50;r.a.bytes[13]=r.b.bytes[91]=60;
-        assert(equalAxis(a.x,&r.a,b.x,&r.b,2));++checks;
-        r.b.bytes[91]=61;assert(!equalAxis(a.x,&r.a,b.x,&r.b,2));++checks;
+        assert(compareAxis(a.x,&r.a,b.x,&r.b,2)==AxisComparison::Equal);++checks;
+        r.b.bytes[91]=61;assert(compareAxis(a.x,&r.a,b.x,&r.b,2)==AxisComparison::Different);++checks;
         r.b.bytes[91]=60;r.b.bytes[81]=1;r.defs[0].maps={x};r.defs[1].maps={y};r.index();r.run();
         assert(r.maps.tables.size()==1&&r.maps.tables.front().changed);++checks;
         r.jumpToDifference(0);assert(r.a.scroll.index==0&&r.b.scroll.index==5);++checks;
@@ -254,6 +259,9 @@ int main(){
         r.exportPending=true;r.invalidateDifferences();assert(!r.exportPending&&r.differenceRevision==1);r.run();assert(r.exports==1);++checks;
         r.invalidateDifferences();r.exportPending=true;r.b.badRead=true;r.run();assert(r.exports==1&&!r.exportPending&&r.differencesDirty);++checks;}
     {RomInspector r;r.defs[0].maps={mapAt("Fail",4)};r.defs[1].maps={mapAt("Fail",80)};r.b.badRead=true;r.run();assert(r.differencesDirty&&r.maps.tables.empty()&&r.addresses.ranges.empty());++checks;}
+    {RomInspector r;r.defs[0].maps={mapAt("Guard",4)};r.index();
+        r.updatingTable=true;r.selectAddress(0,4);assert(r.shownMap==-1&&r.shownAddress==-1&&r.hits.empty()&&r.updatingTable);++checks;
+        r.updatingTable=false;r.selectAddress(0,4);assert(r.shownMap==0&&r.shownAddress==4&&!r.updatingTable);++checks;}
     std::cout<<"PASS "<<checks<<" comparison-mode checks (production scans, jumps, axis verdict; C++ doubles)\n";
 }
 '''

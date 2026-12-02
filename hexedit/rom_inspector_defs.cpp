@@ -17,6 +17,7 @@ SeriesScaling convertScale(const definition_resolver::Scale &scale) {
     result.storage=q(scale.storage);result.endian=q(scale.endian);result.unit=q(scale.unit);
     result.expression=q(scale.from);result.inverse=q(scale.to);result.format=q(scale.format);
     result.minimum=q(scale.minimum);result.maximum=q(scale.maximum);
+    result.fine=q(scale.fine);result.coarse=q(scale.coarse);
     result.labels=strings(scale.labels);result.choices=strings(scale.choices);
     return result;
 }

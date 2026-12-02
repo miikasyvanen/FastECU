@@ -124,6 +124,10 @@ private:
     uint16_t serial_read_timeout = 2000;
     uint16_t serial_read_short_timeout = 200;
     uint16_t serial_read_extra_long_timeout = 8000;   // erase can take several seconds
+    const int pending_max_ms = 60000;                 // how long a run of "response pending" (7F sid 78) is waited out
+
+    QString last_error;   // why the last uds_request gave no answer (no answer, adapter refused the send, cancelled)
+    QString cal_id;       // the CAL ID from identify(), empty when the ECU gave none
 
     uint32_t flashbytescount = 0;
     uint32_t flashbytesindex = 0;
@@ -140,9 +144,15 @@ private:
     int  write_mem(bool test_write);
     int  erase_mem(uint32_t start_addr, uint32_t length);
 
-    // UDS helper: send payload on tx_id, expect reply on rx_id; returns reply payload (without 4-byte id), empty on fail.
-    QByteArray uds_request(uint32_t tx_id, uint32_t rx_id, QByteArray payload, uint16_t timeout, bool expect_reply = true);
-    bool positive(QByteArray reply, uint8_t req_sid);
+    // UDS helper: send payload on tx_id, take the reply from rx_id only, wait out "response pending" for this service; returns the
+    // reply payload (without the 4-byte id), empty on no answer (last_error says why).
+    QByteArray uds_request(uint32_t tx_id, uint32_t rx_id, QByteArray payload, int timeout_ms);
+    // true when the reply starts with `expected` (the positive service byte and what the ECU echoes); else logs `step: <what came>`
+    bool expect(const QByteArray &reply, const QByteArray &expected, const QString &step);
+    QString describe(const QByteArray &reply);
+    void routine_status(const QByteArray &reply, const QString &step);
+    // checks of an image read from the ECU, nothing changed: size, word sum, trailer marker, CAL ID in it; returns what does not hold
+    QStringList check_image(const QByteArray &image, const QString &cal_id);
 
     // crypto (validated standalone against FIPS-197 and the captured 2024 flash)
     QByteArray aes128_answer(const uint8_t key[16], QByteArray seed16);

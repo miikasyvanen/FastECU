@@ -154,6 +154,9 @@ public:
     bool     set_iso15765_source_address(uint32_t value);
     uint32_t get_iso15765_destination_address();
     bool     set_iso15765_destination_address(uint32_t value);
+    // false when the adapter refused the last J2534 send (direct connection only; a remote connection cannot tell and says true)
+    bool     last_write_ok();
+    QString  last_write_error();
 
     bool     set_kline_timings(uint32_t parameter, int value);
 

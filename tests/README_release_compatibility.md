@@ -13,10 +13,10 @@ server-side exclusive ownership protocol is claimed.
   reject ambiguous mixed axis layouts.
 - Find/Replace counts only successful changes, advances in the correct direction,
   honors skip/cancel, and rejects length-changing edits to workspace ROMs.
-- Tools > Raw Binary Editor (menu action `raw_binary_editor`) opens detached
-  copies using physical file offsets, including legacy WRX02. It permits length
-  changes, never attaches files to a programming workspace, and saves only to a
-  new path without checksum correction. Linked legacy layouts remain protected.
+- File > Raw Binary Editor (menu action `raw_binary_editor`) now invokes the
+  same HEX Editor as Testing > Hex Editor. There is no separate raw-copy entry
+  in the main menu. Existing workspace length and legacy-layout restrictions
+  remain unchanged. The detached raw-copy implementation is retained internally.
 - `--portable <absolute-directory>` opts into a separate profile; normal startup
   still uses Documents/FastECU. `--external-resources` opts into external menu,
   protocol and kernel files. Catalog validation retains protocol identities,
@@ -28,7 +28,7 @@ server-side exclusive ownership protocol is claimed.
 
 ## Offline verification
 
-The candidate passed 40/40 test invocations (34 Python suites and six C++ test
+The R14 base candidate passed 40/40 test invocations (34 Python suites and six C++ test
 executables, including source-wiring checks). Compiled C++ tests used C++11,
 `-Wall -Wextra -Werror` and libxml2 where required. Results include 18
 Find/Replace cases (compiled production logic with Qt/undo doubles), 670
@@ -54,6 +54,5 @@ g++ -std=c++11 -O2 -Wall -Wextra -Werror -I. $(pkg-config --cflags libxml-2.0) t
 /tmp/r14_catalog_test config/menu.cfg config/protocols.cfg
 ```
 
-The full native Qt build, interactive GUI tests (including raw-copy file dialogs
-and saves), Windows J2534 ABI, and real ECU/remote hardware validation remain
+The full native Qt build, interactive GUI tests of the current revision, Windows J2534 ABI, and real ECU/remote hardware validation remain
 NOT_RUN. The candidate must remain a draft until dependency and build review.

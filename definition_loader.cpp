@@ -146,8 +146,8 @@ FileActions::EcuCalDefStructure *FileActions::read_resolved_ecu_def(EcuCalDefStr
     const auto originalMethod=parsed.RomInfo.value(FlashMethod);
     parsed.inspectorXmlMethod=originalMethod.trimmed();
     parsed.inspectorXmlModule=parsed.RomInfo.value(ChecksumModule).trimmed();
-    // Preserve upstream's alias selection semantics. The checksum/MCU profile
-    // resolver is intentionally deferred to another contribution.
+    // Preserve the legacy map-layout alias mapping. The retained raw metadata
+    // is used by the document protocol resolver after loading.
     for(int i=0;i<cfg.flash_protocol_protocol_name.size();++i){
         if(cfg.flash_protocol_alias.value(i).split(',').contains(originalMethod)){
             parsed.RomInfo.replace(FlashMethod,cfg.flash_protocol_protocol_name.at(i));

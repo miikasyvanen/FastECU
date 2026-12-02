@@ -75,14 +75,14 @@ struct FileActions{
         QString FullFileName,FileName,McuType;QStringList RomInfo,TypeList,AddressList,StartPosList,IntervalList,StorageTypeList,XSizeList,YSizeList,SelectionsValueList,XScaleTypeList,XScaleAddressList,XScaleStartPosList,XScaleIntervalList,XScaleStorageTypeList,YScaleAddressList,YScaleStartPosList,YScaleIntervalList,YScaleStorageTypeList;
     };
     int calls=0,mode=0;
-    EcuCalDefStructure* checksum_correction(EcuCalDefStructure *cal,bool strict){assert(strict);++calls;if(mode==1)return nullptr;if(mode==2)cal->FullRomData="wrong-size";else if(mode==3)cal->FullRomData.s[0]='C';return cal;}
+    bool checksum_document(EcuCalDefStructure &cal){++calls;if(mode==1)return false;if(mode==2)cal.FullRomData="wrong-size";else if(mode==3)cal.FullRomData.s[0]='C';return true;}
 };
 struct Config {QString calibration_files_directory="/",flash_protocol_selected_protocol_name="method",flash_protocol_selected_mcu="mcu";};
 struct MainWindow{
     FileActions::EcuCalDefStructure *ecuCalDef[100]={};int ecuCalDefIndex=0,selection=-1,refreshes=0;quint64 nextDocumentId=1;bool documentDialogActive=false;
     FileActions fa;FileActions *fileActions=&fa;Config cfg;Config *configValues=&cfg;
     QString tr(const char *s){return s;}
-    int document_index(quint64)const;bool document_capacity_available()const;void initialize_document(int,bool);void record_rom_edit(int);qint64 document_history(int,bool);bool save_document(int,bool);bool confirm_document_close(int);
+    int document_index(quint64)const;bool document_capacity_available()const;void initialize_document(int,bool);void record_rom_edit(int);qint64 document_history(int,bool);bool save_document(int,bool,const QByteArray * = nullptr);bool confirm_document_close(int);
     void select_document(int i){selection=i;}void refresh_document_views(int i,bool){assert(ecuCalDef[i]->FullRomData==ecuCalDef[i]->documentHistory.current);++refreshes;}
 };
 '''
@@ -110,10 +110,23 @@ int main(){
     QSaveFile::fail=0;check(w.save_document(0,true));check(a.FullFileName=="/new.bin"&&a.FileName=="new.bin"&&a.FullRomData=="CX34"&&!a.documentHistory.modified()&&QSaveFile::files["/new.bin"]=="CX34");
     check(w.document_history(0,false)==0&&a.FullRomData=="1X34"&&a.documentHistory.modified());check(w.document_history(0,true)==0&&!a.documentHistory.modified());
     c.FullFileName="/a.bin";QFileDialog::next="/alias.bin";int calls=w.fa.calls;check(!w.save_document(0,true)&&w.fa.calls==calls);
-    a.McuType="other";QMessageBox::choice=QMessageBox::Cancel;check(!w.save_document(0,false)&&w.fa.calls==calls);QMessageBox::choice=QMessageBox::Save;check(w.save_document(0,false)&&w.fa.calls==calls);
+    // Global transport changes cannot influence a local Save; dispatch belongs to the document.
+    a.McuType="other";w.cfg.flash_protocol_selected_mcu="unrelated";w.cfg.flash_protocol_selected_protocol_name="unrelated";w.fa.mode=0;QMessageBox::choice=QMessageBox::Cancel;check(w.save_document(0,false)&&w.fa.calls==calls+1);
+    w.select_document(0);w.fa.mode=1;QMessageBox::choice=QMessageBox::Save;check(!w.confirm_document_close(1)&&w.selection==0);w.fa.mode=0;
     c.FullFileName="";QMessageBox::choice=QMessageBox::Cancel;check(!w.confirm_document_close(1));QMessageBox::choice=QMessageBox::Discard;check(w.confirm_document_close(1)&&c.documentHistory.modified());
     QMessageBox::choice=QMessageBox::Save;QFileDialog::next="";check(!w.confirm_document_close(1)&&c.FullFileName.isEmpty());
     w.fa.mode=0;QFileDialog::next="/read.BIN";check(w.confirm_document_close(1)&&c.FullFileName=="/read.BIN"&&!c.documentHistory.modified());
+    // Initial readback export does not call the editor checksum routine, even when it would fail.
+    const QByteArray raw("read"); const int rawCalls=w.fa.calls;
+    w.fa.mode=1; QFileDialog::next="/raw.bin";
+    check(w.save_document(1,true,&raw)&&QSaveFile::files["/raw.bin"]=="read"&&w.fa.calls==rawCalls);
+    check(c.FullFileName=="/raw.bin"&&!c.documentHistory.modified());
+    // A padded/normalized editor document must not be marked saved against the shorter raw file.
+    c.FullRomData="padded"; c.FullFileName=""; c.FileName="padded.bin"; w.initialize_document(1,false);
+    QFileDialog::next="/unpadded.bin"; check(w.save_document(1,true,&raw)&&QSaveFile::files["/unpadded.bin"]=="read");
+    check(c.FullRomData=="padded"&&c.FullFileName.isEmpty()&&c.documentHistory.modified()&&w.fa.calls==rawCalls);
+    QFileDialog::next=""; check(!w.save_document(1,true,&raw)&&c.FullFileName.isEmpty());
+    w.fa.mode=0;
     check(!w.documentDialogActive);w.documentDialogActive=true;check(!w.save_document(0,false)&&w.document_history(0,false)==-1);
     check(rom_range_may_overlap("10","1","1",4,2,16,17,100));check(!rom_range_may_overlap("10","1","1",4,2,24,25,100));check(!rom_range_may_overlap("10","1","1",4,2,15,16,100));
     check(rom_range_may_overlap("10","2","3",2,2,24,25,100));check(!rom_range_may_overlap("10","2","3",2,2,26,27,100));

@@ -68,13 +68,14 @@ struct QVBoxLayout {
 };
 struct Widget {
     bool hidden=false,enabled=true,checked=false,model=true,axes=true,blocked=false;
-    int items=5,index=1,w=1400;QString text="stale";
+    int items=5,index=1,w=1400;QString text="stale",tooltip;
     Widget *parent=nullptr;QVBoxLayout box;
     Widget(){box.owner=this;}
     Widget *parentWidget(){return parent;}
     QVBoxLayout *layout(){return &box;}
     void setVisible(bool b){hidden=!b;}void hide(){hidden=true;}bool isHidden()const{return hidden;}
     void setEnabled(bool b){enabled=b;}void setChecked(bool b){checked=b;}bool isChecked()const{return checked;}
+    void setToolTip(const QString &s){tooltip=s;}
     void setText(const QString &s){text=s;}void clear(){items=0;text.clear();}
     void setInspectorLabels(const QString&,const QString&,const QString&){axes=false;}
     void setCurrentIndex(int i){index=i;} int currentIndex()const{return index;}
@@ -105,7 +106,7 @@ struct View:Widget {
 struct Definitions {bool present=false;};
 struct RomInspector {
     bool choosingComparison=false;
-    bool loading=false,opened[2]={true,true},secondOpen=true,keepMapAfterEdit=true,applyCompatible=true;
+    bool loading=false,updatingTable=false,opened[2]={true,true},secondOpen=true,keepMapAfterEdit=true,applyCompatible=true,applyAxes=true;
     bool layoutReadOnly[2]={true,true},identityInvalid[2]={true,true};
     void refreshEditability(){}
     bool invalidGeometry[2]={true,true},differencesDirty=false,allowClose=true,tableNavigation=true;
@@ -175,7 +176,7 @@ int main(){
         assert(r.paths[side].isEmpty()&&!r.defs[side].present&&r.defs[other].present&&r.indices[side].empty()&&!r.indices[other].empty());
         assert(!r.scan.running&&!r.edit.running&&!r.difference.running&&!r.cancelScan->enabled&&!r.keepMapAfterEdit&&r.differencesDirty);
         assert(r.tableChanges.empty()&&r.rawChanges.empty()&&!r.differenceModel->rows&&!r.addressDifferenceModel->rows&&!r.tableNavigation&&r.navigationStatus->hidden&&r.differenceMap==0&&r.differencePart==-1&&r.differencePeer==-1&&r.differenceRelative==0&&r.differenceRawPosition==0&&r.differenceMismatch.isEmpty());
-        assert(!r.table->model&&r.table->hidden&&r.tableTitle->text.isEmpty()&&r.matches->items==0&&r.matches->hidden&&r.hits.empty()&&r.mapWidget->hidden&&!r.mapWidget->axes&&r.mapDescription->hidden&&r.mapDescription->text.isEmpty()&&!r.applyCompatible&&!r.applyButton->enabled);
+        assert(!r.table->model&&r.table->hidden&&r.tableTitle->text.isEmpty()&&r.matches->items==0&&r.matches->hidden&&r.hits.empty()&&r.mapWidget->hidden&&!r.mapWidget->axes&&r.mapDescription->hidden&&r.mapDescription->text.isEmpty()&&!r.applyCompatible&&!r.applyAxes&&!r.applyButton->enabled&&!r.updatingTable&&!r.applyButton->tooltip.isEmpty());
         assert(r.shownAddress==survivor/2&&r.shownSide==other&&r.shownMap==-1&&r.shownMode==-1&&r.inspections==1);
         assert(!r.differencesPageButton->enabled&&r.rightPages->index==0&&r.tablePageButton->checked&&!r.differencesPageButton->checked&&r.modeButtons[other]->checked&&!r.modeButtons[other]->enabled&&!r.modeButtons[2]->enabled);
         assert(r.selectorUpdates==1&&r.signals==1&&r.confirmations==2&&r.searchInvalidations[side]==1&&r.searchInvalidations[other]==0);

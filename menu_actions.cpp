@@ -26,7 +26,7 @@ void MainWindow::menu_action_triggered(QString action)
     if (action == "compare_rom")
         show_hex_editor(true);
     if (action == "raw_binary_editor")
-        show_hex_editor(false,true);
+        show_hex_editor();
     if (action == "close_calibration")
         close_calibration();
     if (action == "quit")
@@ -142,6 +142,9 @@ bool MainWindow::get_map_edit_target(int table_row, int table_col, int table_las
     bool x_static = def->XScaleTypeList.at(m) == "Static Y Axis" || def->XScaleTypeList.at(m) == "Static X Axis";
     int col_offset = (y_size > 1) ? 1 : 0;
     int row_offset = (x_size > 1 || x_static) ? 1 : 0;
+    if (table_row < 0 || table_col < 0 || (table_row == 0 && x_static)
+        || (row_offset && col_offset && table_row == 0 && table_col == 0))
+        return false;
     QString start_pos, interval;
 
     if (table_col == 0 && y_size > 1)
@@ -352,6 +355,11 @@ void MainWindow::inc_dec_value(QString action)
 
 void MainWindow::set_value()
 {
+    set_selected_value(false);
+}
+
+void MainWindow::set_selected_value(bool absolute)
+{
     if (documentDialogActive || workspaceClosing) return;
     QScopedValueRollback<bool> busy(documentDialogActive, true);
     QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
@@ -371,8 +379,11 @@ void MainWindow::set_value()
 
     bool ok = false;
     QString text = QInputDialog::getText(this, tr("Set value"),
-                                         tr("Set value: (ie: x20 | *20 | +20 | -20 | /20 | 20)"),
-                                         QLineEdit::Normal, "", &ok).trimmed();
+                                         absolute ? tr("Set absolute value:")
+                                                  : tr("Set value: (ie: x20 | *20 | +20 | -20 | /20 | 20)"),
+                                         QLineEdit::Normal,
+                                         absolute ? t.cells.at(t.first_row * t.stride + t.first_col) : QString(),
+                                         &ok).trimmed();
     text.replace(",", ".");
     if (!ok || text.isEmpty())
         return;
@@ -380,7 +391,7 @@ void MainWindow::set_value()
     // First character + - x * / is the operation, otherwise the value is set as is
     QChar op = '=';
     QString number = text;
-    if (QString("+-xX*/").contains(text.at(0)))
+    if (!absolute && QString("+-xX*/").contains(text.at(0)))
     {
         op = text.at(0).toLower();
         if (op == '*')
@@ -388,7 +399,7 @@ void MainWindow::set_value()
         number = text.mid(1).trimmed();
     }
     double operand = number.toDouble(&ok);
-    if (!ok)
+    if (!ok || !std::isfinite(operand))
     {
         QMessageBox::warning(this, tr("Set value"), "Invalid value: " + text);
         return;
@@ -768,6 +779,13 @@ void MainWindow::toggle_realtime()
         logparams_poll_timer->stop();
 
         //disconnect_from_ecu();
+        // A ROM selected while logging could not change the connection.
+        // Apply its protocol after logger shutdown, not during the stop request.
+        QTimer::singleShot(0, this, [this] {
+            if (protocol_change_blocked() || workspaceClosing) return;
+            const int index = selected_document();
+            if (index >= 0) update_protocol_info(index);
+        });
     }
 }
 

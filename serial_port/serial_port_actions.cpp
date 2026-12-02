@@ -1021,6 +1021,19 @@ bool SerialPortActions::set_iso15765_destination_address(uint32_t value)
     return r;
 }
 
+bool SerialPortActions::last_write_ok()
+{
+    if (isDirectConnection())
+        return serial_direct->last_write_status == 0;
+    return true;
+}
+QString SerialPortActions::last_write_error()
+{
+    if (isDirectConnection())
+        return serial_direct->last_write_error;
+    return QString();
+}
+
 bool SerialPortActions::is_serial_port_open()
 {
     if (isDirectConnection())

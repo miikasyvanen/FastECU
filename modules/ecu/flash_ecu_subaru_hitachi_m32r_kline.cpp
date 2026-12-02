@@ -1,4 +1,6 @@
 #include "flash_ecu_subaru_hitachi_m32r_kline.h"
+#include "../read_page_check.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 FlashEcuSubaruHitachiM32rKline::FlashEcuSubaruHitachiM32rKline(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -509,7 +511,7 @@ int FlashEcuSubaruHitachiM32rKline::read_mem(uint32_t start_addr, uint32_t lengt
         //chk_sum = calculate_checksum(output, false);
         //output.append((uint8_t) chk_sum);
         serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(serial_read_extra_long_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_extra_long_timeout), serial_read_extra_long_timeout);
 
         if (received.length() > 4)
         {
@@ -521,6 +523,14 @@ int FlashEcuSubaruHitachiM32rKline::read_mem(uint32_t start_addr, uint32_t lengt
             }
             else
             {
+                QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize + 1), addr);
+                if (page_error.isEmpty() && !ReadPageCheck::ssm_sum_ok(received))
+                    page_error = QString("Reading 0x%1: the answer's checksum byte is wrong").arg(addr, 0, 16);
+                if (!page_error.isEmpty())
+                {
+                    emit LOG_E(page_error, true, true);
+                    return STATUS_ERROR;
+                }
                 received.remove(0, 5);
                 received.remove(received.length() - 1, 1);
                 mapdata.append(received);
@@ -785,15 +795,22 @@ int FlashEcuSubaruHitachiM32rKline::reflash_block(const uint8_t *newdata, const 
             output.append((uint8_t)(newdata[i + blockaddr] & 0xFF));
         }
         output = add_ssm_header(output, tester_id, target_id, false);
-        serial->write_serial_data_echo_check(output);
-
-        received = serial->read_serial_data(serial_read_timeout);
-
-        if (received.length() < 5 || (uint8_t)received.at(4) != 0x76)
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
         {
-            emit LOG_E("Write data failed at address 0x" + QString("%1").arg(blockaddr,8,16,QLatin1Char('0')).toUpper() + "!", true, true);
-            emit LOG_E("Response: " + parse_message_to_hex(received), true, true);
-            return STATUS_ERROR;
+            PageWriteRetry::Options o;
+            o.sid = 0x36;
+            o.address = blockaddr;
+            o.answer_ms = serial_read_timeout;
+            o.unit = "ECU";
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
         }
 
         QString start_address = QString("%1").arg(start,8,16,QLatin1Char('0'));
@@ -841,6 +858,9 @@ int FlashEcuSubaruHitachiM32rKline::reflash_block(const uint8_t *newdata, const 
     serial->write_serial_data_echo_check(output);
     delay(50);
     received = serial->read_serial_data(1000);
+    // The ECU may ask for time first (7F 31 78, response pending) while it checks the flash: wait for the result.
+    for (int i = 0; i < 20 && received.length() > 6 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x31 && (uint8_t)received.at(6) == 0x78; i++)
+        received = serial->read_serial_data(1000);
     if (received.length() < 7 || (uint8_t)received.at(4) != 0x71 || (uint8_t)received.at(5) != 0x01 || (uint8_t)received.at(6) != 0x02)
     {
         emit LOG_E("Checksum verify failed, no or bad response received!", true, true);

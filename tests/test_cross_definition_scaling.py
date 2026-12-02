@@ -37,7 +37,7 @@ helpers = '\n'.join(function(source, s) for s in (
 helpers = helpers.replace('RomInspector::tr(', 'tr(')
 assert 'mapMismatch(*maps[0],*maps[1],&common[0],&common[1])' in source
 assert 'mapMismatch(original,compared,&a,&b)' in source
-assert 'equalAxis(a.x,views[0],b.x,views[1],a.columns)' in source
+assert 'compareAxis(a.x,views[0],b.x,views[1],a.columns)' in source
 
 stub = r'''
 #define main prior_test_main
