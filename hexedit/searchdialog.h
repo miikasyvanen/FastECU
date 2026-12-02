@@ -16,6 +16,7 @@ public:
     explicit SearchDialog(QHexEdit *hexEdit, QWidget *parent = 0);
     ~SearchDialog();
     qint64 findNext();
+    void setEditor(QHexEdit *editor) { _hexEdit=editor; }
     Ui::SearchDialog *ui;
 
 private slots:

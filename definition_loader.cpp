@@ -144,6 +144,8 @@ FileActions::EcuCalDefStructure *FileActions::read_resolved_ecu_def(EcuCalDefStr
         if(!parsed.RomBase.isEmpty())parsed.RomInfo.replace(RomBase,parsed.RomBase);
     }
     const auto originalMethod=parsed.RomInfo.value(FlashMethod);
+    parsed.inspectorXmlMethod=originalMethod.trimmed();
+    parsed.inspectorXmlModule=parsed.RomInfo.value(ChecksumModule).trimmed();
     // Preserve upstream's alias selection semantics. The checksum/MCU profile
     // resolver is intentionally deferred to another contribution.
     for(int i=0;i<cfg.flash_protocol_protocol_name.size();++i){
@@ -156,12 +158,24 @@ FileActions::EcuCalDefStructure *FileActions::read_resolved_ecu_def(EcuCalDefStr
     if(!matchesIdentity(bytes,meta->childText("internalidaddress"),meta->childText("internalidstring"))){
         emit LOG_W(tr("ROM internal identity does not match %1").arg(id),true,true);return cal;
     }
+    parsed.definitionIdentityAddress=qint64(integer(meta->childText("internalidaddress"),16));
+    const auto literal=q(meta->childText("internalidstring")).toUtf8();
+    parsed.definitionIdentityBytes=cal->FullRomData.mid(parsed.definitionIdentityAddress,literal.size())==literal
+        ? literal : QByteArray::fromHex(literal);
+    parsed.definitionRevision=cal->definitionRevision+1;
     const Offset fileSize=cal->FullRomData.size();
     Offset size=fileSize;
     if(parsed.RomInfo.value(FlashMethod).startsWith("sub_ecu_denso_mc68hc16y5_02") && fileSize==0x28000)
         size+=0x8000; // same logical size as the existing open_subaru_rom_file padding
     int rejected=0;
     for(const auto &n:resolved.children)if(n.tag=="table"){
+        Table rich;std::string richReason;
+        if(normalizeTable(n,resolved,rr,size,rich,richReason,true)){
+            parsed.inspectorTables.push_back(std::move(rich));
+        }else if(richReason!="template without ROM address"){
+            ++parsed.inspectorRejected;
+            parsed.inspectorDiagnostics<<q(n.attr("name")+": "+richReason);
+        }
         Table t;std::string reason;
         if(!normalizeTable(n,resolved,rr,size,t,reason)){
             if(reason!="template without ROM address"){
@@ -180,7 +194,7 @@ FileActions::EcuCalDefStructure *FileActions::read_resolved_ecu_def(EcuCalDefStr
         if(t.y.present)populateSeries(parsed,index,2,t.y,rr,*this);
     }
     for(const auto &message:diagnostics)emit LOG_W(q(message),true,true);
-    if(parsed.NameList.isEmpty()){
+    if(parsed.NameList.isEmpty()&&parsed.inspectorTables.empty()){
         emit LOG_W(tr("No supported tables for %1").arg(id),true,true);return cal;
     }
     parsed.use_romraider_definition=rr;parsed.use_ecuflash_definition=!rr;

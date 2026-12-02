@@ -74,7 +74,13 @@ static uint32_t feistel_dec_sym(uint32_t sym, const uint16_t keys[4]) {
         int uVar6=uVar2,uVar4=0; uint16_t uVar1=keys[ki++];
         uVar2=(uVar1^local_c)&0xFFFF; int uVar3=uVar2&1; uint8_t ab8[4]={0,0,0,0};
         while(true){ ab8[uVar4]=uVar2&0x1f; uVar2=(uint32_t)uVar2>>4; uVar4=(uVar4+1)&0xff;
-            if(uVar4>3)break; if(uVar4==3&&uVar3==1)uVar2|=0x10; }
+            if (uVar4 > 3) {
+                break;
+            }
+            if (uVar4 == 3 && uVar3 == 1) {
+                uVar2 |= 0x10;
+            }
+        }
         uint8_t ab4[4]; for(int i=0;i<4;i++)ab4[i]=FEISTEL_LUT[ab8[i]];
         uVar2=(ab4[0]+ab4[1]*0x10+ab4[2]*0x100+ab4[3]*0x1000)&0xFFFF;
         for(int i=0;i<3;i++){int b=uVar2&1;uVar2>>=1;if(b)uVar2|=0x8000;}
@@ -89,7 +95,13 @@ static uint32_t feistel_enc_sym(uint32_t cleartext, const uint16_t keys[4]) {
         int uVar6=uVar2,uVar4=0; uint16_t uVar1=keys[ki++];
         uVar2=(uVar1^(local_c>>16))&0xFFFF; int uVar3=uVar2&1; uint8_t ab8[4]={0,0,0,0};
         while(true){ ab8[uVar4]=uVar2&0x1f; uVar2=(uint32_t)uVar2>>4; uVar4=(uVar4+1)&0xff;
-            if(uVar4>3)break; if(uVar4==3&&uVar3==1)uVar2|=0x10; }
+            if (uVar4 > 3) {
+                break;
+            }
+            if (uVar4 == 3 && uVar3 == 1) {
+                uVar2 |= 0x10;
+            }
+        }
         uint8_t ab4[4]; for(int i=0;i<4;i++)ab4[i]=FEISTEL_LUT[ab8[i]];
         uVar2=(ab4[0]+ab4[1]*0x10+ab4[2]*0x100+ab4[3]*0x1000)&0xFFFF;
         for(int i=0;i<3;i++){int b=uVar2&1;uVar2>>=1;if(b)uVar2|=0x8000;}

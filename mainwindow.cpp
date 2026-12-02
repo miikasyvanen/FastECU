@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "appearance.h"
 #include "ui_mainwindow.h"
 #include <QSplashScreen>
 #include <QCloseEvent>
@@ -9,6 +10,30 @@
 #include <memory>
 #include "serial_port_actions.h"
 #include <QScopedValueRollback>
+
+// J2534 entries are full driver names, not "port - description" pairs.
+// Accept an old bare port name only when it identifies one list entry.
+static int preferred_serial_port_index(const QStringList &ports, const QString &saved)
+{
+    if (saved.isEmpty())
+        return -1;
+    const int exact = ports.indexOf(saved);
+    if (exact >= 0)
+        return exact;
+    if (saved.contains(" - "))
+        return -1;
+    int match = -1;
+    for (int i = 0; i < ports.size(); ++i)
+    {
+        if (ports.at(i).startsWith(saved + " - "))
+        {
+            if (match >= 0)
+                return -1;
+            match = i;
+        }
+    }
+    return match;
+}
 
 const QColor MainWindow::RED_LIGHT_OFF = QColor(96, 32, 32);
 const QColor MainWindow::YELLOW_LIGHT_OFF = QColor(96, 96, 32);
@@ -106,22 +131,34 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     QObject::connect(fileActions, &FileActions::LOG_I, syslogger, &SystemLogger::log_messages);
     QObject::connect(fileActions, &FileActions::LOG_D, syslogger, &SystemLogger::log_messages);
 
-    emit enable_log_write_to_file(true);
 
     QObject::connect(calibrationTreeWidget, &CalibrationTreeWidget::LOG_E, syslogger, &SystemLogger::log_messages);
     QObject::connect(calibrationTreeWidget, &CalibrationTreeWidget::LOG_W, syslogger, &SystemLogger::log_messages);
     QObject::connect(calibrationTreeWidget, &CalibrationTreeWidget::LOG_I, syslogger, &SystemLogger::log_messages);
     QObject::connect(calibrationTreeWidget, &CalibrationTreeWidget::LOG_D, syslogger, &SystemLogger::log_messages);
 
-    fileActions->check_config_dirs(configValues);
+    if (!fileActions->check_config_dirs(configValues))
+        exit(1);
+    emit enable_log_write_to_file(true);
 
     configValues = fileActions->read_config_file(configValues);
+    if (!configValues)
+        exit(1);
+    appearance::setTablePalette(configValues->table_palette);
+    appearance::applyTheme(configValues->theme);
 
     fileActions->read_protocols_file(configValues);
     emit LOG_D("ECU protocols read", true, true);
     emit LOG_D("Protocols ID: " + configValues->flash_protocol_selected_id + "/" + QString::number(configValues->flash_protocol_id.length()), true, true);
 
-    if (configValues->flash_protocol_selected_id.toInt() > configValues->flash_protocol_id.length())
+    if (configValues->flash_protocol_id.isEmpty())
+    {
+        QMessageBox::critical(this, tr("Protocols file"), tr("No vehicle protocols could be loaded."));
+        exit(1);
+    }
+    bool protocolIndexValid = false;
+    const int protocolIndex = configValues->flash_protocol_selected_id.toInt(&protocolIndexValid);
+    if (!protocolIndexValid || protocolIndex < 0 || protocolIndex >= configValues->flash_protocol_id.length())
         configValues->flash_protocol_selected_id = "0";
     configValues->flash_protocol_selected_make = configValues->flash_protocol_make.at(configValues->flash_protocol_selected_id.toInt());
     configValues->flash_protocol_selected_mcu = configValues->flash_protocol_mcu.at(configValues->flash_protocol_selected_id.toInt());
@@ -177,7 +214,7 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
 #elif QT_VERSION >=0x050000
     connect(mapper, SIGNAL(mapped(QString)), this, SLOT(menu_action_triggered(QString)));
 #endif
-    // menu.cfg is copied only once. Register history actions even for existing installations.
+    // Register history actions if the bundled menu does not declare them.
     for (auto *menu : ui->menubar->findChildren<QMenu *>())
     {
         if (menu->title().remove('&') != QStringLiteral("Edit")) continue;
@@ -433,12 +470,23 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     serial_port_list->setFixedWidth(180);
     serial_port_list->setObjectName("serial_port_list");
     serial_ports = serial->check_serial_ports();
-    for (int i = 0; i < serial_ports.length(); i++)
-    {
-        serial_port_list->addItem(serial_ports.at(i));
-        if (configValues->serial_port == serial_ports.at(i).split(" - ").at(0))
-            serial_port_list->setCurrentIndex(i);
-    }
+    serial_port_list->addItems(serial_ports);
+    const int saved_port_index = preferred_serial_port_index(serial_ports, configValues->serial_port);
+    if (!configValues->serial_port.isEmpty())
+        serial_port_list->setCurrentIndex(saved_port_index);
+    // Persist the user's choice even when the adapter is not connected to an ECU.
+    // Programmatic list refreshes do not emit activated and cannot replace it.
+    connect(serial_port_list, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+        if (index >= 0 && index < serial_ports.size())
+        {
+            const QString selected = serial_ports.at(index);
+            if (configValues->serial_port != selected)
+            {
+                configValues->serial_port = selected;
+                fileActions->save_config_file(configValues);
+            }
+        }
+    });
     ui->toolBar->addWidget(serial_port_list);
 
     refresh_serial_port_list = new QPushButton();
@@ -543,6 +591,7 @@ MainWindow::~MainWindow()
     //ssm_init_poll_timer->stop();
     //serial_poll_timer->stop();
     workspaceClosing = true;
+    for (auto *editor : findChildren<HexEdit *>()) delete editor;
     disconnect(ui->mdiArea, nullptr, this, nullptr);
     for (auto *window : ui->mdiArea->findChildren<QMdiSubWindow *>())
     {
@@ -890,8 +939,7 @@ void MainWindow::check_serial_ports()
     if (terminal_active || terminal_requested) return;
     QScopedValueRollback<bool> changing(interface_operation_active, true);
     QComboBox *serial_port_list = ui->toolBar->findChild<QComboBox*>("serial_port_list");
-    QString prev_serial_port = serial_port_list->currentText();
-    int index = 0;
+    const QString prev_serial_port = serial_port_list->currentText();
 
     //serial_poll_timer->stop();
     //ssm_init_poll_timer->stop();
@@ -913,14 +961,12 @@ void MainWindow::check_serial_ports()
 
     serial_ports = serial->check_serial_ports();
     serial_port_list->clear();
-
-    for (int i = 0; i < serial_ports.length(); i++)
-    {
-        serial_port_list->addItem(serial_ports.at(i));
-        if (prev_serial_port == serial_ports.at(i))
-            serial_port_list->setCurrentIndex(index);
-        index++;
-    }
+    serial_port_list->addItems(serial_ports);
+    int index = preferred_serial_port_index(serial_ports, configValues->serial_port);
+    if (configValues->serial_port.isEmpty())
+        index = preferred_serial_port_index(serial_ports, prev_serial_port);
+    if (index >= 0 || !configValues->serial_port.isEmpty())
+        serial_port_list->setCurrentIndex(index);
 
     //emit LOG_D("Start serial and ssm poll timers";
     //serial_poll_timer->start();
@@ -933,11 +979,18 @@ void MainWindow::open_serial_port()
         return;
     if (terminal_active || terminal_requested || interface_operation_active) return;
     QScopedValueRollback<bool> changing(interface_operation_active, true);
+    const int index = serial_port_list->currentIndex();
+    if (index < 0 || index >= serial_ports.size())
+    {
+        set_status_bar_label(false, false, "");
+        ecu_init_complete = false;
+        return;
+    }
     if (serial_ports.length() > 0)
     {
         //QStringList serial_port = serial_ports.at(serial_port_list->currentIndex()).split(" - ");
         QStringList serial_port;
-        serial_port.append(serial_ports.at(serial_port_list->currentIndex()));
+        serial_port.append(serial_ports.at(index));
 
         //emit LOG_D("Serial ports" << serial_ports;
 
@@ -956,8 +1009,11 @@ void MainWindow::open_serial_port()
             }
             //emit LOG_D("Serial port" << opened_serial_port << "opened" << previous_serial_port;
             previous_serial_port = opened_serial_port;
-            configValues->serial_port = serial_port.at(0);
-            fileActions->save_config_file(configValues);
+            if (configValues->serial_port != serial_port.at(0))
+            {
+                configValues->serial_port = serial_port.at(0);
+                fileActions->save_config_file(configValues);
+            }
             if (ecuid == "")
                 set_status_bar_label(true, false, "");
             else
@@ -1172,7 +1228,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                 update_protocol_info(rom_number);
             }
             ecuCalDef[rom_number]->FlashMethod = configValues->flash_protocol_selected_protocol_name;
-            ecuCalDef[rom_number]->Kernel = configValues->kernel_files_directory + configValues->flash_protocol_kernel.at(configValues->flash_protocol_selected_id.toInt()); //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
+            ecuCalDef[rom_number]->Kernel = user_paths::kernelFile(configValues->kernel_files_directory, configValues->flash_protocol_kernel.at(configValues->flash_protocol_selected_id.toInt())); //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
             ecuCalDef[rom_number]->KernelStartAddr = configValues->flash_protocol_kernel_addr.at(configValues->flash_protocol_selected_id.toInt());
             ecuCalDef[rom_number]->McuType = configValues->flash_protocol_selected_mcu;
 
@@ -1213,7 +1269,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
             ecuCalDef[rom_number]->RomInfo.replace(fileActions->FlashMethod, configValues->flash_protocol_selected_protocol_name);
             update_protocol_info(rom_number);
             ecuCalDef[rom_number]->FlashMethod = configValues->flash_protocol_selected_protocol_name;
-            ecuCalDef[rom_number]->Kernel = configValues->kernel_files_directory + configValues->flash_protocol_kernel.at(configValues->flash_protocol_selected_id.toInt()); //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
+            ecuCalDef[rom_number]->Kernel = user_paths::kernelFile(configValues->kernel_files_directory, configValues->flash_protocol_kernel.at(configValues->flash_protocol_selected_id.toInt())); //check_kernel(ecuCalDef[rom_number]->RomInfo.at(fileActions->FlashMethod));
             ecuCalDef[rom_number]->KernelStartAddr = configValues->flash_protocol_kernel_addr.at(configValues->flash_protocol_selected_id.toInt());
             ecuCalDef[rom_number]->McuType = configValues->flash_protocol_selected_mcu;
 
@@ -1709,6 +1765,8 @@ void MainWindow::refresh_document_views(int index, bool bytesChanged)
         item->setText(0, cal->FileName + (cal->documentHistory.modified() ? QStringLiteral(" *") : QString()));
         item->setToolTip(0, cal->FullFileName);
     }
+    if (selected_document() == index)
+        CalibrationTreeWidget::refreshModifiedMaps(ui->calibrationDataTreeWidget, cal);
     emit romDocumentsChanged();
 }
 
@@ -2032,6 +2090,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     QScopedValueRollback<bool> closing(workspaceClosing, true);
     for (int i = 0; i < ecuCalDefIndex; ++i)
         if (!confirm_document_close(i)) { event->ignore(); return; }
+    for(auto *editor:findChildren<HexEdit *>()){editor->saveWindowGeometry();editor->hide();}
     event->accept();
     qApp->quit();
 }

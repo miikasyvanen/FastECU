@@ -1,7 +1,13 @@
 #include "calibration_maps.h"
+#include "appearance.h"
 #include <ui_calibration_map_table.h>
 #include <QSignalBlocker>
 #include <QScrollBar>
+#include <QTableView>
+#include <QHeaderView>
+#include <QRegularExpression>
+#include <QFontMetrics>
+#include <cmath>
 
 CalibrationMaps::CalibrationMaps(FileActions::EcuCalDefStructure *ecuCalDef, quint64 romIndex, int mapIndex, QRect mdiAreaSize, QWidget *parent)
     : QWidget(parent),
@@ -429,8 +435,10 @@ void CalibrationMaps::setMapTableWidgetItems(FileActions::EcuCalDefStructure *ec
         QTableWidgetItem *cellItem = new QTableWidgetItem;
         cellItem->setTextAlignment(Qt::AlignCenter);
         cellItem->setFont(cellFont);
-        cellItem->setForeground(Qt::black);
-        cellItem->setBackground(Qt::white);
+        bool valueOk=false;
+        const double value=mapDataCellText.at(0).toDouble(&valueOk);
+        const QColor color=valueOk?mapCellColor(ecuCalDef,value,mapIndex):QColor();
+        if(color.isValid()){cellItem->setForeground(Qt::black);cellItem->setBackground(color);}
 
         cellItem->setText(QString::number(mapDataCellText.at(0).toFloat(), 'f', getMapValueDecimalCount(ecuCalDef->FormatList.at(mapIndex))));
         ui->mapDataTableWidget->setItem(0, 0, cellItem);
@@ -495,20 +503,10 @@ void CalibrationMaps::setMapTableWidgetItems(FileActions::EcuCalDefStructure *ec
             QTableWidgetItem *cellItem = new QTableWidgetItem;
             cellItem->setTextAlignment(Qt::AlignCenter);
             cellItem->setFont(cellFont);
-            int mapItemColor = getMapCellColors(ecuCalDef, mapDataCellText.at(i).toFloat(), mapIndex);
-            int mapItemColorRed = (mapItemColor >> 16) & 0xff;
-            int mapItemColorGreen = (mapItemColor >> 8) & 0xff;
-            int mapItemColorBlue = mapItemColor & 0xff;
-            //qDebug() << mapItemColorRed << mapItemColorGreen << mapItemColorBlue;
-            cellItem->setBackground(QBrush(QColor(mapItemColorRed , mapItemColorGreen, mapItemColorBlue, 255)));
-            if (ecuCalDef->NameList.at(mapIndex) == "MAP Sensor Scale")
-                qDebug() << "MAP Sensor Scale type" << ecuCalDef->TypeList.at(mapIndex);
-            if (ecuCalDef->TypeList.at(mapIndex) == "1D") {
-                cellItem->setForeground(Qt::black);
-                cellItem->setBackground(Qt::white);
-            }
-            else
-                cellItem->setForeground(Qt::black);
+            bool valueOk=false;
+            const double value=mapDataCellText.at(i).toDouble(&valueOk);
+            const QColor color=valueOk?mapCellColor(ecuCalDef,value,mapIndex):QColor();
+            if(color.isValid()){cellItem->setForeground(Qt::black);cellItem->setBackground(color);}
 
             if (i < mapDataCellText.count())
                 cellItem->setText(QString::number(mapDataCellText.at(i).toFloat(), 'f', getMapValueDecimalCount(ecuCalDef->FormatList.at(mapIndex))));
@@ -546,40 +544,7 @@ int CalibrationMaps::getMapValueDecimalCount(QString valueFormat)
         return 0;
 }
 
-int CalibrationMaps::getMapCellColors(FileActions::EcuCalDefStructure *ecuCalDef, float mapDataValue, int mapIndex)
-{
-    int mapCellColors;
-    float mapMinValue = 0;
-    float mapMaxValue = 0;
-    float scale_start = (210.0/360.0);
 
-    mapMinValue = ecuCalDef->MapCellColorMin.at(mapIndex).toFloat();
-    mapMaxValue = ecuCalDef->MapCellColorMax.at(mapIndex).toFloat();
-
-    QColor color;
-    float color_scale = (1 - (mapDataValue - mapMinValue) / (mapMaxValue - mapMinValue)) * scale_start;
-    float color_value = scale_start - color_scale;
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    double r = 0;
-    double g = 0;
-    double b = 0;
-#else
-    float r = 0;
-    float g = 0;
-    float b = 0;
-#endif
-
-    if (color_value < 0)
-        color_value = 0;
-
-    color.setHsvF(color_value, 0.85, 0.85);
-    color.getRgbF(&r, &g, &b);
-    mapCellColors = ((int)(r*255)<<16) + ((int)(g*255)<<8) + b*255;
-
-    //qDebug() << "Map min:" << mapMinValue << "Map max:" << mapMaxValue << "color scale:" << color_scale << "scale start:" << scale_start;
-
-    return mapCellColors;
-}
 
 void CalibrationMaps::cellClicked(int row, int col)
 {
@@ -706,6 +671,148 @@ void CalibrationMaps::cellChanged(int curRow, int curCol, int prevRow, int prevC
         {
             ui->mapDataTableWidget->item(0, j)->setFlags(Qt::ItemIsEditable|Qt::ItemIsEnabled);
         }
+    }
+}
+
+
+QString CalibrationMaps::formatValue(double value, const QString &format)
+{
+    static const QRegularExpression printfFormat(QStringLiteral("^%[0-9]*\\.([0-9]{1,2})([fFeEgG])$"));
+    static const QRegularExpression decimalMask(QStringLiteral("^[#0]+(?:\\.([#0]+))?$"));
+    const auto cleaned = format.trimmed();
+    auto match = printfFormat.match(cleaned);
+    if (match.hasMatch())
+        return QString::number(value, match.captured(2).at(0).toLatin1(), qMin(15, match.captured(1).toInt()));
+    match = decimalMask.match(cleaned);
+    if (match.hasMatch())
+        return QString::number(value, 'f', qMin(15, int(match.captured(1).size())));
+    return QString::number(value, 'g', 12);
+}
+
+QColor CalibrationMaps::rangeColor(double value, const QString &minimum, const QString &maximum)
+{
+    return appearance::rangeColor(value, minimum, maximum, appearance::clouds());
+}
+
+QColor CalibrationMaps::mapCellColor(const FileActions::EcuCalDefStructure *definition, double value, int mapIndex)
+{
+    if (appearance::clouds())
+        return appearance::rangeColor(value, definition->MinValueList.value(mapIndex), definition->MaxValueList.value(mapIndex), true);
+    if (definition->TypeList.value(mapIndex) == "1D") return QColor(Qt::white);
+    return appearance::rangeColor(value, definition->MapCellColorMin.value(mapIndex), definition->MapCellColorMax.value(mapIndex), false);
+}
+
+void CalibrationMaps::refreshMapPalette(const FileActions::EcuCalDefStructure *definition, int mapIndex)
+{
+    if (embeddedTable) return;
+    const QString type = definition->TypeList.value(mapIndex);
+    if (type != "1D" && type != "2D" && type != "3D") return;
+    const QStringList values = definition->MapData.value(mapIndex).split(',');
+    auto *table = ui->mapDataTableWidget;
+    const int rows = type == "1D" ? 1 : definition->YSizeList.value(mapIndex).toInt();
+    const int cols = type == "1D" ? 1 : definition->XSizeList.value(mapIndex).toInt();
+    if (rows <= 0 || cols <= 0) return;
+    const int rowOffset = type == "1D" ? 0 : ySizeOffset;
+    const int colOffset = type == "1D" ? 0 : xSizeOffset;
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const auto i = qint64(r) * cols + c;
+            if (i >= values.size()) return;
+            auto *item = table->item(r + rowOffset, c + colOffset);
+            if (!item) continue;
+            bool ok = false;
+            const double value = values.at(i).toDouble(&ok);
+            const QColor color = ok ? mapCellColor(definition, value, mapIndex) : QColor();
+            item->setBackground(color.isValid() ? QBrush(color) : QBrush());
+            item->setForeground(color.isValid() ? QBrush(Qt::black) : QBrush());
+        }
+    }
+}
+
+CalibrationMaps::CalibrationMaps(QWidget *parent)
+    : QWidget(parent), ui(new Ui::CalibrationMaps)
+{
+    ui->setupUi(this);
+    // Reuse the original calibration-map form, labels, and axis layout.
+    // A lazy QTableView replaces the eager QTableWidget only in the inspector.
+    delete ui->mapDataTableWidget;
+    ui->mapDataTableWidget = nullptr;
+    embeddedTable = new QTableView(this);
+    embeddedTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    embeddedTable->setWordWrap(false);
+    embeddedTable->setStyleSheet("QTableView::item { padding: 1px 3px }");
+    embeddedTable->horizontalHeader()->hide();
+    embeddedTable->verticalHeader()->hide();
+    embeddedTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    embeddedTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    embeddedTable->horizontalHeader()->setResizeContentsPrecision(256);
+    embeddedTable->horizontalHeader()->setMinimumSectionSize(1);
+    embeddedTable->verticalHeader()->setMinimumSectionSize(1);
+    ui->horizontalLayout_2->addWidget(embeddedTable, 1);
+    ui->verticalLayout->setStretch(2, 1);
+    embeddedYAxis = new VerticalLabel(this);
+    embeddedYAxis->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
+    ui->horizontalLayout_2->insertWidget(0, embeddedYAxis);
+    ui->mapNameLabel->setTextFormat(Qt::PlainText);
+    ui->mapNameLabel->setWordWrap(true);
+    ui->mapNameLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    ui->xScaleUnitsLabel->setTextFormat(Qt::PlainText);
+    ui->mapDataUnitsLabel->setTextFormat(Qt::PlainText);
+    setInspectorLabels({}, {}, {});
+    QFont font = embeddedTable->font();
+    font.setPointSize(9);
+    setInspectorFont(font);
+}
+
+QLabel *CalibrationMaps::inspectorTitle() const { return ui->mapNameLabel; }
+
+void CalibrationMaps::setInspectorLabels(const QString &x, const QString &y, const QString &units)
+{
+    ui->xScaleUnitsLabel->setText(x);
+    ui->xScaleUnitsLabel->setVisible(!x.isEmpty());
+    embeddedYAxis->setText(y);
+    embeddedYAxis->setVisible(!y.isEmpty());
+    ui->mapDataUnitsLabel->setText(units);
+    ui->mapDataUnitsLabel->setVisible(!units.isEmpty());
+}
+
+void CalibrationMaps::setInspectorFont(const QFont &font)
+{
+    if (!embeddedTable) return;
+    const bool changed = embeddedTable->font() != font;
+    embeddedTable->setFont(font);
+    embeddedTable->horizontalHeader()->setFont(font);
+    embeddedTable->verticalHeader()->setFont(font);
+    for (QLabel *label : {ui->mapNameLabel, ui->xScaleUnitsLabel,
+                          static_cast<QLabel *>(embeddedYAxis), ui->mapDataUnitsLabel}) {
+        label->setFont(font);
+    }
+    // Also set defaults for models that are opened after changing the option.
+    const QFontMetrics metrics(font);
+    embeddedTable->verticalHeader()->setDefaultSectionSize(metrics.height() + 5);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 11, 0)
+    embeddedTable->horizontalHeader()->setDefaultSectionSize(metrics.horizontalAdvance(QStringLiteral("000000")) + 8);
+#else
+    embeddedTable->horizontalHeader()->setDefaultSectionSize(metrics.width(QStringLiteral("000000")) + 8);
+#endif
+    if (changed) resizeInspectorCells();
+    embeddedTable->viewport()->update();
+}
+
+void CalibrationMaps::resizeInspectorCells()
+{
+    if (!embeddedTable || !embeddedTable->model()) return;
+    // Exact content sizing for normal maps; sample large maps to bound ROM reads.
+    const int rows = embeddedTable->model()->rowCount();
+    const int cols = embeddedTable->model()->columnCount();
+    if (qint64(rows) * cols <= 16384) {
+        embeddedTable->horizontalHeader()->setResizeContentsPrecision(-1);
+        embeddedTable->resizeColumnsToContents();
+        embeddedTable->resizeRowsToContents();
+    } else {
+        embeddedTable->horizontalHeader()->setResizeContentsPrecision(256);
+        // Default sizes follow the selected font; never scan an entire huge ROM.
+        if (cols <= 256) embeddedTable->resizeColumnsToContents();
     }
 }
 

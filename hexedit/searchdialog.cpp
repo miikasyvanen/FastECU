@@ -91,6 +91,7 @@ QByteArray SearchDialog::getContent(int comboIndex, const QString &input)
 
 qint64 SearchDialog::replaceOccurrence(qint64 idx, const QByteArray &replaceBa)
 {
+    if (_hexEdit->isReadOnly()) return QMessageBox::Cancel;
     int result = QMessageBox::Yes;
     if (replaceBa.length() >= 0)
     {
@@ -102,7 +103,7 @@ qint64 SearchDialog::replaceOccurrence(qint64 idx, const QByteArray &replaceBa)
 
             if (result == QMessageBox::Yes)
             {
-                _hexEdit->replace(idx, replaceBa.length(), replaceBa);
+                _hexEdit->replace(idx, _findBa.length(), replaceBa);
                 _hexEdit->update();
             }
         }

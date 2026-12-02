@@ -1,12 +1,17 @@
 #ifndef QHEXEDIT_H
 #define QHEXEDIT_H
+#include <functional>
 
 #include <QAbstractScrollArea>
+#include <QVector>
+#include <QPair>
 #include <QPen>
 #include <QBrush>
+#include <QPointer>
 
 #include "chunks.h"
 #include "commands.h"
+#include "../rom_inspector_core.h"
 
 #ifdef QHEXEDIT_EXPORTS
 #define QHEXEDIT_API Q_DECL_EXPORT
@@ -195,6 +200,12 @@ public:
     delivering \param count bytes.
     */
     QByteArray dataAt(qint64 pos, qint64 count=-1);
+    void setDocumentMode(bool enabled,std::function<bool(bool)> history={});
+    void setDocumentBaseline(const QByteArray &saved,bool modified);
+    qint64 dataSize() const { return _chunks->size(); }
+    void setComparisonPeer(QHexEdit *peer, bool logicalWrx02=false);
+    void setTableComparisonPeer(QHexEdit *peer, const std::vector<rom_inspector::SeriesPair> &pairs);
+
 
     /*! Gives back the data into a \param iODevice starting at position \param pos
     and delivering \param count bytes.
@@ -254,6 +265,23 @@ public:
      */
     void ensureVisible();
 
+    // Navigate to a byte offset and discard any previous selection.
+    void gotoByte(qint64 address);
+    // Explicit tool navigation: put the addressed row at the top when possible.
+    void gotoByteAtTop(qint64 address);
+    // Research candidate address; independent of byte selection and edit history.
+    void setResearchAddress(qint64 address);
+    // 0 = editable hexadecimal; 1/2/4 = unsigned decimal display only.
+    void setDisplayFormat(int width,bool littleEndian);
+    int displayWidth() const { return _displayBytes; }
+    bool displayLittleEndian() const { return _displayLittle; }
+    qint64 researchAddress() const { return _researchAddress; }
+    void selectBytes(qint64 address, qint64 length);
+    qint64 selectionBegin() const { return _bSelectionBegin; }
+    qint64 selectionLength() const { return _bSelectionEnd - _bSelectionBegin; }
+    // Validate the whole batch before touching bytes; one undo step.
+    bool overwriteBatch(QVector<QPair<qint64,QByteArray>> patches, const QString &label, bool *bytesChanged=nullptr);
+
     /*! Find first occurrence of ba in QHexEdit data
      * \param ba Data to find
      * \param from Point where the search starts
@@ -306,6 +334,7 @@ signals:
 
     /*! Contains the address, where the cursor is located. */
     void currentAddressChanged(qint64 address);
+    void byteSelectionChanged();
 
     /*! Contains the size of the data to edit. */
     void currentSizeChanged(qint64 size);
@@ -359,6 +388,7 @@ public:
     void setBarArea(bool barArea);
 
     int bytesPerLine();
+    int preferredViewWidth() const;
     void setBytesPerLine(int count);
 
     qint64 cursorPosition();
@@ -390,7 +420,8 @@ public:
 
 protected:
     // Handle events
-    void keyPressEvent(QKeyEvent *event);
+    bool event(QEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     void mouseMoveEvent(QMouseEvent * event);
     void mousePressEvent(QMouseEvent * event);
     void paintEvent(QPaintEvent *event);
@@ -416,28 +447,35 @@ private slots:
     void updateCursor();                        // update blinking cursor
 
 private:
+    QPointer<QHexEdit> _comparisonPeer;
+    qint64 _researchAddress=-1;
+    int _displayBytes=0;
+    int _requestedBytesPerLine=16;
+    bool _displayLittle=false;
+    int charsPerByte() const { return rom_inspector::displayCharsPerByte(_displayBytes); }
+    bool _logicalWrx02Comparison=false;
+    std::vector<rom_inspector::SeriesPair> _tableComparisonPairs;
     // Name convention: pixel positions start with _px
-    int _pxCharWidth, _pxCharHeight;            // char dimensions (dependend on font)
-    int _pxPosHexX;                             // X-Pos of HeaxArea
-    int _pxPosAdrX;                             // X-Pos of Address Area
-    int _pxPosAsciiX;                           // X-Pos of Ascii Area
-    int _pxPosBarX;                             // X-Pos of Bar Area
-    int _pxGapAdr;                              // gap left from AddressArea
-    int _pxGapAdrHex;                           // gap between AddressArea and HexAerea
-    int _pxGapHexAscii;                         // gap between HexArea and AsciiArea
-    int _pxGapAsciiBar;                         // gap between AsciiArea and BarArea
-    int _pxCursorWidth;                         // cursor width
-    int _pxSelectionSub;                        // offset selection rect
-    int _pxCursorX;                             // current cursor pos
-    int _pxCursorY;                             // current cursor pos
+    int _pxCharWidth = 1, _pxCharHeight = 1;            // char dimensions (dependend on font)
+    int _pxPosHexX = 0;                             // X-Pos of HeaxArea
+    int _pxPosAdrX = 0;                             // X-Pos of Address Area
+    int _pxPosAsciiX = 0;                           // X-Pos of Ascii Area
+    int _pxPosBarX = 0;                             // X-Pos of Bar Area
+    int _pxGapAdr = 0;                              // gap left from AddressArea
+    int _pxGapAdrHex = 0;                           // gap between AddressArea and HexAerea
+    int _pxGapHexAscii = 0;                         // gap between HexArea and AsciiArea
+    int _pxGapAsciiBar = 0;                         // gap between AsciiArea and BarArea
+    int _pxCursorWidth = 0;                         // cursor width
+    int _pxSelectionSub = 0;                        // offset selection rect
+    int _pxCursorX = 0;                             // current cursor pos
+    int _pxCursorY = 0;                             // current cursor pos
 
     // Name convention: absolute byte positions in chunks start with _b
-    qint64 _bSelectionBegin;                    // first position of Selection
-    qint64 _bSelectionEnd;                      // end of Selection
-    qint64 _bSelectionInit;                     // memory position of Selection
-    qint64 _bPosFirst;                          // position of first byte shown
-    qint64 _bPosLast;                           // position of last byte shown
-    qint64 _bPosCurrent;                        // current position
+    qint64 _bSelectionBegin = 0;                    // first position of Selection
+    qint64 _bSelectionEnd = 0;                      // end of Selection
+    qint64 _bSelectionInit = 0;                     // memory position of Selection
+    qint64 _bPosFirst = 0;                          // position of first byte shown
+    qint64 _bPosCurrent = 0;                        // current position
 
     // variables to store the property values
     bool _addressArea;                          // left area of QHexEdit
@@ -451,7 +489,7 @@ private:
     int _addressWidth;
     bool _asciiArea;
     bool _barArea;
-    qint64 _addressOffset;
+    qint64 _addressOffset = 0;
     int _bytesPerLine;
     int _hexCharsInLine;
     bool _highlighting;
@@ -467,11 +505,14 @@ private:
     // other variables
     bool _editAreaIsAscii;                      // flag about the ascii mode edited
     bool _editAreaIsBar;                        // flag about the ascii mode edited
-    int _addrDigits;                            // real no of addressdigits, may be > addressWidth
-    bool _blink;                                // help get cursor blinking
+    int _addrDigits = 4;                            // real no of addressdigits, may be > addressWidth
+    bool _blink = false;                                // help get cursor blinking
     QBuffer _bData;                             // buffer, when setup with QByteArray
     Chunks *_chunks;                            // IODevice based access to data
     QTimer _cursorTimer;                        // for blinking cursor
+    bool _documentMode=false,_documentModified=false;
+    QByteArray _documentSaved;
+    std::function<bool(bool)> _documentHistory;
     qint64 _cursorPosition;                     // absolute position of cursor, 1 Byte == 2 tics
     QRect _cursorRect;                          // physical dimensions of cursor
     QByteArray _data;                           // QHexEdit's data, when setup with QByteArray
@@ -479,8 +520,8 @@ private:
     QByteArray _hexDataShown;                   // data in view, transformed to hex
     qint64 _lastEventSize;                      // size, which was emitted last time
     QByteArray _markedShown;                    // marked data in view
-    bool _modified;                             // Is any data in editor modified?
-    int _rowsShown;                             // lines of text shown
+    bool _adjusting = false;                     // prevent recursive scrollbar/layout updates
+    int _rowsShown = 1;                             // lines of text shown
     UndoStack * _undoStack;                     // Stack to store edit actions for undo/redo
     /*! \endcond docNever */
 };

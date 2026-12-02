@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "appearance.h"
 #include "ui_mainwindow.h"
 #include "serial_port_actions.h"
 
@@ -6,6 +7,8 @@
 #include <cmath>
 #include <cstring>
 #include <QScopedValueRollback>
+#include <QPointer>
+#include <QFileInfo>
 
 void MainWindow::menu_action_triggered(QString action)
 {
@@ -20,6 +23,8 @@ void MainWindow::menu_action_triggered(QString action)
         save_calibration_file();
     if (action == "save_calibration_as")
         save_calibration_file_as();
+    if (action == "compare_rom")
+        show_hex_editor(true);
     if (action == "close_calibration")
         close_calibration();
     if (action == "quit")
@@ -847,12 +852,18 @@ void MainWindow::toggle_can_listener()
 
 void MainWindow::show_dtc_window()
 {
+    const int index = serial_port_list->currentIndex();
+    if (index < 0 || index >= serial_ports.size())
+    {
+        QMessageBox::warning(this, tr("Serial port"), tr("Select an interface first."));
+        return;
+    }
     serial->reset_connection();
     ecuid.clear();
     ecu_init_complete = false;
 
     QStringList spl;
-    spl.append(serial_ports.at(serial_port_list->currentIndex()));
+    spl.append(serial_ports.at(index));
     serial->set_serial_port_list(spl);
 
     emit LOG_D("Starting DTC operations", true, true);
@@ -869,15 +880,43 @@ void MainWindow::show_dtc_window()
     emit LOG_D("DTC operations stopped", true, true);
 }
 
-void MainWindow::show_hex_editor()
+void MainWindow::show_hex_editor(bool compare)
 {
-    const int index = selected_document();
-    if (index >= 0) new HexEdit(ecuCalDef[index], this);
+    if(documentDialogActive||workspaceClosing||ecu_operation_active||terminal_active||terminal_requested||interface_operation_active)return;
+    auto *editor=new HexEdit(QByteArray(),QString(),this);editor->setAttribute(Qt::WA_DeleteOnClose,true);
+    const int selected=selected_document();const auto initial=selected>=0?ecuCalDef[selected]->documentId:ecuCalDefIndex?ecuCalDef[0]->documentId:0;
+    auto busy=[this]{return documentDialogActive||workspaceClosing||ecu_operation_active||terminal_active||terminal_requested||interface_operation_active;};
+    const auto legacyLayout=[](const FileActions::EcuCalDefStructure &cal){
+        return definition_resolver::wrx02Method(cal.RomInfo.value(FileActions::FlashMethod).trimmed().toStdString())||
+               definition_resolver::wrx02Method(cal.inspectorXmlMethod.toStdString());
+    };
+    RomDocumentBridge bridge;
+    bridge.list=[this]{QVector<RomDocumentEntry> entries;for(int i=0;i<ecuCalDefIndex;++i){const auto *cal=ecuCalDef[i];entries.append(RomDocumentEntry{cal->documentId,cal->FileName,cal->FullFileName,cal->documentHistory.modified()});}return entries;};
+    bridge.open=[this,busy](const QString &path)->quint64 {
+        if(busy()||open_calibration_file(path))return 0;
+        const int i=selected_document();return i<0?0:ecuCalDef[i]->documentId;
+    };
+    bridge.state=[this,legacyLayout](quint64 id){RomDocumentState state;const int i=document_index(id);if(i>=0){const auto *cal=ecuCalDef[i];state.id=id;state.revision=cal->documentHistory.revision;state.definitionRevision=cal->definitionRevision;state.path=cal->FullFileName;state.bytes=cal->FullRomData;state.saved=cal->documentHistory.saved;state.modified=cal->documentHistory.modified();state.readOnlyLayout=legacyLayout(*cal);}return state;};
+    bridge.definition=[this](quint64 id){const int i=document_index(id);return i>=0?rom_inspector::fromCalibration(*ecuCalDef[i]):rom_inspector::Definitions{};};
+    bridge.edit=[this,busy,legacyLayout](quint64 id,const QByteArray &bytes){
+        const int i=document_index(id);if(busy()||i<0)return false;
+        auto *cal=ecuCalDef[i];
+        if(bytes.size()!=cal->FullRomData.size()||(!cal->definitionIdentityBytes.isEmpty()&&!cal->inspectorIdentityValid(bytes)))return false;
+        if(legacyLayout(*cal))return false;
+        cal->FullRomData=bytes;record_rom_edit(i);return true;
+    };
+    bridge.history=[this,busy,legacyLayout](quint64 id,bool redo)->qint64 {const int i=document_index(id);return busy()||i<0||legacyLayout(*ecuCalDef[i])?-1:document_history(i,redo);};
+    bridge.save=[this,busy](quint64 id,bool saveAs){const int i=document_index(id);return !busy()&&i>=0&&save_document(i,saveAs);};
+    editor->setCalibrationDirectory(configValues->calibration_files_directory);
+    editor->setDocuments(std::move(bridge),initial);
+    connect(this,&MainWindow::romDocumentsChanged,editor,&HexEdit::refreshDocuments);
+    if(!initial&&compare){const auto path=QFileDialog::getOpenFileName(editor,tr("Open Original ROM"),configValues->calibration_files_directory,tr("ROM files (*.bin *.hex);;All files (*)"));if(!path.isEmpty())editor->loadFile(path);}
+    if(compare)editor->openComparison();
 }
-
 
 void MainWindow::show_preferences_window()
 {
+    const QString oldPalette=appearance::tablePaletteName(configValues->table_palette);
     const auto oldEcuFlashDir = configValues->ecuflash_definition_files_directory;
     const auto oldRomRaiderFiles = configValues->romraider_definition_files;
     Settings settings(configValues);
@@ -886,7 +925,18 @@ void MainWindow::show_preferences_window()
         fileActions->create_ecuflash_def_id_list(configValues);
     if (oldRomRaiderFiles != configValues->romraider_definition_files)
         fileActions->create_romraider_def_id_list(configValues);
-    //fileActions->save_config_file();
+    appearance::applyTheme(configValues->theme);
+    appearance::setTablePalette(configValues->table_palette);
+    if(oldPalette!=appearance::tablePaletteName(configValues->table_palette)){
+        for(auto *window:ui->mdiArea->subWindowList()){
+            auto *map=qobject_cast<CalibrationMaps *>(window->widget());
+            const int rom=document_index(window->objectName().section(',',0,0).toULongLong());
+            bool ok=false;const int index=window->objectName().section(',',1,1).toInt(&ok);
+            if(map&&rom>=0&&ok&&index>=0&&index<ecuCalDef[rom]->MapData.size())
+                map->refreshMapPalette(ecuCalDef[rom],index);
+        }
+        for(auto *editor:findChildren<HexEdit *>())editor->refreshTablePalette();
+    }
 
 }
 

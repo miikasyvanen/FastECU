@@ -1,6 +1,8 @@
 //#include "file_actions.h"
+#include "appearance.h"
 #include "error_codes.h"
 #include <QTemporaryFile>
+#include <QSaveFile>
 
 #include <cstring>
 #include "rom_checksum_profile.h"
@@ -13,189 +15,94 @@ FileActions::FileActions(QWidget *parent)
 
 FileActions::ConfigValuesStructure *FileActions::set_base_dirs(ConfigValuesStructure *configValues)
 {
-    QDir currentPath(QDir::currentPath());
-    QStringList isDevPath = currentPath.absolutePath().split("build");
-    bool isDevFile = false;
-
-    QString AppFilePath = QApplication::applicationFilePath();
-#if defined Q_OS_UNIX
-    QString AppRootPath = AppFilePath.split("usr").at(0);
-    if (AppRootPath.contains("FastECU"))
-        AppRootPath = "/config";
-#elif defined Q_OS_WIN32
-    QString AppRootPath = currentPath.absolutePath();
-#endif
-    QString filename;
-    QDirIterator it(AppRootPath, QStringList() << "*.*", QDir::Files, QDirIterator::Subdirectories);
-
-    if(QFileInfo::exists("./build.txt"))
-    {
-        isDevFile = true;
-    }
-
-    if (isDevPath.length() > 1 || isDevFile)
-    {
-        emit LOG_D("App is started on dev path, base path set to:" + currentPath.absolutePath(), true, true);//isDevPath.at(0);
-        configValues->base_config_directory = currentPath.absolutePath();
-        configValues->version_config_directory = currentPath.absolutePath();
-        configValues->calibration_files_directory = configValues->base_config_directory + "/calibrations/";
-        configValues->config_files_directory = configValues->base_config_directory + "/config/";
-        configValues->definition_files_directory = configValues->base_config_directory + "/definitions/";
-        configValues->kernel_files_directory = configValues->base_config_directory + "/kernels/";
-        configValues->datalog_files_directory = configValues->base_config_directory + "/datalogs/";
-        configValues->syslog_files_directory = configValues->base_config_directory + "/syslogs/";
-        configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
-        configValues->menu_file = configValues->config_files_directory + "menu.cfg";
-        configValues->protocols_file = configValues->config_files_directory + "protocols.cfg";
-        configValues->logger_file = configValues->config_files_directory + "logger.cfg";
-        copyConfigFromDirectory.setPath(isDevPath.at(0) + "/" + configValues->config_files_directory);
-        copyKernelsFromDirectory.setPath(isDevPath.at(0) + "/" + configValues->kernel_files_directory);
-    }
-    else
-    {
-        configValues->version_config_directory = configValues->base_config_directory + "/" + configValues->software_version + "/";
-        configValues->calibration_files_directory = configValues->base_config_directory + configValues->software_version + "/calibrations/";
-        configValues->config_files_directory = configValues->base_config_directory + configValues->software_version + "/config/";
-        configValues->definition_files_directory = configValues->base_config_directory + configValues->software_version + "/definitions/";
-        configValues->kernel_files_directory = configValues->base_config_directory + configValues->software_version + "/kernels/";
-        configValues->datalog_files_directory = configValues->base_config_directory + configValues->software_version + "/datalogs/";
-        configValues->syslog_files_directory = configValues->base_config_directory + configValues->software_version + "/syslogs/";
-        configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
-        configValues->menu_file = configValues->config_files_directory + "menu.cfg";
-        configValues->protocols_file = configValues->config_files_directory + "protocols.cfg";
-        configValues->logger_file = configValues->config_files_directory + "logger.cfg";
-        copyConfigFromDirectory.setPath(AppRootPath + "./config");
-        copyKernelsFromDirectory.setPath(AppRootPath + "./kernels");
-    }
-
+    configValues->base_config_directory = user_paths::directoryPath(configValues->app_base_config_directory, QDir::homePath());
+    const QString base = configValues->base_config_directory;
+    configValues->calibration_files_directory = configValues->calibration_files_base_directory = base + "calibrations/";
+    configValues->config_files_directory = configValues->config_files_base_directory = base + "config/";
+    configValues->definition_files_directory = configValues->definition_files_base_directory = base + "definitions/";
+    configValues->kernel_files_directory = configValues->kernel_files_base_directory = base + "kernels/";
+    configValues->datalog_files_directory = configValues->datalog_files_base_directory = base + "datalogs/";
+    configValues->syslog_files_directory = configValues->syslog_files_base_directory = base + "syslogs/";
+    configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
+    configValues->menu_file = QStringLiteral(":/config/menu.cfg");
+    configValues->protocols_file = QStringLiteral(":/config/protocols.cfg");
+    configValues->logger_file = configValues->config_files_directory + "logger.cfg";
     return configValues;
 }
 
 FileActions::ConfigValuesStructure *FileActions::check_config_dirs(ConfigValuesStructure *configValues)
 {
-    QDir currentPath(QDir::currentPath());
-    QStringList isDevPath = currentPath.absolutePath().split("build");
-    //bool isDevFile = false;
-
-    QString AppFilePath = QApplication::applicationFilePath();
-#if defined Q_OS_UNIX
-    QString AppRootPath = AppFilePath.split("usr").at(0);
-    if (AppRootPath.contains("FastECU"))
-        AppRootPath = "/config";
-#elif defined Q_OS_WIN32
-    QString AppRootPath = currentPath.absolutePath();
-#endif
-    //QString filename;
-    QDirIterator it(AppRootPath, QStringList() << "*.*", QDir::Files, QDirIterator::Subdirectories);
-
-    emit LOG_D("App path: " + AppFilePath, true, true);
-    emit LOG_D("App root path: " + AppRootPath, true, true);
-    emit LOG_D("APP DIRECTORY: " + currentPath.absolutePath(), true, true);
-    if(QFileInfo::exists("./build.txt"))
+    const QStringList directories = {configValues->calibration_files_directory,
+        configValues->config_files_directory, configValues->definition_files_directory,
+        configValues->kernel_files_directory, configValues->datalog_files_directory,
+        configValues->syslog_files_directory};
+    for (const QString &directory : directories)
     {
-        //isDevFile = true;
-        emit LOG_D("build.txt found", true, true);
-    }
-
-    emit LOG_D(copyConfigFromDirectory.absolutePath(), true, true);
-    emit LOG_D(copyKernelsFromDirectory.absolutePath(), true, true);
-
-    QStringList directories_sorted;
-    QString latest_config_dir;
-
-    // Check if fastecu directory exists in users home config folder
-    emit LOG_D("Config base dir " + configValues->base_config_directory, true, true);
-    if (!QDir(configValues->base_config_directory).exists()){
-        QDir().mkdir(configValues->base_config_directory);
-    }
-
-    if (isDevPath.length() < 2)
-    {
-        // Check if fastecu earlier version directories exists in fastecu config folder
-        QDir configDir(configValues->base_config_directory);
-        QFileInfoList configDirList = configDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
-        for (int i = 0; i < configDirList.length(); i++){
-            emit LOG_D("Sorted dir by date: " + configDirList.at(i).absoluteFilePath() + " " + configDirList.at(i).lastModified().toString(), true, true);
-        }
-        // Copy latest version directory path
-        if (configDirList.length())
-            latest_config_dir = configDirList.at(0).absoluteFilePath();
-        //else
-        //    latest_config_dir = configDirList.at(configDirList.length() - 1).absoluteFilePath();
-
-        // Check if current fastecu version directory exists in users home config folder
-        if (!QDir(configValues->version_config_directory).exists()){
-            QDir().mkdir(configValues->version_config_directory);
-        }
-    }
-    emit LOG_D("Cal dir: " + configValues->calibration_files_directory, true, true);
-    // Check if fastecu calibration files directory exists
-    if (!QDir(configValues->calibration_files_directory).exists()){
-        QDir().mkdir(configValues->calibration_files_directory);
-    }
-
-    // Check if fastecu config files directory exists
-    if (!QDir(configValues->config_files_directory).exists()){
-        QDir().mkdir(configValues->config_files_directory);
-        // Copy fastecu.cfg from latest previous config
-        LOG_D("Copy " + latest_config_dir + "/config/fastecu.cfg --> " + configValues->config_files_directory + "fastecu.cfg", true, true);
-        QFile configFile(latest_config_dir + "/config/fastecu.cfg");
-        configFile.copy(configValues->config_files_directory + "fastecu.cfg");
-    }
-    QDirIterator configs(":/config/", QDirIterator::Subdirectories);
-    while (configs.hasNext()) {
-        emit LOG_D("Check file: " + configs.next(), true, true);
-        if(!QFileInfo::exists(configValues->config_files_directory + configs.fileName()))
+        if (!QDir().mkpath(directory))
         {
-            emit LOG_D("File: " + configs.fileName() + " doesn't exists, copy file...", true, true);
-            QFile::copy(":/config/" + configs.fileName(), configValues->config_files_directory + configs.fileName());
-            QFile file(configValues->config_files_directory + configs.fileName());
-            file.setPermissions(QFile::ReadUser | QFile::WriteUser);
+            QMessageBox::critical(this, tr("FastECU directories"), tr("Cannot create directory: %1").arg(directory));
+            return nullptr;
         }
     }
-    // Check if fastecu definition files directory exists
-    if (!QDir(configValues->definition_files_directory).exists()){
-        QDir().mkdir(configValues->definition_files_directory);
-    }
+    // Do not copy a template over existing settings. Read the migration source
+    // directly and write the new file atomically after validation/normalization.
+    configValues->config_initial_setup = !user_paths::present(configValues->config_file);
+    const auto source = user_paths::configSource(configValues->config_file,
+        configValues->base_config_directory, configValues->software_version, user_paths::legacyRoots(),
+        user_paths::portableProfile(QCoreApplication::applicationDirPath()));
+    configValues->config_source_file = source.file;
+    configValues->config_moved_from = source.movedFrom;
+    emit LOG_D("Config base dir: " + configValues->base_config_directory, true, true);
+    emit LOG_D("Config source: " + source.file, true, true);
 
-    // Check if fastecu kernel files directory exists
-    if (!QDir(configValues->kernel_files_directory).exists()){
-        QDir().mkdir(configValues->kernel_files_directory);
-    }
-    QDirIterator kernels(":/kernels/", QDirIterator::Subdirectories);
-    while (kernels.hasNext()) {
-        emit LOG_D("Check file: " + kernels.next(), true, true);
-        if(!QFileInfo::exists(configValues->kernel_files_directory + kernels.fileName()))
-        {
-            emit LOG_D("File: " + kernels.fileName() + " doesn't exists, copy file...", true, true);
-            QFile::copy(":/kernels/" + kernels.fileName(), configValues->kernel_files_directory + kernels.fileName());
-            QFile file(configValues->kernel_files_directory + kernels.fileName());
-            file.setPermissions(QFile::ReadUser | QFile::WriteUser);
-        }
-    }
-
-    // Check if fastecu datalog files directory exists
-    if (!QDir(configValues->datalog_files_directory).exists()){
-        QDir().mkdir(configValues->datalog_files_directory);
-    }
-
-    // Check if fastecu syslog files directory exists
+    // Keep the existing system-log retention policy in the new location only.
     QDir syslog_dir(configValues->syslog_files_directory);
-    if (!QDir(configValues->syslog_files_directory).exists()){
-        QDir().mkdir(configValues->syslog_files_directory);
-    }
-    if (QDir(configValues->syslog_files_directory).exists())
+    const QFileInfoList logs = syslog_dir.entryInfoList(QStringList() << "log_fastecu_*.txt", QDir::Files, QDir::Time);
+    for (int i = 20; i < logs.length(); ++i)
+        syslog_dir.remove(logs.at(i).fileName());
+    return configValues;
+}
+
+bool FileActions::install_logger_config(ConfigValuesStructure *configValues)
+{
+    // Unlike the protocol catalog, logger.cfg contains mutable per-ECU choices.
+    // Migrate it from the same profile as fastecu.cfg, not an unrelated version.
+    if (!user_paths::present(configValues->logger_file))
     {
-        qDebug() << "Check syslog file count";
-        QFileInfoList syslog_dir_list = syslog_dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
-        qDebug() << "Syslog files count:" << syslog_dir_list.length();
-        for (int i = 20; i < syslog_dir_list.length(); i++){
-            qDebug() << "Sorted dir by date:" << syslog_dir_list.at(i).absoluteFilePath() << syslog_dir_list.at(i).lastModified();
-            syslog_dir.remove(syslog_dir_list.at(i).absoluteFilePath());
+        const QString previous = configValues->config_source_file.startsWith(":/") ? QString()
+            : QDir(QFileInfo(configValues->config_source_file).absolutePath()).filePath("logger.cfg");
+        const QString loggerSource = !previous.isEmpty() && user_paths::present(previous)
+            ? previous : QStringLiteral(":/config/logger.cfg");
+        if (!QFile::copy(loggerSource, configValues->logger_file))
+        {
+            QMessageBox::critical(this, tr("FastECU directories"), tr("Cannot install logger settings: %1").arg(configValues->logger_file));
+            return false;
+        }
+        if (!QFile::setPermissions(configValues->logger_file, QFile::ReadUser | QFile::WriteUser))
+        {
+            QFile::remove(configValues->logger_file);
+            QMessageBox::critical(this, tr("FastECU directories"), tr("Cannot make logger settings writable: %1").arg(configValues->logger_file));
+            return false;
         }
     }
+    return true;
+}
 
-    return configValues;
+static void normalizeConfigPaths(FileActions::ConfigValuesStructure *configValues,
+                                 const QString &sourceBase, const QString &movedFrom = QString())
+{
+    const QString targetBase = configValues->base_config_directory;
+    configValues->calibration_files_directory = user_paths::dataDirectory(configValues->calibration_files_directory, sourceBase, targetBase, "calibrations", movedFrom);
+    configValues->datalog_files_directory = user_paths::dataDirectory(configValues->datalog_files_directory, sourceBase, targetBase, "datalogs", movedFrom);
+    configValues->ecuflash_definition_files_directory = user_paths::directoryPath(
+        user_paths::importedPath(configValues->ecuflash_definition_files_directory, sourceBase, movedFrom), sourceBase);
+    configValues->romraider_logger_definition_file = user_paths::importedPath(configValues->romraider_logger_definition_file, sourceBase, movedFrom);
+    for (QString &file : configValues->romraider_definition_files)
+        file = user_paths::importedPath(file, sourceBase, movedFrom);
+    for (QString &file : configValues->calibration_files)
+        file = user_paths::importedPath(file, sourceBase, movedFrom);
+    configValues->romraider_definition_files.removeAll(QString());
+    configValues->calibration_files.removeAll(QString());
 }
 
 bool FileActions::copy_directory_files(const QString &source_dir, const QString &target_dir, bool cover_file_if_exist)
@@ -233,21 +140,41 @@ bool FileActions::copy_directory_files(const QString &source_dir, const QString 
     return true;
 }
 
+void FileActions::configure_ecuflash_on_first_run(ConfigValuesStructure *configValues)
+{
+    if (configValues->config_initial_setup && configValues->ecuflash_definition_files_directory.isEmpty())
+    {
+        const QString detected = user_paths::installedEcuFlash();
+        if (!detected.isEmpty())
+        {
+            configValues->ecuflash_definition_files_directory = detected;
+            configValues->use_ecuflash_definitions = "enabled";
+            if (configValues->use_romraider_definitions != "enabled" || configValues->romraider_definition_files.isEmpty())
+                configValues->primary_definition_base = "ecuflash";
+            emit LOG_I("Detected EcuFlash definitions: " + detected, true, true);
+        }
+    }
+}
+
 FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesStructure *configValues)
 {
-    //ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
+    const QString source = configValues->config_source_file.isEmpty() ? configValues->config_file : configValues->config_source_file;
+    QFile file(source);
     QDomDocument xmlBOM;
-    QFile file(configValues->config_file);
-    emit LOG_D("Looking config file from: " + configValues->config_file, true, true);
-    if (!file.open(QIODevice::ReadOnly ))
+    if (!file.open(QIODevice::ReadOnly) || !xmlBOM.setContent(&file) ||
+        xmlBOM.documentElement().tagName() != "config" ||
+        xmlBOM.documentElement().attribute("name") != "FastECU" ||
+        xmlBOM.documentElement().firstChildElement().tagName() != "software_settings" ||
+        !file.seek(0))
     {
-        QMessageBox::warning(this, tr("Config file"), "Unable to open application config file '" + file.fileName() + "' for reading");
-        return configValues;
+        configValues->config_write_allowed = false;
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot read valid settings from %1. The original file will not be overwritten.").arg(source));
+        return nullptr;
     }
-
-    QXmlStreamReader reader;
-    reader.setDevice(&file);
+    QXmlStreamReader reader(&file);
+    bool canonicalDatalog = false;
+    configValues->calibration_files.clear();
+    configValues->romraider_definition_files.clear();
 
     if (reader.readNextStartElement())
     {
@@ -291,6 +218,24 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                                     reader.skipCurrentElement();
                             }
                             emit LOG_D("Serial port: " + configValues->serial_port, true, true);
+                        }
+                        else if (reader.name() == QStringLiteral("setting") &&
+                                 (reader.attributes().value("name") == QStringLiteral("theme") ||
+                                  reader.attributes().value("name") == QStringLiteral("table_palette")))
+                        {
+                            const bool theme = reader.attributes().value("name") == QStringLiteral("theme");
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name() == QStringLiteral("value"))
+                                {
+                                    const QString value = reader.attributes().value("data").toString();
+                                    if (theme)
+                                        configValues->theme = appearance::themeName(value);
+                                    else
+                                        configValues->table_palette = appearance::tablePaletteName(value);
+                                }
+                                reader.skipCurrentElement();
+                            }
                         }
                         else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "serial_port")
                         {
@@ -398,18 +343,7 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                             {
                                 if (reader.name().toUtf8() == "value")
                                 {
-                                    QString cal_dir = reader.attributes().value("data").toString();
-                                    // A relative path (the shipped default is "calibrations/") would be
-                                    // resolved against the process working directory; resolve it against
-                                    // the FastECU config directory instead.
-                                    if (cal_dir.length() && QDir::isRelativePath(cal_dir))
-                                    {
-                                        cal_dir = QDir(configValues->version_config_directory).absoluteFilePath(cal_dir);
-                                        if (!cal_dir.endsWith("/"))
-                                            cal_dir.append("/");
-                                    }
-                                    if (cal_dir.length())
-                                        configValues->calibration_files_directory = cal_dir;
+                                    configValues->calibration_files_directory = reader.attributes().value("data").toString();
                                     reader.skipCurrentElement();
                                 }
                                 else
@@ -505,19 +439,18 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                             emit LOG_D("Kernel files directory: " + configValues->kernel_files_directory;
                         }
 */
-                        else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "datalog_files_directory")
+                        else if (reader.name() == QStringLiteral("setting") &&
+                                 (reader.attributes().value("name") == QStringLiteral("datalog_files_directory") ||
+                                  reader.attributes().value("name") == QStringLiteral("logfiles_directory")))
                         {
-                            while(reader.readNextStartElement())
+                            const bool canonical = reader.attributes().value("name") == QStringLiteral("datalog_files_directory");
+                            while (reader.readNextStartElement())
                             {
-                                if (reader.name().toUtf8() == "value")
-                                {
+                                if (reader.name() == QStringLiteral("value") && (canonical || !canonicalDatalog))
                                     configValues->datalog_files_directory = reader.attributes().value("data").toString();
-                                    reader.skipCurrentElement();
-                                }
-                                else
-                                    reader.skipCurrentElement();
+                                reader.skipCurrentElement();
                             }
-                            emit LOG_D("Logfiles firectory: " + configValues->datalog_files_directory, true, true);
+                            canonicalDatalog = canonicalDatalog || canonical;
                         }
                         else
                             reader.skipCurrentElement();
@@ -526,34 +459,40 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
             }
         }
     }
+    if (reader.hasError())
+    {
+        configValues->config_write_allowed = false;
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot read valid settings from %1. The original file will not be overwritten.").arg(source));
+        return nullptr;
+    }
     file.close();
-
-    save_config_file(configValues);
-
+    // Relative paths from old settings refer to the profile they came from.
+    const QString sourceBase = user_paths::sourceRoot(source, configValues->base_config_directory);
+    normalizeConfigPaths(configValues, sourceBase, configValues->config_moved_from);
+    configure_ecuflash_on_first_run(configValues);
+    if (!install_logger_config(configValues) || !save_config_file(configValues))
+        return nullptr;
+    configValues->config_source_file = configValues->config_file;
+    configValues->config_moved_from.clear();
+    configValues->config_initial_setup = false;
     return configValues;
 }
 
 FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::ConfigValuesStructure *configValues)
 {
-    //ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
-    QFile file(configValues->config_file);
-    if (!file.open(QIODevice::ReadWrite)) {
-        QMessageBox::warning(this, tr("Config file"), "Unable to open config file '" + file.fileName() + "' for writing");
-        return 0;
+    if (!configValues->config_write_allowed)
+    {
+        emit LOG_W("Settings not saved: original configuration could not be read safely", true, true);
+        return nullptr;
     }
-
-    if (!configValues->calibration_files_directory.endsWith("/") && !configValues->calibration_files_directory.endsWith("\\") && configValues->calibration_files_directory.length())
-        configValues->calibration_files_directory.append("/");
-    if (!configValues->ecuflash_definition_files_directory.endsWith("/") && !configValues->ecuflash_definition_files_directory.endsWith("\\") && configValues->ecuflash_definition_files_directory.length())
-        configValues->ecuflash_definition_files_directory.append("/");
-    if (!configValues->datalog_files_directory.endsWith("/") && !configValues->datalog_files_directory.endsWith("\\") && configValues->datalog_files_directory.length())
-        configValues->datalog_files_directory.append("/");
-    if (!configValues->syslog_files_directory.endsWith("/") && !configValues->syslog_files_directory.endsWith("\\") && configValues->syslog_files_directory.length())
-        configValues->syslog_files_directory.append("/");
-
+    normalizeConfigPaths(configValues, configValues->base_config_directory);
+    QSaveFile file(configValues->config_file);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot write settings to %1: %2").arg(configValues->config_file, file.errorString()));
+        return nullptr;
+    }
     QXmlStreamWriter stream(&file);
-    file.resize(0);
     stream.setAutoFormatting(true);
     stream.writeStartDocument();
     stream.writeStartElement("config");
@@ -575,6 +514,20 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeAttribute("name", "toolbar_iconsize");
     stream.writeStartElement("value");
     stream.writeAttribute("data", configValues->toolbar_iconsize);
+    stream.writeEndElement();
+    stream.writeEndElement();
+
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "theme");
+    stream.writeStartElement("value");
+    stream.writeAttribute("data", configValues->theme);
+    stream.writeEndElement();
+    stream.writeEndElement();
+
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "table_palette");
+    stream.writeStartElement("value");
+    stream.writeAttribute("data", configValues->table_palette);
     stream.writeEndElement();
     stream.writeEndElement();
 
@@ -683,7 +636,7 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
 */
     stream.writeStartElement("setting");
-    stream.writeAttribute("name", "logfiles_directory");
+    stream.writeAttribute("name", "datalog_files_directory");
     stream.writeStartElement("value");
     stream.writeAttribute("data", configValues->datalog_files_directory);
     stream.writeEndElement();
@@ -693,9 +646,12 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
     stream.writeEndDocument();
 
-    file.close();
-
-    return 0;
+    if (stream.hasError() || !file.commit())
+    {
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot save settings to %1: %2").arg(configValues->config_file, file.errorString()));
+        return nullptr;
+    }
+    return configValues;
 }
 
 FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions::ConfigValuesStructure *configValues)
@@ -728,7 +684,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
     QStringList flash_protocol_protocol_name;
 
     QFile file(filename);
-    if(!file.open(QFile::ReadWrite | QFile::Text)) {
+    if(!file.open(QFile::ReadOnly | QFile::Text)) {
         QMessageBox::warning(this, tr("Protocols file"), "Unable to open protocols file '" + file.fileName() + "' for reading");
         return NULL;
     }
@@ -959,11 +915,18 @@ FileActions::LogValuesStructure *FileActions::read_logger_conf(FileActions::LogV
     emit LOG_D("Looking for ECU ID: " + ecu_id + " in logger def file: " + configValues->logger_file, true, true);
 
     QFile file(filename);
-    if(!file.open(QFile::ReadWrite | QFile::Text)) {
+    if (!file.open(QFile::ReadOnly | QFile::Text)) {
         QMessageBox::warning(this, tr("Logger file"), "Unable to open logger config file '" + file.fileName() + "' for reading");
         return NULL;
     }
-    xmlBOM.setContent(&file);
+    if (!xmlBOM.setContent(&file) || xmlBOM.documentElement().tagName() != "config" ||
+        xmlBOM.documentElement().firstChildElement().tagName() != "logger")
+    {
+        QMessageBox::warning(this, tr("Logger file"), tr("Invalid logger settings in %1. The file will not be overwritten.").arg(filename));
+        return nullptr;
+    }
+    file.close();
+    bool changed = modify;
 
     if (!modify)
     {
@@ -1143,21 +1106,19 @@ FileActions::LogValuesStructure *FileActions::read_logger_conf(FileActions::LogV
                 parameter.setAttribute("id", logValues->lower_panel_switch_id.at(i));
                 parameter.setAttribute("name", "");
             }
-            //emit LOG_D("Saving log parameters", true, true);
-            file.resize(0);
-            QTextStream output(&file);
-            xmlBOM.save(output, 4);
-            file.close();
+            changed = true;
         }
     }
-    if (modify)
+    if (changed)
     {
-        file.resize(0);
-        QTextStream output(&file);
-        xmlBOM.save(output, 4);
-        //output << xmlBOM.toString();
+        QSaveFile output(filename);
+        const QByteArray data = xmlBOM.toByteArray(4);
+        if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() || !output.commit())
+        {
+            QMessageBox::warning(this, tr("Logger file"), tr("Cannot save logger settings to %1: %2").arg(filename, output.errorString()));
+            return nullptr;
+        }
     }
-    file.close();
 
     return logValues;
 }
@@ -1600,8 +1561,18 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
 */
         TagType = TagType.nextSibling().toElement();
     }
-    //connect(mapper, SIGNAL(mapped(QString)), this, SLOT(menuActionTriggered(QString)));
-
+    // Add the comparison action if it is absent from the bundled menu.
+    if (!findChild<QAction *>(QStringLiteral("compare_rom"))) {
+        for (auto *entry : menubar->actions()) {
+            if (!entry->menu() || entry->text().remove('&') != QStringLiteral("File")) continue;
+            auto *action = new QAction(tr("Compare ROM"), this);
+            action->setObjectName(QStringLiteral("compare_rom"));
+            entry->menu()->addAction(action);
+            mapper->setMapping(action, action->objectName());
+            connect(action, SIGNAL(triggered(bool)), mapper, SLOT(map()));
+            break;
+        }
+    }
     return mapper;
 }
 

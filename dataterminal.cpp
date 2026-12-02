@@ -1,4 +1,6 @@
 #include "dataterminal.h"
+#include "window_fit.h"
+#include <QVBoxLayout>
 #include "serial_port_actions.h"
 #include "file_actions.h"
 #include "ui_data_terminal.h"
@@ -27,6 +29,12 @@ DataTerminal::DataTerminal(SerialPortActions *serial, QWidget *parent)
     : QDialog(parent), serial(serial), ui(new Ui::DataTerminalWindow)
 {
     ui->setupUi(this);
+    auto *content = new QWidget;
+    content->setLayout(ui->verticalLayout);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0,0,0,0);
+    outer->addWidget(WindowFit::scrollable(content));
+    WindowFit::attach(this);
     saved = {serial->get_is_can_connection(), serial->get_is_iso15765_connection(),
              serial->get_is_iso14230_connection(), serial->get_is_29_bit_id(),
              serial->get_add_ssm_header(), serial->get_add_iso9141_header(),

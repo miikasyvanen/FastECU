@@ -7,11 +7,11 @@
     <x>0</x>
     <y>0</y>
     <width>374</width>
-    <height>754</height>
+    <height>790</height>
    </rect>
   </property>
   <property name="windowTitle">
-   <string>QHexEdit - Options</string>
+   <string>HEX Editor - Options</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>
@@ -37,7 +37,7 @@
       <item row="2" column="0">
        <widget class="QCheckBox" name="cbHighlighting">
         <property name="text">
-         <string>Higlighting</string>
+         <string>Highlighting</string>
         </property>
        </widget>
       </item>
@@ -349,7 +349,7 @@
          <number>1</number>
         </property>
         <property name="maximum">
-         <number>6</number>
+         <number>8</number>
         </property>
         <property name="value">
          <number>4</number>
@@ -383,6 +383,26 @@
         <property name="value">
          <number>16</number>
         </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QGroupBox" name="gbTableArea">
+     <property name="title">
+      <string>Table Area</string>
+     </property>
+     <layout class="QGridLayout" name="tableAreaLayout">
+      <item row="0" column="0">
+       <widget class="QPushButton" name="pbTableFont">
+        <property name="text"><string>Table Font</string></property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QLineEdit" name="leTableFont">
+        <property name="readOnly"><bool>true</bool></property>
+        <property name="text"><string>123.456</string></property>
        </widget>
       </item>
      </layout>

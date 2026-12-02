@@ -1,4 +1,7 @@
 #include "settings.h"
+#include "appearance.h"
+#include <QComboBox>
+#include <QFormLayout>
 #include "ui_settings.h"
 
 Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *parent)
@@ -10,10 +13,11 @@ Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *pa
     this->configValues = configValues;
 
     ui->list_widget->setViewMode(QListView::IconMode);
-    //ui->list_widget->setIconSize(QSize(96, 84));
+    ui->list_widget->setFlow(QListView::TopToBottom);
+    ui->list_widget->setWrapping(false);
     ui->list_widget->setMovement(QListView::Static);
-    ui->list_widget->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
-    //ui->list_widget->setFixedWidth(160);
+    ui->list_widget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    ui->list_widget->setFixedWidth(112);
     ui->list_widget->setSpacing(10);
 
     ui->dir_page->setLayout(create_files_config_page(configValues));
@@ -23,6 +27,8 @@ Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *pa
     //connect(ui->save_button, SIGNAL (clicked()), this, SLOT (save_config_file()));
 
     connect(ui->close_button, SIGNAL (clicked()), this, SLOT (close()));
+
+    connect(this, &QDialog::finished, this, &Settings::save_config_file);
 
     create_list_icons();
     ui->list_widget->setCurrentRow(0);
@@ -35,26 +41,21 @@ Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *pa
 
 Settings::~Settings()
 {
-    qDebug() << "Save config file before exit, bye bye!";
-    save_config_file();
-
     delete ui;
-}
-
-void Settings::closeEvent(QCloseEvent *bar)
-{
-    Q_UNUSED(bar)
-    qDebug() << "Save config file before exit, bye bye!";
-    save_config_file();
 }
 
 int Settings::save_config_file()
 {
-    qDebug() << "Save config file";
-    fileActions = new FileActions();
-    fileActions->save_config_file(configValues);
-    qDebug() << "Config file saved";
-
+    configValues->ecuflash_definition_files_directory = ecuflash_def_dir_lineedit->text();
+    configValues->romraider_logger_definition_file = romraider_logger_file_lineedit->text();
+    configValues->calibration_files_directory = ecu_cal_dir_lineedit->text();
+    configValues->datalog_files_directory = log_files_dir_lineedit->text();
+    FileActions fileActions(this);
+    if (!fileActions.save_config_file(configValues))
+    {
+        qWarning() << "FastECU settings were not saved";
+        return 1;
+    }
     return 0;
 }
 
@@ -208,6 +209,26 @@ QVBoxLayout *Settings::create_ui_config_page(FileActions::ConfigValuesStructure 
     toolbar_group->setLayout(toolbar_layout);
 
     QVBoxLayout *ui_config_layout = new QVBoxLayout;
+    QGroupBox *appearance_group = new QGroupBox(tr("Appearance"));
+    QFormLayout *appearance_layout = new QFormLayout(appearance_group);
+    QComboBox *theme = new QComboBox(appearance_group);
+    theme->setObjectName("applicationTheme");
+    theme->addItem(tr("System (default)"), QStringLiteral("system"));
+    theme->addItem(tr("Light"), QStringLiteral("light"));
+    theme->addItem(tr("Dark"), QStringLiteral("dark"));
+    theme->setCurrentIndex(theme->findData(appearance::themeName(configValues->theme)));
+    connect(theme, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [configValues, theme](int) { configValues->theme = theme->currentData().toString(); });
+    QComboBox *palette = new QComboBox(appearance_group);
+    palette->setObjectName("tablePalette");
+    palette->addItem(tr("Default"), QStringLiteral("default"));
+    palette->addItem(tr("Clouds"), QStringLiteral("clouds"));
+    palette->setCurrentIndex(palette->findData(appearance::tablePaletteName(configValues->table_palette)));
+    connect(palette, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [configValues, palette](int) { configValues->table_palette = palette->currentData().toString(); });
+    appearance_layout->addRow(tr("Theme:"), theme);
+    appearance_layout->addRow(tr("Table palette:"), palette);
+    ui_config_layout->addWidget(appearance_group);
     ui_config_layout->addWidget(toolbar_group);
     ui_config_layout->addStretch(1);
 
@@ -301,7 +322,7 @@ void Settings::set_romraider_logger_file()
         file_dir.append(def_file_dir);
     }
     else
-        file_dir.append("./");
+        file_dir.append(configValues->definition_files_directory);
     QString filename = QFileDialog::getOpenFileName(this, tr("Add RomRaider logger file"), file_dir, tr("RomRaider logger file (*.xml)"));
     qDebug() << "Filename:" << filename;
     if (!filename.isEmpty())
@@ -366,7 +387,7 @@ void Settings::add_definition_files()
         file_dir.append(def_file_dir);
     }
     else
-        file_dir.append("./");
+        file_dir.append(configValues->definition_files_directory);
     QString filename = QFileDialog::getOpenFileName(this, tr("Add RomRaider definition file"), file_dir, tr("RomRaider definition file (*.xml)"));
 
     if (!filename.isEmpty()){
