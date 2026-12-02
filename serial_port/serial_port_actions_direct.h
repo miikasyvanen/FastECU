@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QByteArray>
+#include <QMap>
 #include <QComboBox>
 #include <QDebug>
 #include <QElapsedTimer>
@@ -110,6 +111,10 @@ public:
     uint32_t can_destination_address = 0;
     uint32_t iso15765_source_address = 0;
     uint32_t iso15765_destination_address = 0;
+    // The J2534 result of the last write_j2534_data (STATUS_SUCCESS / STATUS_ERROR) and why it failed; a module reads it through
+    // SerialPortActions::last_write_ok() right after write_serial_data_echo_check, whose own return value carries nothing.
+    int last_write_status = 0;
+    QString last_write_error;
 
 #define SERIAL_P1_MIN   0x00 // J2534 says this may not be changed
 #define SERIAL_P1_MAX   0x01
@@ -158,6 +163,13 @@ public:
     int set_j2534_ioctl(unsigned long parameter, int value);
 
     bool get_is_tx_done();
+    bool responsive_j2534_wait_enabled() const { return responsive_j2534_reads; }
+    bool set_responsive_j2534_reads(bool enabled)
+    {
+        const bool previous = responsive_j2534_reads;
+        responsive_j2534_reads = enabled;
+        return previous;
+    }
 
 private:
 #ifndef ARRAYSIZE
@@ -185,6 +197,10 @@ private:
     int unset_j2534_can();
     unsigned long can_id_flag();
     int set_j2534_can_filters();
+    int start_iso15765_flow_filter(uint32_t source_address, uint32_t destination_address);
+    int ensure_iso15765_flow_filter();
+    // The ISO15765 flow control filters set on the channel: answer id (destination) -> request id (source)
+    QMap<uint32_t, uint32_t> iso15765_flow_filters;
     int set_j2534_can_timings();
     int set_j2534_iso9141(long *connectionStatus = nullptr);
     int set_j2534_iso9141_filters();
@@ -252,12 +268,13 @@ private:
     QByteArray append_iso14230_header(QByteArray output);
     int write_j2534_data(QByteArray output);
     QByteArray read_j2534_data(unsigned long timeout);
+    bool responsive_j2534_reads = false;
+    bool j2534_read_active = false;
     QString parse_message_to_hex(QByteArray received);
 
 #ifdef WIN32
     QMap<QString, QString> getAllJ2534DriversNames();
 #endif
-    QStringList check_j2534_devices(QMap<QString, QString> installed_drivers);
 
 private slots:
 

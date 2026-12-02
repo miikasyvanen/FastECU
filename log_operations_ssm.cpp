@@ -32,6 +32,8 @@ void MainWindow::canbus_listener()
 
 bool MainWindow::ecu_init()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return ecu_init_complete;
     if (serial->is_serial_port_open())
     {
         if (!ecu_init_complete)
@@ -291,6 +293,8 @@ void MainWindow::ssm_can_init()
 
 void MainWindow::log_ssm_values()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     if (terminal_active || terminal_requested || log_send_active || logparams_read_active || logging_request_active) return;
     send_log_request();
     queue_terminal_handover();
@@ -354,6 +358,8 @@ void MainWindow::send_log_request()
 
 void MainWindow::read_log_serial_data()
 {
+    if (serial->responsive_j2534_wait_enabled())
+        return;
     QByteArray received;
 
     if (!terminal_active && !terminal_requested && !log_send_active && !logparams_read_active)

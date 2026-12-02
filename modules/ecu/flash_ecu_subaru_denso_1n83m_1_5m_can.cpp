@@ -1,4 +1,6 @@
 #include "flash_ecu_subaru_denso_1n83m_1_5m_can.h"
+#include "../read_page_check.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 FlashEcuSubaruDenso1N83M_1_5MCan::FlashEcuSubaruDenso1N83M_1_5MCan(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
@@ -982,7 +984,7 @@ int FlashEcuSubaruDenso1N83M_1_5MCan::read_memory(uint32_t start_addr, uint32_t 
         //emit LOG_I("Send msg: " + parse_message_to_hex(output), true, true);
         serial->write_serial_data_echo_check(output);
 
-        received = serial->read_serial_data(2000);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(2000), 2000);
         //emit LOG_I("Received msg: " + parse_message_to_hex(received), true, true);
 
         if (received.length() > 4)
@@ -1001,6 +1003,12 @@ int FlashEcuSubaruDenso1N83M_1_5MCan::read_memory(uint32_t start_addr, uint32_t 
             return STATUS_ERROR;
         }
         pagedata.clear();
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
         pagedata = received.remove(0, 5);
 
         //emit LOG_I("Received pagedata: " + parse_message_to_hex(pagedata), true, true);
@@ -1233,24 +1241,23 @@ int FlashEcuSubaruDenso1N83M_1_5MCan::reflash_block(const uint8_t *newdata, cons
             output[i + 9] = (uint8_t)(newdata[i + blockaddr - fdt->fblocks[0].start] & 0xFF);
         }
 
-        serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(receive_timeout);
-        
-
-        if (received.length() > 4)
+        // Every page is acknowledged or sent again; three failed tries in a row stop the write (page_write_retry.h).
         {
-            if ((uint8_t)received.at(3) != 0xE8 || (uint8_t)received.at(4) != 0xF6)
+            PageWriteRetry::Options o;
+            o.sid = 0xB6;
+            o.address = blockaddr;
+            o.answer_ms = receive_timeout;
+            o.unit = "ECU";
+            o.ignore = [](const QByteArray &r) { return r.length() > 4 && (uint8_t)r.at(3) != 0xE8; };
+            QString error = PageWriteRetry::write_page(
+                [&]() { serial->write_serial_data_echo_check(output); },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
             {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-                
+                emit LOG_E(error, true, true);
                 return STATUS_ERROR;
             }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-            
-            return STATUS_ERROR;
         }
 
         float pleft = (float)blockctr / (float)maxblocks * 100;

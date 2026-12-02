@@ -34,6 +34,22 @@ public:
     ~SerialPortActions();
 
     bool isDirectConnection(void);
+    bool responsive_j2534_wait_enabled();
+
+    // Only the owning diagnostic dialog opts in; restore the previous policy
+    // even on early return. Remote and Linux transports retain their behavior.
+    class ResponsiveJ2534Wait
+    {
+    public:
+        explicit ResponsiveJ2534Wait(SerialPortActions &owner)
+            : owner(owner), previous(owner.set_responsive_j2534_reads(true)) {}
+        ~ResponsiveJ2534Wait() { owner.set_responsive_j2534_reads(previous); }
+        ResponsiveJ2534Wait(const ResponsiveJ2534Wait &) = delete;
+        ResponsiveJ2534Wait &operator=(const ResponsiveJ2534Wait &) = delete;
+    private:
+        SerialPortActions &owner;
+        const bool previous;
+    };
 
     bool get_serialPortAvailable();
     bool set_serialPortAvailable(bool value);
@@ -138,6 +154,9 @@ public:
     bool     set_iso15765_source_address(uint32_t value);
     uint32_t get_iso15765_destination_address();
     bool     set_iso15765_destination_address(uint32_t value);
+    // false when the adapter refused the last J2534 send (direct connection only; a remote connection cannot tell and says true)
+    bool     last_write_ok();
+    QString  last_write_error();
 
     bool     set_kline_timings(uint32_t parameter, int value);
 
@@ -228,6 +247,7 @@ private:
     void sendAutoDiscoveryMessage();
     void delay(int timeout);
 
+    bool set_responsive_j2534_reads(bool enabled);
     QAtomicInteger<bool> is_read_vbatt = false;
     QAtomicInteger<bool> is_comm_busy = false;
     // Same-thread reentrancy guard for checked operations, not a global session lease.
