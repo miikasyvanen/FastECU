@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_denso_sh72543_can_diesel.h"
+#include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
@@ -971,7 +972,7 @@ int FlashEcuSubaruDensoSH72543CanDiesel::read_memory(uint32_t start_addr, uint32
 
         serial->write_serial_data_echo_check(output);
 
-        received = serial->read_serial_data(2000);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(2000), 2000);
 
         if (received.length() > 4)
         {
@@ -989,6 +990,12 @@ int FlashEcuSubaruDensoSH72543CanDiesel::read_memory(uint32_t start_addr, uint32
             return STATUS_ERROR;
         }
         pagedata.clear();
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
         pagedata = received.remove(0, 5);
 
         //emit LOG_I("Received pagedata: " + parse_message_to_hex(pagedata), true, true);

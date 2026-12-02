@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_denso_sh72531_can.h"
+#include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
@@ -979,7 +980,7 @@ int FlashEcuSubaruDensoSH72531Can::read_memory(uint32_t start_addr, uint32_t len
         //emit LOG_I("Sent: " + parse_message_to_hex(output), true, true);
         serial->write_serial_data_echo_check(output);
 
-        received = serial->read_serial_data(serial_read_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_timeout), serial_read_timeout);
         //emit LOG_I("Response: " + parse_message_to_hex(received), true, true);
 
         if (received.length() > 4)
@@ -998,6 +999,12 @@ int FlashEcuSubaruDensoSH72531Can::read_memory(uint32_t start_addr, uint32_t len
             return STATUS_ERROR;
         }
         pagedata.clear();
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
         pagedata = received.remove(0, 5);
 
         //emit LOG_I("Received pagedata: " + parse_message_to_hex(pagedata), true, true);

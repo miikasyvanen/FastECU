@@ -1,4 +1,5 @@
 #include "flash_tcu_cvt_subaru_mitsu_mh8104_can.h"
+#include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
@@ -511,13 +512,20 @@ int FlashTcuCvtSubaruMitsuMH8104Can::read_mem_subaru_tcu_mitsu_can(uint32_t star
         serial->write_serial_data_echo_check(output);
         //qDebug() << "0xB7 message sent to kernel to dump 256 bytes";
         delay(50);
-        received = serial->read_serial_data(200);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(200), 200);
         //qDebug() << "Response to 0xB7 (dump mem) message:" << parse_message_to_hex(received);
         send_log_window_message("Received msg: " + parse_message_to_hex(received), true, true);
-        if ((uint8_t)received.at(4) != 0xF7)
+        // F7 and the whole page, or the read stops (a failed page used to be logged and appended anyway; an empty answer crashed at(4))
+        if (received.length() <= 4 || (uint8_t)received.at(4) != 0xF7)
         {
-            send_log_window_message("Page data request failed!", true, true);
-            //return STATUS_ERROR;
+            emit LOG_E(QString("Reading 0x%1: ").arg(addr, 0, 16) + (received.length() <= 4 ? QString("no answer from TCU") : "wrong response from TCU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1))), true, true);
+            return STATUS_ERROR;
+        }
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
         }
 
         pagedata.clear();

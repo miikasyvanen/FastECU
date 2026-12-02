@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_hitachi_sh72543r_can.h"
+#include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
@@ -549,19 +550,29 @@ int FlashEcuSubaruHitachiSH72543rCan::read_mem(uint32_t start_addr, uint32_t len
 
         
         serial->write_serial_data_echo_check(output);
-        received = serial->read_serial_data(serial_read_timeout);
-        
-//        if ((uint8_t)received.at(3) != 0xE8)
-//        {
-//            emit LOG_I("Page data request failed!", true, true);
-//            return STATUS_ERROR;
-//        }
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_timeout), serial_read_timeout);
+
+        // The answer must be 63 and the whole page: an empty or short one used to be appended as it came, shifting the rest of the ROM
+        if (received.length() <= 4)
+        {
+            emit LOG_E(QString("Reading 0x%1: no answer from ECU").arg(addr, 0, 16), true, true);
+            return STATUS_ERROR;
+        }
+        if ((uint8_t)received.at(4) != 0x63)
+        {
+            emit LOG_E(QString("Reading 0x%1: wrong response from ECU: ").arg(addr, 0, 16) + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            return STATUS_ERROR;
+        }
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
 
         pagedata.clear();
-        if (received.length() > 4)
-            pagedata = received.remove(0, 5);
+        pagedata = received.remove(0, 5);
 
-        emit LOG_I("Received pagedata: " + parse_message_to_hex(pagedata), true, true);
         mapdata.append(pagedata);
 
         // don't count skipped first bytes //

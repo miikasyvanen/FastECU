@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_hitachi_m32r_can.h"
+#include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
@@ -935,7 +936,7 @@ int FlashEcuSubaruHitachiM32rCan::read_mem(uint32_t start_addr, uint32_t length)
         output[7] = (uint8_t)(addr & 0xFF);
         serial->write_serial_data_echo_check(output);
         
-        received = serial->read_serial_data(serial_read_short_timeout);
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(serial_read_short_timeout), serial_read_short_timeout);
         
         if (received.length() > 4)
         {
@@ -953,6 +954,12 @@ int FlashEcuSubaruHitachiM32rCan::read_mem(uint32_t start_addr, uint32_t length)
             return STATUS_ERROR;
         }
         pagedata.clear();
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize), addr);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
+        }
         received.remove(0, 5);
         received = decrypt_payload(received, received.length());
         //emit LOG_D("Decrypted response: " + parse_message_to_hex(received), true, true);

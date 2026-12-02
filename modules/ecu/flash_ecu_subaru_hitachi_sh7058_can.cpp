@@ -1,4 +1,5 @@
 #include "flash_ecu_subaru_hitachi_sh7058_can.h"
+#include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
@@ -931,12 +932,21 @@ int FlashEcuSubaruHitachiSH7058Can::read_mem_subaru_ecu_hitachi_can(uint32_t sta
         serial->write_serial_data_echo_check(output);
 //        delay(50);
 //        received = serial->read_serial_data(200);
-        received = serial->read_serial_data(5000);
-        
-        if ((uint8_t)received.at(4) != 0xE0)
+        received = ReadPageCheck::past_pending([&](int ms) { return serial->read_serial_data(ms); }, serial->read_serial_data(5000), 5000);
+
+        // E0, the whole page and a right checksum byte, or the read stops (a failed page used to be logged and appended anyway)
+        if (received.length() <= 4 || (uint8_t)received.at(4) != 0xE0)
         {
-            emit LOG_I("Page data request failed!", true, true);
-//            return STATUS_ERROR;
+            emit LOG_E(QString("Reading 0x%1: ").arg(addr, 0, 16) + (received.length() <= 4 ? QString("no answer from ECU") : "wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1))), true, true);
+            return STATUS_ERROR;
+        }
+        QString page_error = ReadPageCheck::page_length_error(received, (int)(5 + pagesize + 1), addr);
+        if (page_error.isEmpty() && !ReadPageCheck::ssm_sum_ok(received))
+            page_error = QString("Reading 0x%1: the answer's checksum byte is wrong").arg(addr, 0, 16);
+        if (!page_error.isEmpty())
+        {
+            emit LOG_E(page_error, true, true);
+            return STATUS_ERROR;
         }
 
         pagedata.clear();
