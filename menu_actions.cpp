@@ -1019,8 +1019,6 @@ void MainWindow::show_terminal_window()
         QMessageBox::warning(this, tr("Terminal"), tr("Remote source unavailable or previous remote session uncertain. Check the remote endpoint and restart FastECU."));
         return;
     }
-    const bool resumeSerialPoll = remote && serial_poll_timer->isActive();
-    if (remote) serial_poll_timer->stop();
     const bool wasLogging = logging_state;
     logging_poll_timer->stop();
     logparams_poll_timer->stop();
@@ -1067,14 +1065,10 @@ void MainWindow::show_terminal_window()
     }
     if (!remote)
         serial->set_serial_port_list(previousPorts);
-    else if (serial->terminal_can_configure() && serial->set_serial_port_list(previousPorts) &&
-             serial->terminal_transport_valid())
+    else if (!serial->terminal_can_configure() || !serial->set_serial_port_list(previousPorts) ||
+             !serial->terminal_transport_valid())
     {
-        if (resumeSerialPoll) serial_poll_timer->start();
-    }
-    else
-    {
-        QMessageBox::warning(this, tr("Terminal"), tr("Remote state could not be restored. Automatic interface polling remains stopped. Check the remote endpoint before restarting FastECU."));
+        QMessageBox::warning(this, tr("Terminal"), tr("Remote state could not be restored. Check the remote endpoint before restarting FastECU."));
     }
 }
 
