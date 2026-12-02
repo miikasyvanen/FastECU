@@ -203,6 +203,7 @@ HEADERS += \
     kernelmemorymodels.h \
     logbox.h \
     mainwindow.h \
+    rom_document_history.h \
     modules/bdm/flash_ecu_subaru_denso_mc68hc16y5_02_bdm.h \
     modules/biu/biu_operations_subaru.h \
     modules/biu/biu_ops_subaru_data.h \

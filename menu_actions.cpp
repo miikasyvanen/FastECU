@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <QScopedValueRollback>
 
 void MainWindow::menu_action_triggered(QString action)
 {
+    if (documentDialogActive || workspaceClosing) return;
     // FILE MENU
     if (action == "new"){
         qDebug() << action;}
@@ -23,10 +25,8 @@ void MainWindow::menu_action_triggered(QString action)
         close_app();
 
     // EDIT MENU
-    if (action == "undo")
-        qDebug() << action;
-    if (action == "redo")
-        qDebug() << action;
+    if (action == "undo" || action == "redo")
+        document_history(selected_document(), action == "redo");
     if (action == "copy")
         copy_value();
     if (action == "paste")
@@ -123,8 +123,11 @@ void MainWindow::menu_action_triggered(QString action)
  */
 bool MainWindow::get_map_edit_target(int table_row, int table_col, int table_last_row, int table_last_col, MapEditTarget &t)
 {
+    if (t.rom_number < 0 || t.rom_number >= ecuCalDefIndex || t.rom_number != selected_document()) return false;
     FileActions::EcuCalDefStructure *def = ecuCalDef[t.rom_number];
     int m = t.map_number;
+    if (m < 0 || m >= def->NameList.size()) return false;
+    if (def->TypeList.value(m) == "Selectable" || def->TypeList.value(m) == "Switch" || def->TypeList.value(m) == "MultiSelectable") return false;
     bool address_ok = false;
     int x_size = def->XSizeList.at(m).toInt();
     int y_size = def->YSizeList.at(m).toInt();
@@ -149,7 +152,6 @@ bool MainWindow::get_map_edit_target(int table_row, int table_col, int table_las
         t.storagetype = def->YScaleStorageTypeList.at(m);
         t.endian = def->YScaleEndianList.at(m);
         t.to_byte = def->YScaleToByteList.at(m);
-        t.from_byte = def->YScaleFromByteList.at(m);
         t.min_value = def->YScaleMinValueList.at(m);
         t.max_value = def->YScaleMaxValueList.at(m);
         t.coarse_inc = def->YScaleCoarseIncList.at(m).toFloat();
@@ -174,7 +176,6 @@ bool MainWindow::get_map_edit_target(int table_row, int table_col, int table_las
         t.storagetype = def->XScaleStorageTypeList.at(m);
         t.endian = def->XScaleEndianList.at(m);
         t.to_byte = def->XScaleToByteList.at(m);
-        t.from_byte = def->XScaleFromByteList.at(m);
         t.min_value = def->XScaleMinValueList.at(m);
         t.max_value = def->XScaleMaxValueList.at(m);
         t.coarse_inc = def->XScaleCoarseIncList.at(m).toFloat();
@@ -197,7 +198,6 @@ bool MainWindow::get_map_edit_target(int table_row, int table_col, int table_las
         t.storagetype = def->StorageTypeList.at(m);
         t.endian = def->EndianList.at(m);
         t.to_byte = def->ToByteList.at(m);
-        t.from_byte = def->FromByteList.at(m);
         t.min_value = def->MinValueList.at(m);
         t.max_value = def->MaxValueList.at(m);
         t.coarse_inc = def->CoarseIncList.at(m).toFloat();
@@ -229,16 +229,6 @@ bool MainWindow::get_map_edit_target(int table_row, int table_col, int table_las
         return false;
 
     return true;
-}
-
-void MainWindow::store_map_edit_target(const MapEditTarget &t)
-{
-    if (t.part == MapEditTarget::YScale)
-        ecuCalDef[t.rom_number]->YScaleData.replace(t.map_number, t.cells.join(","));
-    else if (t.part == MapEditTarget::XScale)
-        ecuCalDef[t.rom_number]->XScaleData.replace(t.map_number, t.cells.join(","));
-    else
-        ecuCalDef[t.rom_number]->MapData.replace(t.map_number, t.cells.join(","));
 }
 
 /*
@@ -299,6 +289,8 @@ static bool map_value_limit(const QString &min_value, const QString &max_value, 
 
 void MainWindow::inc_dec_value(QString action)
 {
+    if (documentDialogActive || workspaceClosing) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
     QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
     if (!w)
         return;
@@ -309,8 +301,8 @@ void MainWindow::inc_dec_value(QString action)
     QStringList mapWindowString = w->objectName().split(",");
     QTableWidgetSelectionRange range = mapTableWidget->selectedRanges().first();
     MapEditTarget t;
-    t.rom_number = mapWindowString.at(0).toInt();
-    t.map_number = mapWindowString.at(1).toInt();
+    t.rom_number = document_index(mapWindowString.value(0).toULongLong());
+    t.map_number = mapWindowString.value(1).toInt();
     if (!get_map_edit_target(range.topRow(), range.leftColumn(), range.bottomRow(), range.rightColumn(), t))
         return;
 
@@ -345,16 +337,15 @@ void MainWindow::inc_dec_value(QString action)
             }
 
             set_rom_data_value(t.rom_number, t.address, index, t.storagetype, t.endian, new_rom_data_value, t.interval, t.start_pos);
-            double new_value = fileActions->calculate_value_from_expression(fileActions->parse_stringlist_from_expression_string(t.from_byte, new_rom_data_value));
-            t.cells.replace(index, QString::number(new_value, 'g', 10));
         }
     }
-    store_map_edit_target(t);
-    set_maptablewidget_items();
+    record_rom_edit(t.rom_number);
 }
 
 void MainWindow::set_value()
 {
+    if (documentDialogActive || workspaceClosing) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
     QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
     if (!w)
         return;
@@ -365,8 +356,8 @@ void MainWindow::set_value()
     QStringList mapWindowString = w->objectName().split(",");
     QTableWidgetSelectionRange range = mapTableWidget->selectedRanges().first();
     MapEditTarget t;
-    t.rom_number = mapWindowString.at(0).toInt();
-    t.map_number = mapWindowString.at(1).toInt();
+    t.rom_number = document_index(mapWindowString.value(0).toULongLong());
+    t.map_number = mapWindowString.value(1).toInt();
     if (!get_map_edit_target(range.topRow(), range.leftColumn(), range.bottomRow(), range.rightColumn(), t))
         return;
 
@@ -421,16 +412,15 @@ void MainWindow::set_value()
             map_value_limit(t.min_value, t.max_value, map_item_value);
             QString rom_data_value = map_value_to_rom_value(t, map_item_value);
             set_rom_data_value(t.rom_number, t.address, index, t.storagetype, t.endian, rom_data_value, t.interval, t.start_pos);
-            double new_value = fileActions->calculate_value_from_expression(fileActions->parse_stringlist_from_expression_string(t.from_byte, rom_data_value));
-            t.cells.replace(index, QString::number(new_value, 'g', 10));
         }
     }
-    store_map_edit_target(t);
-    set_maptablewidget_items();
+    record_rom_edit(t.rom_number);
 }
 
 void MainWindow::interpolate_value(QString action)
 {
+    if (documentDialogActive || workspaceClosing) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
     QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
     if (!w)
         return;
@@ -441,8 +431,8 @@ void MainWindow::interpolate_value(QString action)
     QStringList mapWindowString = w->objectName().split(",");
     QTableWidgetSelectionRange range = mapTableWidget->selectedRanges().first();
     MapEditTarget t;
-    t.rom_number = mapWindowString.at(0).toInt();
-    t.map_number = mapWindowString.at(1).toInt();
+    t.rom_number = document_index(mapWindowString.value(0).toULongLong());
+    t.map_number = mapWindowString.value(1).toInt();
     if (!get_map_edit_target(range.topRow(), range.leftColumn(), range.bottomRow(), range.rightColumn(), t))
         return;
 
@@ -510,12 +500,9 @@ void MainWindow::interpolate_value(QString action)
             int index = (t.first_row + j) * t.stride + t.first_col + i;
             QString rom_data_value = map_value_to_rom_value(t, cellValue[i][j]);
             set_rom_data_value(t.rom_number, t.address, index, t.storagetype, t.endian, rom_data_value, t.interval, t.start_pos);
-            double new_value = fileActions->calculate_value_from_expression(fileActions->parse_stringlist_from_expression_string(t.from_byte, rom_data_value));
-            t.cells.replace(index, QString::number(new_value, 'g', 10));
         }
     }
-    store_map_edit_target(t);
-    set_maptablewidget_items();
+    record_rom_edit(t.rom_number);
 }
 
 void MainWindow::copy_value()
@@ -547,6 +534,8 @@ void MainWindow::copy_value()
 
 void MainWindow::paste_value()
 {
+    if (documentDialogActive || workspaceClosing) return;
+    QScopedValueRollback<bool> busy(documentDialogActive, true);
     QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
     if (!w)
         return;
@@ -573,8 +562,8 @@ void MainWindow::paste_value()
     QStringList mapWindowString = w->objectName().split(",");
     QTableWidgetSelectionRange range = mapTableWidget->selectedRanges().first();
     MapEditTarget t;
-    t.rom_number = mapWindowString.at(0).toInt();
-    t.map_number = mapWindowString.at(1).toInt();
+    t.rom_number = document_index(mapWindowString.value(0).toULongLong());
+    t.map_number = mapWindowString.value(1).toInt();
     if (!get_map_edit_target(range.topRow(), range.leftColumn(), range.topRow() + rows.count() - 1, range.leftColumn() + numColumns - 1, t))
         return;
 
@@ -591,12 +580,9 @@ void MainWindow::paste_value()
             map_value_limit(t.min_value, t.max_value, map_item_value);
             QString rom_data_value = map_value_to_rom_value(t, map_item_value);
             set_rom_data_value(t.rom_number, t.address, index, t.storagetype, t.endian, rom_data_value, t.interval, t.start_pos);
-            double new_value = fileActions->calculate_value_from_expression(fileActions->parse_stringlist_from_expression_string(t.from_byte, rom_data_value));
-            t.cells.replace(index, QString::number(new_value, 'g', 10));
         }
     }
-    store_map_edit_target(t);
-    set_maptablewidget_items();
+    record_rom_edit(t.rom_number);
 }
 
 int MainWindow::connect_to_ecu()
@@ -878,22 +864,10 @@ void MainWindow::show_dtc_window()
 
 void MainWindow::show_hex_editor()
 {
-    emit LOG_D("Show hex editor", true, true);
-
-    int rom_number = 0;
-
-    QTreeWidgetItem *selectedItem = NULL;
-    int item_count = ui->calibrationFilesTreeWidget->selectedItems().count();
-    if (item_count)
-    {
-        selectedItem = ui->calibrationFilesTreeWidget->selectedItems().at(0);
-        rom_number = ui->calibrationFilesTreeWidget->indexOfTopLevelItem(selectedItem);
-
-        //HexEdit *hexEdit = new HexEdit(ecuCalDef[rom_number], this);
-        new HexEdit(ecuCalDef[rom_number], this);
-    }
-
+    const int index = selected_document();
+    if (index >= 0) new HexEdit(ecuCalDef[index], this);
 }
+
 
 void MainWindow::show_preferences_window()
 {
@@ -956,121 +930,18 @@ void MainWindow::winols_csv_to_romraider_xml()
     definitionFileMaker.exec();
 }
 
-void MainWindow::set_maptablewidget_items()
+void MainWindow::set_maptablewidget_items(QMdiSubWindow *window)
 {
-    int mapRomNumber = 0;
-    int mapNumber = 0;
-    QString mapName = "";
-
-    QMdiSubWindow* w = ui->mdiArea->activeSubWindow();
-    if (w)
-    {
-        QStringList mapWindowString = w->objectName().split(",");
-        mapRomNumber = mapWindowString.at(0).toInt();
-        mapNumber = mapWindowString.at(1).toInt();
-        mapName = mapWindowString.at(2);
-
-        QTableWidget* mapTableWidget = w->findChild<QTableWidget*>(w->objectName());
-        if (mapTableWidget)
-        {
-            int xSize = ecuCalDef[mapRomNumber]->XSizeList.at(mapNumber).toInt();
-            int ySize = ecuCalDef[mapRomNumber]->YSizeList.at(mapNumber).toInt();
-            int mapSize = xSize * ySize;
-
-            int xSizeOffset = 0;
-            int ySizeOffset = 0;
-
-            if (ecuCalDef[mapRomNumber]->YSizeList.at(mapNumber).toInt() > 1)
-                xSizeOffset = 1;
-            if (ecuCalDef[mapRomNumber]->XSizeList.at(mapNumber).toInt() > 1 || ecuCalDef[mapRomNumber]->XScaleTypeList.at(mapNumber) == "Static Y Axis" || ecuCalDef[mapRomNumber]->XScaleTypeList.at(mapNumber) == "Static X Axis")
-                ySizeOffset = 1;
-
-            QFont cellFont = mapTableWidget->font();
-            cellFont.setPointSize(cellFontSize);
-            cellFont.setFamily("Franklin Gothic");
-
-            if (xSize > 1)
-            {
-                QStringList xScaleCellText = ecuCalDef[mapRomNumber]->XScaleData.at(mapNumber).split(",");
-                for (int i = 0; i < xSize; i++)
-                {
-                    QTableWidgetItem *cellItem;
-                    if (ySize > 1)
-                        cellItem = mapTableWidget->item(0, i + 1);
-                    else
-                        cellItem = mapTableWidget->item(0, i);
-
-                    cellItem->setTextAlignment(Qt::AlignCenter);
-                    cellItem->setFont(cellFont);
-
-                    QString xScaleCellDataText;
-
-                    if (xScaleCellText.at(i) == " ") {
-                        xScaleCellText.insert(i, QString::number(i));
-                        xScaleCellDataText = xScaleCellText.at(i);
-                    }
-                    else if (ecuCalDef[mapRomNumber]->XScaleTypeList.at(mapNumber) == "Static Y Axis" || ecuCalDef[mapRomNumber]->XScaleTypeList.at(mapNumber) == "Static X Axis")
-                        xScaleCellDataText = xScaleCellText.at(i);
-                    else
-                        xScaleCellDataText = QString::number(xScaleCellText.at(i).toFloat(), 'f', get_mapvalue_decimal_count(ecuCalDef[mapRomNumber]->XScaleFormatList.at(mapNumber)));
-
-                    if (i < xScaleCellText.count())
-                        cellItem->setText(xScaleCellDataText);
-                }
-            }
-            if (ySize > 1)
-            {
-                QStringList yScaleCellText = ecuCalDef[mapRomNumber]->YScaleData.at(mapNumber).split(",");
-                for (int i = 0; i < ySize; i++)
-                {
-                    QTableWidgetItem *cellItem;
-                    cellItem = mapTableWidget->item(i + 1, 0);
-
-                    cellItem->setTextAlignment(Qt::AlignCenter);
-                    cellItem->setFont(cellFont);
-                    if (i < yScaleCellText.count())
-                        cellItem->setText(QString::number(yScaleCellText.at(i).toFloat(), 'f', get_mapvalue_decimal_count(ecuCalDef[mapRomNumber]->YScaleFormatList.at(mapNumber))));
-                }
-            }
-            QStringList mapDataCellText = ecuCalDef[mapRomNumber]->MapData.at(mapNumber).split(",");
-            for (int i = 0; i < mapSize; i++)
-            {
-                int yPos = 0;
-                int xPos = 0;
-                if (ecuCalDef[mapRomNumber]->XSizeList.at(mapNumber).toUInt() > 1)
-                    yPos = i / xSize + ySizeOffset;
-                else
-                    yPos = i / xSize;
-                if (ecuCalDef[mapRomNumber]->YSizeList.at(mapNumber).toUInt() > 1)
-                    xPos = i - (yPos - ySizeOffset) * xSize + xSizeOffset;
-                else
-                    xPos = i - (yPos - ySizeOffset) * xSize;
-
-                //qDebug() << "X pos:" << xPos << "Y pos:" << yPos;
-                QTableWidgetItem *cellItem;// = new QTableWidgetItem;
-                cellItem = mapTableWidget->item(yPos, xPos);
-
-                cellItem->setTextAlignment(Qt::AlignCenter);
-                cellItem->setFont(cellFont);
-                int mapItemColor = get_map_cell_colors(ecuCalDef[mapRomNumber], mapDataCellText.at(i).toFloat(), mapNumber);
-                int mapItemColorRed = (mapItemColor >> 16) & 0xff;
-                int mapItemColorGreen = (mapItemColor >> 8) & 0xff;
-                int mapItemColorBlue = mapItemColor & 0xff;
-                cellItem->setBackground(QBrush(QColor(mapItemColorRed , mapItemColorGreen, mapItemColorBlue, 255)));
-                //if (ecuCalDef[mapRomNumber]->TypeList.at(mapNumber) == "1D")
-                    cellItem->setForeground(Qt::black);
-                //else
-                //    cellItem->setForeground(Qt::white);
-
-                if (i < mapDataCellText.count())
-                    cellItem->setText(QString::number(mapDataCellText.at(i).toFloat(), 'f', get_mapvalue_decimal_count(ecuCalDef[mapRomNumber]->FormatList.at(mapNumber))));
-            }
-        }
-
-        //fileActions->checksum_correction(ecuCalDef[mapRomNumber]);
-
-    }
+    if (!window) return;
+    const auto ids = window->objectName().split(',');
+    if (ids.size() < 2) return;
+    const int rom = document_index(ids.at(0).toULongLong());
+    const int map = ids.at(1).toInt();
+    if (rom < 0 || map < 0 || map >= ecuCalDef[rom]->NameList.size()) return;
+    if (auto *widget = qobject_cast<CalibrationMaps *>(window->widget()))
+        widget->refreshValues(ecuCalDef[rom], map);
 }
+
 
 static int rom_storage_size(const QString &storagetype)
 {
@@ -1160,49 +1031,6 @@ void MainWindow::set_rom_data_value(uint8_t rom_number, uint32_t data_address, u
         else
             ecuCalDef[rom_number]->FullRomData[byte_address + k] = (char)((raw >> (8 * (storagesize - 1 - k))) & 0xff);
     }
-}
-
-int MainWindow::get_mapvalue_decimal_count(QString valueFormat)
-{
-    if (valueFormat.contains("."))
-        return valueFormat.split(".").at(1).count(QLatin1Char('0'));
-    else
-        return 0;//valueFormat.count(QLatin1Char('0'));
-}
-
-int MainWindow::get_map_cell_colors(FileActions::EcuCalDefStructure *ecuCalDef, float mapDataValue, int mapIndex)
-{
-    int mapCellColors;
-    float mapMinValue = 0;
-    float mapMaxValue = 0;
-    float scale_start = (210.0/360.0);
-
-    mapMinValue = ecuCalDef->MapCellColorMin.at(mapIndex).toFloat();
-    mapMaxValue = ecuCalDef->MapCellColorMax.at(mapIndex).toFloat();
-
-    QColor color;
-    float color_scale = (1 - (mapDataValue - mapMinValue) / (mapMaxValue - mapMinValue)) * scale_start;
-    float color_value = scale_start - color_scale;
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    double r = 0;
-    double g = 0;
-    double b = 0;
-#else
-    float r = 0;
-    float g = 0;
-    float b = 0;
-#endif
-
-    if (color_value < 0)
-        color_value = 0;
-
-    color.setHsvF(color_value, 0.85, 0.85);
-    color.getRgbF(&r, &g, &b);
-    mapCellColors = ((int)(r*255)<<16) + ((int)(g*255)<<8) + b*255;
-
-    //qDebug() << "Map min:" << mapMinValue << "Map max:" << mapMaxValue << "color scale:" << color_scale << "scale start:" << scale_start;
-
-    return mapCellColors;
 }
 
 int MainWindow::test_haltech_ic7_display()

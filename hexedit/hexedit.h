@@ -62,8 +62,6 @@ public:
     void loadFile(const QString &fileName);
 
 private:
-    FileActions::EcuCalDefStructure *ecuCalDef;
-
     void init();
     void createActions();
     void createMenus();
