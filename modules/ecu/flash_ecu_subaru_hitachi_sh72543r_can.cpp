@@ -1026,141 +1026,27 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
     // the kernel knows none of them.
     if (!kernel_alive)
     {
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x10);
-        output.append((uint8_t)0x43);
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-
-        // On the 2.5 MB SH72544R a failed session change stops the write here, before seed/key and erase.
-        // The 2 MB path keeps its previous (lenient) behaviour.
-        bool strict = flashdevices[mcu_type_index].romsize > 0x200000;
-
-        if (received.length() > 5)
+        /*
+         * Into the programming session. Two routes lead to the same RequestDownload (the boot block's 0x34 handler
+         * accepts session 0x02 or 'B', with the level-1 unlock flag set). Read from the session handler of LF75402S,
+         * LF75404S and LF9K000D (2 MB and 2.5 MB; same code):
+         *  - standard (in the car): 10 03 -> 27 01/02 -> 10 02. Needs battery 10.0-14.0 V, engine stopped and vehicle
+         *    speed at most 5 (calibration).
+         *  - Subaru 'C'/'B' (bench): 10 43 -> 27 01/02 -> 10 42. Needs battery 10.0-14.0 V and a flag the ECU sets once,
+         *    shortly after power-up, only if none of its CAN receive slots got a frame. In a car the other modules
+         *    are already talking, so the ECU answers 7F 10 22.
+         * The standard route goes first; the bench route is tried only if the ECU refuses the programming session.
+         */
+        int result = enter_programming_standard();
+        if (result != STATUS_SUCCESS)
         {
-            if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x43)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-                if (strict)
-                    return STATUS_ERROR;
-            }
+            emit LOG_I("Trying the bench programming route (10 43 / 10 42)...", true, true);
+            result = enter_programming_bench();
         }
-        else
+        if (result != STATUS_SUCCESS)
         {
-            emit LOG_E("No valid response from ECU", true, true);
-            if (strict)
-                return STATUS_ERROR;
-        }
-
-        emit LOG_I("Starting seed request...", true, true);
-
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x27);
-        output.append((uint8_t)0x01);
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-        if (received.length() > 9)
-        {
-            if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-                return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-        
-            return STATUS_ERROR;
-        }
-
-        emit LOG_I("Seed request ok", true, true);
-
-        seed.clear();
-        seed.append(received.at(6));
-        seed.append(received.at(7));
-        seed.append(received.at(8));
-        seed.append(received.at(9));
-
-        seed_key = generate_can_seed_key(seed);
-
-        emit LOG_I("Sending seed key...", true, true);
-
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x27);
-        output.append((uint8_t)0x02);
-        output.append(seed_key);
-
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-        if (received.length() > 5)
-        {
-            if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-                return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-        
-            return STATUS_ERROR;
-        }
-
-        emit LOG_I("Seed key ok", true, true);
-
-        emit LOG_I("Jumping to onboad kernel...", true, true);
-
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x10);
-        output.append((uint8_t)0x42);
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-
-        if (received.length() > 5)
-        {
-            if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x42)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-                return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-        
+            emit LOG_E("The ECU did not enter its programming session. Nothing was erased. Check: engine off (key ON), "
+                       "car stopped, battery between 10.0 and 14.0 V (a charger in charge mode can be above that).", true, true);
             return STATUS_ERROR;
         }
     }
@@ -1287,6 +1173,136 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
     return STATUS_SUCCESS;
 }
 
+
+/*
+ * One UDS request to the ECU (0x7E0) and its positive reply: SID + 0x40, and the echoed sub-function when the
+ * request has one. Anything else is logged with its negative response code and returns false.
+ */
+bool FlashEcuSubaruHitachiSH72543rCan::uds_step(QByteArray request, QString what)
+{
+    QByteArray output;
+    QByteArray received;
+
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x07);
+    output.append((uint8_t)0xE0);
+    output.append(request);
+
+    serial->write_serial_data_echo_check(output);
+    delay(200);
+    received = serial->read_serial_data(serial_read_timeout);
+
+    if (received.length() > 4 && (uint8_t)received.at(4) == (uint8_t)(request.at(0) + 0x40)
+            && (request.length() < 2 || (received.length() > 5 && received.at(5) == request.at(1))))
+        return true;
+
+    if (received.length() > 4)
+        emit LOG_E(what + ": " + FileActions::parse_nrc_message(received.mid(4, received.length()-1))
+                   + " (" + parse_message_to_hex(received.mid(4)) + ")", true, true);
+    else
+        emit LOG_E(what + ": no response from ECU", true, true);
+    return false;
+}
+
+static QByteArray uds_bytes(std::initializer_list<uint8_t> b)
+{
+    QByteArray a;
+    for (uint8_t x : b)
+        a.append((char)x);
+    return a;
+}
+
+/*
+ * Standard route, the one the ECU allows in the car: extended session, level-1 seed and key (SecurityAccess is
+ * allowed in the extended session and in 'C' only), programming session.
+ */
+int FlashEcuSubaruHitachiSH72543rCan::enter_programming_standard()
+{
+    QByteArray output;
+    QByteArray received;
+    QByteArray seed;
+
+    emit LOG_I("Entering the programming session (10 03 / 27 / 10 02)...", true, true);
+    if (!uds_step(uds_bytes({0x10, 0x03}), "Extended session"))
+        return STATUS_ERROR;
+
+    emit LOG_I("Starting seed request...", true, true);
+    output.clear();
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x07);
+    output.append((uint8_t)0xE0);
+    output.append((uint8_t)0x27);
+    output.append((uint8_t)0x01);
+    serial->write_serial_data_echo_check(output);
+    delay(200);
+    received = serial->read_serial_data(serial_read_timeout);
+    if (received.length() <= 9 || (uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
+    {
+        emit LOG_E("Seed request: " + (received.length() > 4 ? FileActions::parse_nrc_message(received.mid(4, received.length()-1))
+                                                             : QString("no response from ECU")), true, true);
+        return STATUS_ERROR;
+    }
+    emit LOG_I("Seed request ok", true, true);
+    seed = received.mid(6, 4);
+
+    emit LOG_I("Sending seed key...", true, true);
+    if (!uds_step(uds_bytes({0x27, 0x02}) + generate_can_seed_key(seed), "Seed key"))
+        return STATUS_ERROR;
+    emit LOG_I("Seed key ok", true, true);
+
+    if (!uds_step(uds_bytes({0x10, 0x02}), "Programming session"))
+    {
+        return STATUS_ERROR;
+    }
+    emit LOG_I("Programming session ok", true, true);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Subaru's 'C' / 'B' route, for an ECU on the bench. 'C' can only be entered from the default session.
+ */
+int FlashEcuSubaruHitachiSH72543rCan::enter_programming_bench()
+{
+    QByteArray output;
+    QByteArray received;
+    QByteArray seed;
+
+    uds_step(uds_bytes({0x10, 0x01}), "Default session");
+    if (!uds_step(uds_bytes({0x10, 0x43}), "Session 'C'"))
+        return STATUS_ERROR;
+
+    emit LOG_I("Starting seed request...", true, true);
+    output.clear();
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x07);
+    output.append((uint8_t)0xE0);
+    output.append((uint8_t)0x27);
+    output.append((uint8_t)0x01);
+    serial->write_serial_data_echo_check(output);
+    delay(200);
+    received = serial->read_serial_data(serial_read_timeout);
+    if (received.length() <= 9 || (uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
+    {
+        emit LOG_E("Seed request: " + (received.length() > 4 ? FileActions::parse_nrc_message(received.mid(4, received.length()-1))
+                                                             : QString("no response from ECU")), true, true);
+        return STATUS_ERROR;
+    }
+    emit LOG_I("Seed request ok", true, true);
+    seed = received.mid(6, 4);
+
+    emit LOG_I("Sending seed key...", true, true);
+    if (!uds_step(uds_bytes({0x27, 0x02}) + generate_can_seed_key(seed), "Seed key"))
+        return STATUS_ERROR;
+    emit LOG_I("Seed key ok", true, true);
+
+    if (!uds_step(uds_bytes({0x10, 0x42}), "Session 'B'"))
+        return STATUS_ERROR;
+    emit LOG_I("Programming session ('B') ok", true, true);
+    return STATUS_SUCCESS;
+}
 
 /*
  * Generate tcu hitachi can seed key from received seed bytes

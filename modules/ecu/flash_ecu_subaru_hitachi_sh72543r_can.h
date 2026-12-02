@@ -87,6 +87,9 @@ private:
     int write_mem();
     int reflash_block(const uint8_t *newdata, const struct flashdev_t *fdt, unsigned blockno);
     int erase_mem();
+    bool uds_step(QByteArray request, QString what);
+    int enter_programming_standard();
+    int enter_programming_bench();
     QByteArray request_download_message(uint32_t length_override = 0);
 
     QByteArray generate_can_seed_key(QByteArray requested_seed);
