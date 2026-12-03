@@ -1599,128 +1599,16 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
     return mapper;
 }
 
-QString FileActions::parse_hex_ecuid(uint8_t byte)
-{
-    QString ecuid_byte;
-    unsigned char chars[] = "0123456789ABCDEF";
-
-    ecuid_byte = (QChar)chars[(byte >> 4) & 0xF];
-    ecuid_byte.append((QChar)chars[(byte >> 0) & 0xF]);
-    //emit LOG_D("Constructed byte: " + ecuid_byte;
-
-    return ecuid_byte;
-}
-
 FileActions::EcuCalDefStructure *FileActions::parse_ecuid_ecuflash_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii)
 {
     Q_UNUSED(is_ascii)
-    ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
-    QString cal_id_ascii;
-    QString cal_id_hex;
-
-    bool bStatus = false;
-    bool cal_id_ascii_confirmed = false;
-    bool cal_id_hex_confirmed = false;
-
-    //emit LOG_D("Parse EcuFlash def files " + ecuCalDef->RomId;
-
-    for (int i = 0; i < configValues->ecuflash_def_cal_id.length(); i++)
-    {
-        cal_id_ascii.clear();
-        cal_id_hex.clear();
-        int addr = configValues->ecuflash_def_cal_id_addr.at(i).toUInt(&bStatus, 16);
-        int ecuid_length = configValues->ecuflash_def_cal_id.at(i).length();
-        for (int j = addr; j < addr + ecuid_length; j++)
-        {
-            if (ecuCalDef->FullRomData.length() > addr + ecuid_length)
-            {
-                uint8_t byte = (uint8_t)ecuCalDef->FullRomData.at(j);
-                if (cal_id_hex.length() < ecuid_length)
-                    cal_id_hex.append(parse_hex_ecuid(byte));
-                cal_id_ascii.append((QChar)byte);
-            }
-        }
-
-        if (cal_id_ascii == configValues->ecuflash_def_cal_id.at(i))
-            cal_id_ascii_confirmed = true;
-        if (cal_id_hex == configValues->ecuflash_def_cal_id.at(i))
-            cal_id_hex_confirmed = true;
-
-        //emit LOG_D("EcuFlash cal id: " + i + " " + configValues->ecuflash_def_cal_id.at(i) + " -> " + cal_id_ascii + " -> " + cal_id_hex;
-
-        if (cal_id_ascii_confirmed)
-        {
-            emit LOG_D("EcuFlash cal id " + cal_id_ascii + " found", true, true);
-            ecuCalDef->RomId = cal_id_ascii;
-            break;
-        }
-        if (cal_id_hex_confirmed)
-        {
-            emit LOG_D("EcuFlash cal id " + cal_id_hex + "found", true, true);
-            ecuCalDef->RomId = cal_id_hex;
-            break;
-        }
-    }
-    //emit LOG_D("Parse EcuFlash def files no ID found... " + ecuCalDef->RomId;
-
-    return ecuCalDef;
+    return identify_definition(ecuCalDef,false);
 }
 
 FileActions::EcuCalDefStructure *FileActions::parse_ecuid_romraider_def_files(FileActions::EcuCalDefStructure *ecuCalDef, bool is_ascii)
 {
     Q_UNUSED(is_ascii)
-    ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
-    QString cal_id_ascii;
-    QString cal_id_hex;
-
-    bool bStatus = false;
-    bool cal_id_ascii_confirmed = false;
-    bool cal_id_hex_confirmed = false;
-
-    //emit LOG_D("Parse RomRaider def files " + ecuCalDef->RomId;
-
-    for (int i = 0; i < configValues->romraider_def_cal_id.length(); i++)
-    {
-        cal_id_ascii.clear();
-        cal_id_hex.clear();
-        int addr = configValues->romraider_def_cal_id_addr.at(i).toUInt(&bStatus, 16);
-        int ecuid_length = configValues->romraider_def_cal_id.at(i).length();
-        for (int j = addr; j < addr + ecuid_length; j++)
-        {
-            if (ecuCalDef->FullRomData.length() > addr + ecuid_length)
-            {
-                uint8_t byte = (uint8_t)ecuCalDef->FullRomData.at(j);
-                if (cal_id_hex.length() < ecuid_length)
-                    cal_id_hex.append(parse_hex_ecuid(byte));
-                cal_id_ascii.append((QChar)byte);
-            }
-        }
-
-        if (cal_id_ascii == configValues->romraider_def_cal_id.at(i))
-            cal_id_ascii_confirmed = true;
-        if (cal_id_hex == configValues->romraider_def_cal_id.at(i))
-            cal_id_hex_confirmed = true;
-
-        //emit LOG_D("RomRaider cal id: " + i + " " + configValues->romraider_def_cal_id.at(i) + " -> " + cal_id_ascii + " -> " + cal_id_hex;
-
-        if (cal_id_ascii_confirmed)
-        {
-            emit LOG_D("RomRaider cal id " + cal_id_ascii + " found", true, true);
-            ecuCalDef->RomId = cal_id_ascii;
-            break;
-        }
-        if (cal_id_hex_confirmed)
-        {
-            emit LOG_D("RomRaider cal id " + cal_id_hex + " found", true, true);
-            ecuCalDef->RomId = cal_id_hex;
-            break;
-        }
-    }
-    //emit LOG_D("Parse RomRaider def files no ID found... " + ecuCalDef->RomId;
-
-    return ecuCalDef;
+    return identify_definition(ecuCalDef,true);
 }
 
 FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(FileActions::EcuCalDefStructure *ecuCalDef)
@@ -1814,8 +1702,6 @@ FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(File
         checksum_module.remove(0, 3);
         checksum_module.insert(0, "checksum");
 
-        configValues->ecuflash_def_filename.append(filename);
-
         QXmlStreamWriter stream(&file);
         file.resize(0);
         stream.setAutoFormatting(true);
@@ -1829,13 +1715,6 @@ FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(File
         {
             if (ecuCalDef->DefHeaderNames.at(i) != "include" && ecuCalDef->DefHeaderNames.at(i) != "notes")
             {
-                if(ecuCalDef->DefHeaderNames.at(i) == "internalidstring")
-                    configValues->ecuflash_def_cal_id.append(lineEditList.at(i)->text());
-                if(ecuCalDef->DefHeaderNames.at(i) == "internalidaddress")
-                    configValues->ecuflash_def_cal_id_addr.append(lineEditList.at(i)->text());
-                if(ecuCalDef->DefHeaderNames.at(i) == "ecuid")
-                    configValues->ecuflash_def_ecu_id.append(lineEditList.at(i)->text());
-
                 emit LOG_D(lineEditList.at(i)->text(), true, true);
                 stream.writeTextElement(ecuCalDef->RomInfoNames.at(i), lineEditList.at(i)->text());
                 index++;
@@ -1849,6 +1728,7 @@ FileActions::EcuCalDefStructure *FileActions::create_new_definition_for_rom(File
         stream.writeEndElement();
 
         file.close();
+        index_definition_file(configValues,filename,false);
     }
 
     return ecuCalDef;
@@ -2030,8 +1910,6 @@ FileActions::EcuCalDefStructure *FileActions::use_existing_definition_for_rom(Fi
         checksum_module.remove(0, 3);
         checksum_module.insert(0, "checksum");
 
-        configValues->ecuflash_def_filename.append(filename);
-
         QXmlStreamWriter stream(&file);
         file.resize(0);
 
@@ -2044,13 +1922,6 @@ FileActions::EcuCalDefStructure *FileActions::use_existing_definition_for_rom(Fi
         int index = 0;
         for (int i = 0; i < headerData.length(); i+=2)
         {
-            if(headerData.at(i) == "internalidstring")
-                configValues->ecuflash_def_cal_id.append(lineEditList.at(index)->text());
-            if(headerData.at(i) == "internalidaddress")
-                configValues->ecuflash_def_cal_id_addr.append(lineEditList.at(index)->text());
-            if(headerData.at(i) == "ecuid")
-                configValues->ecuflash_def_ecu_id.append(lineEditList.at(index)->text());
-
             if (headerData.at(i) != "include" && headerData.at(i) != "notes")
             {
                 emit LOG_D(lineEditList.at(index)->text(), true, true);
@@ -2072,6 +1943,7 @@ FileActions::EcuCalDefStructure *FileActions::use_existing_definition_for_rom(Fi
         stream.writeEndElement();
 
         file.close();
+        index_definition_file(configValues,filename,false);
     }
 
     return ecuCalDef;
@@ -2124,7 +1996,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     QStringList ecu_id_addr_list;
     QStringList ecu_id_length_list;
     QString selected_id_addr;
-    bool id_is_ascii = false;
 
     for (int i = 0; i < configValues->flash_protocol_id.length(); i++)
     {
@@ -2202,54 +2073,9 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     }
 
     def_map_index = 0;
-
     ecuCalDef->use_ecuflash_definition = false;
     ecuCalDef->use_romraider_definition = false;
-
-    if ((configValues->primary_definition_base == "ecuflash"  || configValues->use_romraider_definitions != "enabled") && configValues->ecuflash_definition_files_directory.length())
-    {
-        if (configValues->use_ecuflash_definitions == "enabled")
-        {
-            parse_ecuid_ecuflash_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId != "")
-            {
-                //emit LOG_D("Parse EcuFlash def files (primary) " + ecuCalDef->RomId;
-                read_ecuflash_ecu_def(ecuCalDef, ecuCalDef->RomId);
-                parse_ecuflash_def_scalings(ecuCalDef);
-            }
-        }
-        if (!ecuCalDef->use_ecuflash_definition && configValues->use_romraider_definitions == "enabled")
-        {
-            parse_ecuid_romraider_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId != "")
-            {
-                //emit LOG_D("Parse RomRaider def files (secondary) " + ecuCalDef->RomId;
-                read_romraider_ecu_def(ecuCalDef, ecuCalDef->RomId);
-            }
-        }
-    }
-    else if (configValues->primary_definition_base == "romraider" && configValues->romraider_definition_files.length())
-    {
-        if (configValues->use_romraider_definitions == "enabled")
-        {
-            parse_ecuid_romraider_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId !="")
-            {
-                //emit LOG_D("Parse RomRaider def files (primary) " + ecuCalDef->RomId;
-                read_romraider_ecu_def(ecuCalDef, ecuCalDef->RomId);
-            }
-        }
-        if(!ecuCalDef->use_romraider_definition && configValues->use_ecuflash_definitions == "enabled")
-        {
-            parse_ecuid_ecuflash_def_files(ecuCalDef, id_is_ascii);
-            if (ecuCalDef->RomId !="")
-            {
-                //emit LOG_D("Parse EcuFlash def files (secondary) " + ecuCalDef->RomId;
-                read_ecuflash_ecu_def(ecuCalDef, ecuCalDef->RomId);
-                parse_ecuflash_def_scalings(ecuCalDef);
-            }
-        }
-    }
+    load_calibration_definition(ecuCalDef);
 
     if (!ecuCalDef->use_romraider_definition && !ecuCalDef->use_ecuflash_definition)
     {
@@ -2349,17 +2175,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     ecuCalDef->FullFileName = filename;
     ecuCalDef->FileSize = QString::number(ecuCalDef->FullRomData.length());
     ecuCalDef->RomInfo.replace(FileSize, QString::number(ecuCalDef->FullRomData.length() / 1024) + "kb");
-
-    const uint romSize = (uint)ecuCalDef->FullRomData.length();
-    for (int i = 0; i < ecuCalDef->NameList.length(); i++)
-    {
-        if (ecuCalDef->AddressList.at(i).toUInt() > romSize || ecuCalDef->XScaleAddressList.at(i).toUInt() > romSize || ecuCalDef->YScaleAddressList.at(i).toUInt() > romSize)
-        {
-            QMessageBox::warning(this, tr("File size error"), "Error in expected ROM size!");
-            ecuCalDef->NameList.clear();
-            return ecuCalDef;
-        }
-    }
 
     QByteArray padding;
     padding.clear();

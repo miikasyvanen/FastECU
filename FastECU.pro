@@ -109,6 +109,7 @@ SOURCES += \
     definition_file_convert.cpp \
     dtc_operations.cpp \
     file_actions.cpp \
+    definition_loader.cpp \
     file_defs_ecuflash.cpp \
     file_defs_romraider.cpp \
     get_key_operations_subaru.cpp \
@@ -192,6 +193,8 @@ HEADERS += \
     serial_port/terminal_reply.h \
     serial_port/terminal_wait.h \
     definition_file_convert.h \
+    definition_resolver.h \
+    definition_normalized.h \
     dtc_operations.h \
     error_codes.h \
     file_actions.h \
