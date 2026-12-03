@@ -149,7 +149,7 @@ bool J2534BridgeClient::Start()
     // Each complete request/response fits in the pipe buffer. No pipelining.
     constexpr DWORD pipeBuffer = 65536;
     if (!CreatePipe(&child_stdin_read, &child_stdin_write, &sa, pipeBuffer) ||
-        !CreatePipe(&child_stdout_read, &child_stdout_write, &sa, pipeBuffer) ||
+        !CreateReplyPipe(child_stdout_read, child_stdout_write, sa, pipeBuffer) ||
         !SetHandleInformation(child_stdin_write, HANDLE_FLAG_INHERIT, 0) ||
         !SetHandleInformation(child_stdout_read, HANDLE_FLAG_INHERIT, 0))
         return fail("Cannot create J2534 IPC pipes");

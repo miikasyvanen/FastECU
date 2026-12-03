@@ -107,13 +107,15 @@ struct MainWindow {
     SerialPortActions transport;SerialPortActions *serial=&transport;
     QTimer logTimer,readTimer,batteryTimer;QTimer *logging_poll_timer=&logTimer,*logparams_poll_timer=&readTimer,*vbatt_timer=&batteryTimer;
     bool failRemoteInTerminal=false,failRestore=false;
+    bool newLoggerOwned=false;
+    bool logger_owns_transport() const { return newLoggerOwned; }
+    bool warn_logger_busy(){if(!newLoggerOwned)return false;++QMessageBox::warnings;return true;}
     bool terminal_active=false,terminal_requested=false,ecu_connection_active=false,ecu_operation_active=false,interface_operation_active=false,logger_control_active=false;
     bool can_listener_on=false,simulate_obd_on=false,haltech_ic7_display_on=false,logparams_read_active=false,log_send_active=false,logging_request_active=false;
-    bool logging_state=true,log_params_request_started=true,datalog_file_open=true,ecu_init_complete=true,ecu_init_started=false,checked=true;
+    bool logging_state=true,log_params_request_started=true,datalog_file_open=true,ecu_init_complete=true,ecu_init_started=false;
     File datalog_file;QString ecuid="ECU",protocol="SSM";SystemLogger logger;SystemLogger *syslogger=&logger;
     int logStarts=0,logStops=0,parsed=0;
     std::function<void()> duringSend;
-    void set_realtime_state(bool state){checked=state;}
     void set_status_bar_label(bool,bool,const QString&){}
     void delay(int){}
     void send_log_request(){
@@ -129,7 +131,7 @@ struct MainWindow {
 };
 DataTerminal::DataTerminal(SerialPortActions *s,MainWindow *m):serial(s),owner(m){
     assert(!s->open&&!s->reading&&!s->sending&&owner->terminal_active&&!owner->terminal_requested);
-    assert(!owner->logging_state&&!owner->log_params_request_started&&!owner->datalog_file_open&&!owner->checked);
+    assert(!owner->logging_state&&!owner->log_params_request_started&&!owner->datalog_file_open);
     assert(!owner->logTimer.active&&!owner->readTimer.active&&!owner->batteryTimer.active);
     assert(!owner->ecu_init_complete&&!owner->ecu_init_started&&owner->ecuid.empty());
     assert(s->ports==QStringList{"OpenPort"});
@@ -143,7 +145,8 @@ cases=r'''
 int main(){
  int count=0;
  auto test=[&](const char*name,void(*fn)()){DataTerminal::windows=0;QMessageBox::warnings=0;QMessageBox::questions=0;QMessageBox::answer=QMessageBox::Yes;QTimer::queue.clear();fn();assert(QTimer::queue.empty());++count;std::cout<<name<<" PASS\n";};
- test("Logger stops before release and terminal, no restart",[]{MainWindow m;m.show_terminal_window();assert(DataTerminal::windows==1&&m.logStops==1&&m.logStarts==0&&m.datalog_file.closed&&!m.logging_state&&!m.checked&&!m.terminal_active&&m.transport.ports==QStringList{"prior"});assert((m.transport.events==std::vector<std::string>{"stop","release","window","destroy"}));});
+ test("New logger owns adapter: no stop, release, reconfigure or terminal window",[]{MainWindow m;m.newLoggerOwned=true;m.show_terminal_window();m.log_ssm_values();m.read_log_serial_data();assert(DataTerminal::windows==0&&QMessageBox::warnings==1&&m.logging_state&&m.logTimer.active&&m.readTimer.active&&m.batteryTimer.active&&m.transport.open&&m.transport.releases==0&&m.transport.sets==0&&m.transport.reads==0&&m.logStarts==0&&m.logStops==0);});
+ test("Logger stops before release and terminal, no restart",[]{MainWindow m;m.show_terminal_window();assert(DataTerminal::windows==1&&m.logStops==1&&m.logStarts==0&&m.datalog_file.closed&&!m.logging_state&&!m.terminal_active&&m.transport.ports==QStringList{"prior"});assert((m.transport.events==std::vector<std::string>{"stop","release","window","destroy"}));});
  test("Idle adapter released without sending logger stop",[]{MainWindow m;m.logging_state=false;m.show_terminal_window();assert(DataTerminal::windows==1&&m.logStops==0&&m.transport.releases==1);});
  test("Invalid port keeps existing logger",[]{MainWindow m;m.port.index=-1;m.show_terminal_window();assert(DataTerminal::windows==0&&QMessageBox::warnings==1&&m.logging_state&&m.logTimer.active&&m.transport.releases==0);});
  test("Remote compatibility handover after explicit consent",[]{MainWindow m;m.transport.direct=false;m.show_terminal_window();assert(DataTerminal::windows==1&&QMessageBox::questions==1&&m.logStops==1&&m.transport.releases==1&&!m.logging_state&&!m.transport.scopeActive&&m.transport.ports==QStringList{"prior"}&&!m.logTimer.active&&!m.readTimer.active&&!m.batteryTimer.active);});

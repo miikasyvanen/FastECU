@@ -18,6 +18,7 @@ DEFINES += QT_DEPRECATED_WARNINGS #QT_SSL
 
 #Windows common
 win32 {
+    LIBS += -lshell32
     SOURCES += serial_port/J2534_win.cpp \
                serial_port/j2534_bridge/j2534_bridge_client.cpp \
                serial_port/j2534_bridge/j2534_bridge_protocol.cpp \
@@ -182,6 +183,7 @@ SOURCES += \
     serial_port/serial_port_actions_direct.cpp \
     serial_port/websocketiodevice.cpp \
     settings.cpp \
+    ecu_logger_window.cpp \
     systemlogger.cpp \
     vehicle_select.cpp \
     verticallabel.cpp
@@ -260,6 +262,7 @@ HEADERS += \
     modules/ecu/flash_ecu_subaru_hitachi_m32r_kline.h \
     modules/ecu/flash_ecu_subaru_hitachi_sh7058_can.h \
     modules/ecu/flash_ecu_subaru_hitachi_sh72543r_can.h \
+    modules/ecu/hitachi_sh7254r_reply.h \
     modules/page_write_retry.h \
     modules/read_page_check.h \
     modules/ecu/flash_ecu_subaru_hitachi_rh850_can.h \
@@ -284,6 +287,9 @@ HEADERS += \
     serial_port/serial_port_actions_direct.h \
     serial_port/websocketiodevice.h \
     settings.h \
+    ecu_logger_core.h \
+    ecu_logger_definitions.h \
+    ecu_logger_window.h \
     systemlogger.h \
     vehicle_select.h \
     verticallabel.h

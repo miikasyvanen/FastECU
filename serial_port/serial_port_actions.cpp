@@ -263,6 +263,11 @@ bool SerialPortActions::set_responsive_j2534_reads(bool enabled)
 #endif
 }
 
+bool SerialPortActions::set_raw_iso15765_replies(bool enabled)
+{
+    return isDirectConnection() && serial_direct ? serial_direct->set_raw_iso15765_replies(enabled) : false;
+}
+
 bool SerialPortActions::responsive_j2534_wait_enabled()
 {
     return isDirectConnection() && serial_direct && serial_direct->responsive_j2534_wait_enabled();
@@ -1200,6 +1205,11 @@ QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)
 
     set_comm_busy(false);
     return response;
+}
+
+bool SerialPortActions::last_receive_failed()
+{
+    return isDirectConnection() && serial_direct && serial_direct->last_receive_failed();
 }
 
 QByteArray SerialPortActions::read_serial_data(uint16_t timeout)

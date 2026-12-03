@@ -174,6 +174,23 @@ inline Result inspect(const Profile &p, const char *data, std::size_t size)
     return {sum == checksumTarget ? State::Pass : State::Fail, sum};
 }
 
+// Only for readback at a confirmed smaller flash boundary. Do not use this
+// offline check as permission to erase/program an ECU.
+inline const Profile *verifiedSmallerReadback(const char *data, std::size_t size,
+                                               const char *calId, std::size_t calIdSize)
+{
+    if (!calId || calIdSize != 8 || !asciiCalId(calId)) return nullptr;
+    for (const auto &p : profiles) {
+        if (p.size != size || size == 0x280000 || inspect(p, data, size).state != State::Pass)
+            continue;
+        const bool sameCal = p.algorithm == Algorithm::Hitachi7059
+            ? std::memcmp(data + 0x19040, calId, 8) == 0 || std::memcmp(data + 0x18FC4, calId, 8) == 0
+            : std::memcmp(data + 0x802a, calId, 8) == 0;
+        if (sameCal) return &p;
+    }
+    return nullptr;
+}
+
 enum class Correction { Unchanged, Corrected, InvalidLayout, Unsupported, VerificationFailed };
 
 // Upstream uses the same final balance word for all three Hitachi sizes.

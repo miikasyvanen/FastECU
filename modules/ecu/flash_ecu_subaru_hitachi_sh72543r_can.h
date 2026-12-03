@@ -12,6 +12,8 @@
 #include <QWidget>
 #include <QtCharts/QChartView>
 #include <QLineSeries>
+#include <initializer_list>
+#include "hitachi_sh7254r_reply.h"
 
 #include <kernelcomms.h>
 #include <kernelmemorymodels.h>
@@ -20,6 +22,7 @@
 
 //Forward declaration
 class SerialPortActions;
+class QPushButton;
 
 QT_BEGIN_NAMESPACE
 namespace Ui
@@ -37,6 +40,7 @@ public:
     ~FlashEcuSubaruHitachiSH72543rCan();
 
     void run();
+    void request_stop();
 
 signals:
     void external_logger(QString message);
@@ -55,12 +59,22 @@ private:
 
     bool kill_process = false;
     bool kernel_alive = false;
-    // In-car entry: the other modules were quieted (woken again at the end); the user stopped at the kernel, before the erase.
+    bool read_cleanup_ok = true;
+    bool write_in_progress = false;
+    bool operation_active = false;
+    bool transport_unusable = false;
+    bool diagnostic_unresolved = false;
     bool car_quieted = false;
     bool stopped_before_erase = false;
+    bool erase_started = false;
     QString entry_way;
-    // The answer byte to A8 00 00 00 D7 (connect_bootloader): A0 / 20 = bench, anything else = in a car, -1 = no answer.
     int programming_mode = -1;
+    bool prewrite_engine_running = false;
+    bool sh7059_identity_confirmed = false;
+    bool sh7059_geometry_confirmed = false;
+    QByteArray sh7059_cal_id;
+    int read_timeout_ms = 2000;
+    int read_pending_ms = 10000;
     bool request_denso_kernel_init = false;
     bool request_denso_kernel_id = false;
 
@@ -86,16 +100,36 @@ private:
     QString flash_method;
     QString kernel;
 
-    void closeEvent(QCloseEvent *event);
+    void closeEvent(QCloseEvent *event) override;
+    void reject() override;
+    bool open_connection();
+    void close_connection();
+    void set_operation_busy(bool busy);
+    void run_action(bool identify);
+    bool prewrite_conditions();
+    void log_adapter_voltage();
+    bool read_identifiers(bool forOperation = false);
+    void execute_operation(int ret);
 
     int connect_bootloader();
     int read_mem(uint32_t start_addr, uint32_t length);
+    int read_image(uint32_t length, QByteArray &image);
+    bool begin_read_session();
+    bool confirm_sh7059_geometry();
+    bool send_checked_frame(const QByteArray &request, bool cleanup = false);
+    bool read_exchange(const QByteArray &request, QByteArray &response, uint8_t service,
+                       std::initializer_list<uint8_t> positive, int exactSize = 0,
+                       int settleMs = 0, bool cleanup = false, bool rangeBoundary = false);
+    bool finish_read_session();
+    HitachiSh7254rReply::Result programming_exchange(const QByteArray &request, QByteArray &response,
+                       uint8_t service, std::initializer_list<uint8_t> positive,
+                       int completionMs = 0, int settleMs = 0);
     int write_mem();
     int reflash_block(const uint8_t *newdata, const struct flashdev_t *fdt, unsigned blockno);
     int erase_mem();
     int enter_kernel_session();
     QByteArray uds_request(uint16_t id, const QByteArray &payload, int settle_ms = 200);
-    void broadcast_frames(bool wake);
+    bool broadcast_frames(bool wake);
     QByteArray request_download_message(uint32_t length_override = 0);
 
     QByteArray generate_can_seed_key(QByteArray requested_seed);
@@ -112,6 +146,9 @@ private:
 
     SerialPortActions *serial;
     Ui::EcuOperationsWindow *ui;
+    QPushButton *read_button = nullptr;
+    QPushButton *ident_button = nullptr;
+    QPushButton *close_button = nullptr;
 
 };
 

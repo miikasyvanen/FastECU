@@ -2,7 +2,34 @@
 #include "appearance.h"
 #include <QComboBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
+#include <QScrollArea>
+#include <QPushButton>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QDir>
+#include <QFileInfo>
+#include <QMessageBox>
 #include "ui_settings.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <shellapi.h>
+#endif
+
+// Pass a directory, not a file URL, to the Windows shell. Never fall back
+// to the application working directory if the configured directory is invalid.
+static bool openExistingFolder(const QString &folder)
+{
+    if (folder.isEmpty() || !QDir::isAbsolutePath(folder) || !QFileInfo(folder).isDir())
+        return false;
+#ifdef Q_OS_WIN
+    const QString native = QDir::toNativeSeparators(folder);
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open",
+        reinterpret_cast<LPCWSTR>(native.utf16()), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+#else
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+#endif
+}
 
 Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *parent)
     : QDialog(parent),
@@ -22,6 +49,9 @@ Settings::Settings(FileActions::ConfigValuesStructure *configValues, QWidget *pa
 
     ui->dir_page->setLayout(create_files_config_page(configValues));
     ui->ui_page->setLayout(create_ui_config_page(configValues));
+    QWidget *foldersPage = new QWidget(ui->pages_widget);
+    foldersPage->setLayout(create_folders_page());
+    ui->pages_widget->addWidget(foldersPage);
 
     ui->save_button->hide();
     //connect(ui->save_button, SIGNAL (clicked()), this, SLOT (save_config_file()));
@@ -62,12 +92,6 @@ int Settings::save_config_file()
 QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructure *configValues)
 {
     QGroupBox *romraider_definitions_group = new QGroupBox(tr("RomRaider Definition Files"));
-    /*
-    qDebug() << "Calibration path:" << configValues->calibration_files_directory;
-    qDebug() << "Romraider definition files:" << configValues->romraider_definition_files;
-    qDebug() << "EcuFlash definition path:" << configValues->ecuflash_definition_files_directory;
-    qDebug() << "Log files path:" << configValues->log_files_directory;
-*/
 
     QCheckBox *romraider_defs_enabled = new QCheckBox("Enabled");
     if (configValues->use_romraider_definitions == "enabled")
@@ -137,31 +161,6 @@ QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructu
     romraider_logger_file_layout->addWidget(romraider_logger_file_lineedit);
     romraider_logger_file_layout->addWidget(romraider_logger_file_browse_button);
 
-    QGroupBox *ecu_cal_dir_group = new QGroupBox(tr("Calibrations Directory"));
-    ecu_cal_dir_lineedit = new QLineEdit;
-    ecu_cal_dir_lineedit->setText(configValues->calibration_files_directory);
-
-    QPushButton *ecu_cal_dir_browse_button = new QPushButton;
-    ecu_cal_dir_browse_button->setIcon(QIcon(":/icons/document-open.png"));
-    connect(ecu_cal_dir_browse_button, &QAbstractButton::clicked, this, &Settings::set_ecu_cal_dir);
-
-    QHBoxLayout *ecu_cal_dir_layout = new QHBoxLayout;
-    ecu_cal_dir_layout->addWidget(ecu_cal_dir_lineedit);
-    ecu_cal_dir_layout->addWidget(ecu_cal_dir_browse_button);
-
-    QGroupBox *log_files_group = new QGroupBox(tr("Logfiles Directory"));
-
-    log_files_dir_lineedit = new QLineEdit;
-    log_files_dir_lineedit->setText(configValues->datalog_files_directory);
-
-    QPushButton *log_files_dir_browse_button = new QPushButton;
-    log_files_dir_browse_button->setIcon(QIcon(":/icons/document-open.png"));
-    connect(log_files_dir_browse_button, &QAbstractButton::clicked, this, &Settings::set_log_files_dir);
-
-    QHBoxLayout *log_files_dir_layout = new QHBoxLayout;
-    log_files_dir_layout->addWidget(log_files_dir_lineedit);
-    log_files_dir_layout->addWidget(log_files_dir_browse_button);
-
     QVBoxLayout *definition_layout = new QVBoxLayout;
     definition_layout->addLayout(romraider_def_files_layout);
     romraider_definitions_group->setLayout(definition_layout);
@@ -175,20 +174,10 @@ QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructu
     romraider_logger_layout->addLayout(romraider_logger_file_layout);
     romraider_logger_file_group->setLayout(romraider_logger_layout);
 
-    QVBoxLayout *calibration_layout = new QVBoxLayout;
-    calibration_layout->addLayout(ecu_cal_dir_layout);
-    ecu_cal_dir_group->setLayout(calibration_layout);
-
-    QVBoxLayout *log_files_layout = new QVBoxLayout;
-    log_files_layout->addLayout(log_files_dir_layout);
-    log_files_group->setLayout(log_files_layout);
-
     QVBoxLayout *directory_layout = new QVBoxLayout;
     directory_layout->addWidget(romraider_definitions_group);
     directory_layout->addWidget(romraider_logger_file_group);
     directory_layout->addWidget(ecuflash_def_dir_group);
-    directory_layout->addWidget(ecu_cal_dir_group);
-    directory_layout->addWidget(log_files_group);
     directory_layout->addStretch(1);
 
     return directory_layout;
@@ -235,8 +224,68 @@ QVBoxLayout *Settings::create_ui_config_page(FileActions::ConfigValuesStructure 
     return ui_config_layout;
 }
 
+QVBoxLayout *Settings::create_folders_page()
+{
+    QVBoxLayout *layout = new QVBoxLayout;
+    QLabel *description = new QLabel(tr("FastECU profile folders. Browse changes the storage directory; Open opens the displayed folder without changing settings."));
+    description->setWordWrap(true);
+    layout->addWidget(description);
+    QGroupBox *group = new QGroupBox(tr("FastECU folders"));
+    QFormLayout *rows = new QFormLayout(group);
+    auto addFolder = [this, rows](const QString &name, const QString &path,
+                                 void (Settings::*browse)()) -> QLineEdit * {
+        QWidget *row = new QWidget;
+        QHBoxLayout *line = new QHBoxLayout(row);
+        line->setContentsMargins(0, 0, 0, 0);
+        QLineEdit *value = new QLineEdit;
+        value->setText(QDir::toNativeSeparators(
+            user_paths::absolutePath(path, configValues->base_config_directory)));
+        value->setReadOnly(browse == nullptr);
+        line->addWidget(value, 1);
+        QPushButton *choose = new QPushButton(tr("Browse..."));
+        choose->setEnabled(browse != nullptr);
+        if (browse)
+            connect(choose, &QPushButton::clicked, this, browse);
+        else
+            choose->setToolTip(tr("Managed by the FastECU profile"));
+        line->addWidget(choose);
+        QPushButton *open = new QPushButton(tr("Open"));
+        open->setIcon(QIcon(":/icons/document-open.png"));
+        line->addWidget(open);
+        connect(open, &QPushButton::clicked, this, [this, value] {
+            const QString folder = user_paths::absolutePath(value->text(), configValues->base_config_directory);
+            if (!openExistingFolder(folder))
+                QMessageBox::warning(this, tr("Open folder"), tr("Cannot open directory: %1").arg(folder));
+        });
+        rows->addRow(name, row);
+        return value;
+    };
+    addFolder(tr("Profile root"), configValues->base_config_directory, nullptr);
+    ecu_cal_dir_lineedit = addFolder(tr("Calibrations"), configValues->calibration_files_directory, &Settings::set_ecu_cal_dir);
+    addFolder(tr("Config"), configValues->config_files_directory, nullptr);
+    addFolder(tr("Definitions"), configValues->definition_files_directory, nullptr);
+    addFolder(tr("Kernels"), configValues->kernel_files_directory, nullptr);
+    log_files_dir_lineedit = addFolder(tr("Datalogs"), configValues->datalog_files_directory, &Settings::set_log_files_dir);
+    addFolder(tr("System logs"), configValues->syslog_files_directory, nullptr);
+    if (configValues->portable_profile)
+        addFolder(tr("Portable settings"), QDir(configValues->base_config_directory).filePath("settings"), nullptr);
+    QScrollArea *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(group);
+    layout->addWidget(scroll, 1);
+    return layout;
+}
+
 void Settings::create_list_icons()
 {
+    QListWidgetItem *ui_config_item = new QListWidgetItem(ui->list_widget);
+    ui_config_item->setIcon(QIcon(":/icons/preferences-system.png"));
+    ui_config_item->setText(tr("UI"));
+    ui_config_item->setSizeHint(QSize(64, 64));
+    //uiConfigButton->setTextAlignment(Qt::AlignHCenter);
+    ui_config_item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+
     QListWidgetItem *file_config_item = new QListWidgetItem(ui->list_widget);
     file_config_item->setIcon(QIcon(":/icons/document-open.png"));
     file_config_item->setText(tr("Files"));
@@ -244,12 +293,11 @@ void Settings::create_list_icons()
     //fileConfigButton->setTextAlignment(Qt::AlignHCenter);
     file_config_item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 
-    QListWidgetItem *ui_config_item = new QListWidgetItem(ui->list_widget);
-    ui_config_item->setIcon(QIcon(":/icons/preferences-system.png"));
-    ui_config_item->setText(tr("Ui config"));
-    ui_config_item->setSizeHint(QSize(64, 64));
-    //uiConfigButton->setTextAlignment(Qt::AlignHCenter);
-    ui_config_item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+    QListWidgetItem *folders_item = new QListWidgetItem(ui->list_widget);
+    folders_item->setIcon(QIcon(":/icons/document-open.png"));
+    folders_item->setText(tr("Folders"));
+    folders_item->setSizeHint(QSize(64, 64));
+    folders_item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 
     connect(ui->list_widget, &QListWidget::currentItemChanged, this, &Settings::change_page);
 }
@@ -339,7 +387,7 @@ void Settings::set_ecu_cal_dir()
 {
 
     QString calibration_dir = QFileDialog::getExistingDirectory(this, tr("Select calibrations directory"),
-                                                                configValues->calibration_files_directory,
+                                                                user_paths::absolutePath(ecu_cal_dir_lineedit->text(), configValues->base_config_directory),
                                                                 QFileDialog::ShowDirsOnly
                                                                     | QFileDialog::DontResolveSymlinks);
 
@@ -347,9 +395,9 @@ void Settings::set_ecu_cal_dir()
     //if (!calibration_dir.endsWith("/") && !calibration_dir.endsWith("\\"))
     //    calibration_dir.append("/");
     if (!calibration_dir.isEmpty()){
-        configValues->calibration_files_directory = calibration_dir;
-        ecu_cal_dir_lineedit->clear();
-        ecu_cal_dir_lineedit->setText(configValues->calibration_files_directory);
+        configValues->calibration_files_directory = user_paths::directoryPath(calibration_dir, configValues->base_config_directory);
+        ecu_cal_dir_lineedit->setText(QDir::toNativeSeparators(
+            user_paths::absolutePath(configValues->calibration_files_directory, configValues->base_config_directory)));
     }
     //else
     //    QMessageBox::information(this, tr("Calibration directory"), "No directory selected");
@@ -359,7 +407,7 @@ void Settings::set_log_files_dir()
 {
 
     QString logfiles_dir = QFileDialog::getExistingDirectory(this, tr("Select logfiles directory"),
-                                                             configValues->datalog_files_directory,
+                                                             user_paths::absolutePath(log_files_dir_lineedit->text(), configValues->base_config_directory),
                                                              QFileDialog::ShowDirsOnly
                                                                  | QFileDialog::DontResolveSymlinks);
 
@@ -368,9 +416,9 @@ void Settings::set_log_files_dir()
     //if (!logfiles_dir.endsWith("/") && !logfiles_dir.endsWith("\\"))
     //    logfiles_dir.append("/");
     if (!logfiles_dir.isEmpty()){
-        configValues->datalog_files_directory = logfiles_dir;
-        log_files_dir_lineedit->clear();
-        log_files_dir_lineedit->setText(configValues->datalog_files_directory);
+        configValues->datalog_files_directory = user_paths::directoryPath(logfiles_dir, configValues->base_config_directory);
+        log_files_dir_lineedit->setText(QDir::toNativeSeparators(
+            user_paths::absolutePath(configValues->datalog_files_directory, configValues->base_config_directory)));
     }
     //else
     //    QMessageBox::information(this, tr("Logger files directory"), "No directory selected");

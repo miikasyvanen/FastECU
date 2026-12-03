@@ -62,6 +62,7 @@ struct MainWindow{
     quint64 manualProtocolDocumentId=0;int resets=0;bool writeEnabled=false;
     int selected_document()const{return selection;}
     QString tr(const char*s){return s;}
+    bool newLoggerOwned=false;bool logger_owns_transport()const{return newLoggerOwned;}
     bool protocol_change_blocked()const;bool document_write_protocol_allowed()const;
     void refresh_protocol_status();void refresh_protocol_controls();void update_protocol_info(int);void apply_protocol_row(int,bool);
     QStringList create_flash_transports_list();QStringList create_log_transports_list();
@@ -77,6 +78,7 @@ int main(){MainWindow w;int n=0;auto check=[&](bool b){++n;if(!b){std::cerr<<"Ch
     w.apply_protocol_row(0,false);check(w.writeEnabled);check(w.resets==1);check(w.log.currentText()=="iso15765");check(w.flash.currentText()=="CAN");
     w.select(0);check(w.resets==1);w.select(1);check(w.resets==2);check(w.cfg.flash_protocol_selected_mcu=="SH72544R");check(w.cfg.flash_protocol_selected_protocol_name==w.cfg.flash_protocol_protocol_name[1]);check(w.cfg.flash_protocol_selected_model=="B"&&w.cfg.flash_protocol_selected_version=="b");check(w.cfg.flash_protocol_selected_log_protocol=="UDS"&&w.cfg.flash_protocol_selected_checksum=="yes");check(w.flash.currentText()=="iso15765"&&w.log.currentText()=="CAN");check(w.writeEnabled);
     w.logging_state=true;w.select(0);check(w.resets==2);check(w.cfg.flash_protocol_selected_mcu=="SH72544R");check(!w.writeEnabled);check(w.label.text.find("ROM expects")!=QString::npos);w.apply_protocol_row(2,true);check(w.resets==2&&w.manualProtocolDocumentId==0);w.logging_state=false;w.select(0);check(w.resets==3&&w.writeEnabled);
+    w.newLoggerOwned=true;w.select(1);check(w.resets==3&&!w.writeEnabled);w.newLoggerOwned=false;
     w.terminal_active=true;w.select(1);check(w.resets==3&&!w.writeEnabled);w.terminal_active=false;w.select(1);check(w.resets==4&&w.writeEnabled);
     w.select(2);check(w.resets==4&&!w.writeEnabled);check(w.label.text.find("unresolved")!=QString::npos);w.apply_protocol_row(2,true);check(w.resets==5&&w.writeEnabled);check(w.manualProtocolDocumentId==13);check(w.label.text.find("Manual ROM protocol")!=QString::npos);w.select(2);check(w.resets==5&&w.writeEnabled);
     w.select(3);check(w.resets==5&&!w.writeEnabled&&w.manualProtocolDocumentId==0);w.apply_protocol_row(2,true);check(!w.writeEnabled);w.select(2);check(!w.writeEnabled);w.apply_protocol_row(0,true);check(!w.writeEnabled);

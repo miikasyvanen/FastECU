@@ -82,14 +82,14 @@
           </sizepolicy>
          </property>
          <property name="currentIndex">
-          <number>1</number>
+          <number>0</number>
          </property>
+         <widget class="QWidget" name="ui_page"/>
          <widget class="QWidget" name="dir_page">
           <property name="enabled">
            <bool>true</bool>
           </property>
          </widget>
-         <widget class="QWidget" name="ui_page"/>
         </widget>
        </item>
       </layout>

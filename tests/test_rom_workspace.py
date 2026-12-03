@@ -139,7 +139,8 @@ int main(){
 # Verify integration wiring separately from behavioral tests.
 assert menu.count('record_rom_edit(t.rom_number);') == 4
 assert 'cal->documentHistory.markSaved();' in main
-assert main.index('!file.commit()',main.index('bool MainWindow::save_document')) < main.index('cal->documentHistory.markSaved();')
+save_document = function(main, 'bool MainWindow::save_document(')
+assert save_document.index('!file.commit()') < save_document.index('cal->documentHistory.markSaved();')
 assert 'close_document_maps(index);' in function(main,'void MainWindow::close_calibration()')
 assert 'refresh_calibration_values(ecuCalDef);' in actions
 assert 'if (!rom_map_may_overlap(ecuCalDef, i, first, end)) continue;' in actions

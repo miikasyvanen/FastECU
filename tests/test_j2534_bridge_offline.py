@@ -19,8 +19,30 @@ WINDOWS = r'''
 #include <cstring>
 #include <vector>
 using DWORD=uint32_t;using BOOL=int;using SIZE_T=size_t;
-struct FakeHandle { std::vector<unsigned char> data;size_t pos=0;bool closed=false;bool process=false;uint64_t ready=0;DWORD chunk=0xffffffff;};
-using HANDLE=FakeHandle*;using HMODULE=void*;
+struct FakeHandle { std::vector<unsigned char> data;size_t pos=0;bool closed=false;bool process=false;uint64_t ready=0;DWORD chunk=0xffffffff;bool event=false,signaled=false;void *pending=nullptr;};
+using HANDLE=FakeHandle*;using HMODULE=void*;using ULONG=unsigned long;
+struct OVERLAPPED { HANDLE hEvent=nullptr; HANDLE pipe=nullptr; void *buffer=nullptr; DWORD count=0,got=0; bool active=false,canceled=false; };
+#define ERROR_SUCCESS 0
+#define ERROR_ACCESS_DENIED 5
+#define ERROR_INVALID_DATA 13
+#define ERROR_BROKEN_PIPE 109
+#define ERROR_PIPE_CONNECTED 535
+#define ERROR_IO_PENDING 997
+#define ERROR_IO_INCOMPLETE 996
+#define ERROR_OPERATION_ABORTED 995
+#define ERROR_NOT_FOUND 1168
+#define PIPE_ACCESS_INBOUND 1
+#define FILE_FLAG_OVERLAPPED 0x40000000
+#define FILE_FLAG_FIRST_PIPE_INSTANCE 0x80000
+#define PIPE_TYPE_BYTE 0
+#define PIPE_READMODE_BYTE 0
+#define PIPE_WAIT 0
+#define PIPE_REJECT_REMOTE_CLIENTS 8
+#define WAIT_FAILED 0xffffffffu
+inline unsigned cancels=0,drains=0,liveEvents=0;
+inline bool failWait=false;
+inline DWORD GetCurrentProcessId(){return 123;}
+
 #define INVALID_HANDLE_VALUE reinterpret_cast<HANDLE>(-1)
 #define TRUE 1
 #define FALSE 0
@@ -53,30 +75,73 @@ extern uint64_t ticks;
 extern DWORD lastError;
 extern HANDLE inputPipe,outputPipe;
 inline uint64_t GetTickCount64(){return ticks;}
-inline void Sleep(DWORD n){ticks+=n;}
-inline BOOL ReadFile(HANDLE h,void *b,DWORD n,DWORD *out,void*){
+inline BOOL copyReady(HANDLE h,void *b,DWORD n,DWORD *out){
     if(!h||h->closed||ticks<h->ready)return 0;
     *out=static_cast<DWORD>(std::min<size_t>(std::min(n,h->chunk),h->data.size()-h->pos));
     if(*out)std::memcpy(b,h->data.data()+h->pos,*out);
     h->pos+=*out;return 1;
+}
+inline BOOL ReadFile(HANDLE h,void *b,DWORD n,DWORD *out,OVERLAPPED *ov){
+    if(!h||h->closed){lastError=ERROR_BROKEN_PIPE;return 0;}
+    if(!ov)return copyReady(h,b,n,out);
+    ov->pipe=h;ov->buffer=b;ov->count=n;ov->got=0;ov->canceled=false;
+    if(ticks>=h->ready&&h->pos<h->data.size()){
+        copyReady(h,b,n,&ov->got);*out=ov->got;ov->hEvent->signaled=true;return 1;
+    }
+    *out=0;ov->active=true;ov->hEvent->pending=ov;lastError=ERROR_IO_PENDING;return 0;
+}
+inline HANDLE CreateEventA(SECURITY_ATTRIBUTES*,BOOL,BOOL initial,const char*){
+    auto h=new FakeHandle;h->event=true;h->signaled=initial;++liveEvents;return h;
+}
+inline BOOL ResetEvent(HANDLE h){assert(h&&h->event&&!h->pending);h->signaled=false;return 1;}
+inline BOOL CancelIoEx(HANDLE,OVERLAPPED *ov){
+    if(!ov->active){lastError=ERROR_NOT_FOUND;return 0;}
+    ++cancels;ov->active=false;ov->canceled=true;ov->hEvent->pending=nullptr;ov->hEvent->signaled=true;return 1;
+}
+inline BOOL GetOverlappedResult(HANDLE,OVERLAPPED *ov,DWORD *out,BOOL wait){
+    if(wait)++drains;
+    assert(!wait||!ov->active);
+    if(ov->active){lastError=ERROR_IO_INCOMPLETE;return 0;}
+    if(ov->canceled){lastError=ERROR_OPERATION_ABORTED;return 0;}
+    *out=ov->got;return 1;
 }
 inline BOOL WriteFile(HANDLE h,const void *b,DWORD n,DWORD *out,void*){
     if(!h||h->closed)return 0;
     *out=std::min(n,h->chunk);auto p=static_cast<const unsigned char*>(b);
     h->data.insert(h->data.end(),p,p+*out);return 1;
 }
-inline BOOL PeekNamedPipe(HANDLE h,void*,DWORD,DWORD*,DWORD *n,DWORD*){
-    if(!h||h->closed)return 0;
-    *n=ticks>=h->ready?static_cast<DWORD>(h->data.size()-h->pos):0;return 1;
+inline BOOL CloseHandle(HANDLE h){
+    if(h&&h!=INVALID_HANDLE_VALUE){if(h->event){assert(!h->pending);--liveEvents;delete h;}else h->closed=true;}return 1;
 }
-inline BOOL CloseHandle(HANDLE h){if(h&&h!=INVALID_HANDLE_VALUE)h->closed=true;return 1;}
-inline DWORD WaitForSingleObject(HANDLE h,DWORD){return h&&h->process&&!h->closed?WAIT_TIMEOUT:WAIT_OBJECT_0;}
+inline DWORD WaitForSingleObject(HANDLE h,DWORD ms){
+    if(!h||!h->event)return h&&h->process&&!h->closed?WAIT_TIMEOUT:WAIT_OBJECT_0;
+    if(failWait)return WAIT_FAILED;
+    if(h->signaled)return WAIT_OBJECT_0;
+    auto ov=static_cast<OVERLAPPED*>(h->pending);assert(ov&&ov->active);
+    auto p=ov->pipe;
+    if(p->pos<p->data.size()&&p->ready<=ticks+ms){
+        ticks=std::max(ticks,p->ready);copyReady(p,ov->buffer,ov->count,&ov->got);
+        ov->active=false;h->pending=nullptr;h->signaled=true;return WAIT_OBJECT_0;
+    }
+    ticks+=ms;return WAIT_TIMEOUT;
+}
 inline BOOL TerminateProcess(HANDLE h,unsigned){if(h)h->process=false;return 1;}
 inline DWORD GetLastError(){return lastError;}
 inline void SetLastError(DWORD e){lastError=e;}
 inline BOOL CreatePipe(HANDLE*,HANDLE*,SECURITY_ATTRIBUTES*,DWORD){return 0;}
 inline BOOL SetHandleInformation(HANDLE,DWORD,DWORD){return 1;}
-inline HANDLE CreateFileA(const char*,DWORD,DWORD,SECURITY_ATTRIBUTES*,DWORD,DWORD,HANDLE){return INVALID_HANDLE_VALUE;}
+inline FakeHandle namedServer,namedClient;
+inline bool namedOpen=false,wrongPeer=false,failClient=false;
+inline HANDLE CreateNamedPipeA(const char*,DWORD access,DWORD mode,DWORD instances,DWORD,DWORD,DWORD,SECURITY_ATTRIBUTES *sa){
+    assert((access&FILE_FLAG_OVERLAPPED)&&(access&FILE_FLAG_FIRST_PIPE_INSTANCE)&&(mode&PIPE_REJECT_REMOTE_CLIENTS)&&instances==1&&!sa);
+    namedServer={};namedClient={};namedOpen=true;return &namedServer;
+}
+inline HANDLE CreateFileA(const char*,DWORD,DWORD,SECURITY_ATTRIBUTES *sa,DWORD,DWORD,HANDLE){
+    if(!namedOpen||failClient){lastError=ERROR_ACCESS_DENIED;return INVALID_HANDLE_VALUE;}
+    assert(sa&&sa->inherit);return &namedClient;
+}
+inline BOOL ConnectNamedPipe(HANDLE h,OVERLAPPED *ov){assert(h==&namedServer&&ov&&ov->hEvent);lastError=ERROR_PIPE_CONNECTED;return 0;}
+inline BOOL GetNamedPipeClientProcessId(HANDLE h,ULONG *peer){assert(h==&namedServer);*peer=wrongPeer?999:GetCurrentProcessId();return 1;}
 inline BOOL InitializeProcThreadAttributeList(void*,DWORD,DWORD,SIZE_T *sz){*sz=64;return 1;}
 inline BOOL UpdateProcThreadAttribute(void*,DWORD,size_t,void*,size_t,void*,void*){return 1;}
 inline void DeleteProcThreadAttributeList(void*){}
@@ -143,6 +208,28 @@ int main(){
     wire.pos=0;check(!ReadFrameExactTimed(&wire,Function::kPassThruReadMsgs,result,4,50));
     wire.pos=0;wire.data.pop_back();ticks=0;wire.ready=0;check(!ReadFrameExactTimed(&wire,Function::kPassThruReadMsgs,result,5,50));check(ticks==50);
     wire.closed=true;check(!ReadFrameExactTimed(&wire,Function::kPassThruReadMsgs,result,5,50));
+    check(cancels==1&&drains==1&&liveEvents==0);
+    // Event completion wakes exactly when the data becomes ready, not at a
+    // polling/timer boundary. Sliced idle handling remains optional.
+    FakeHandle fast;check(WriteFrame(&fast,Function::kHello,message,5));
+    ticks=0;fast.ready=1;check(ReadFrameExactTimed(&fast,Function::kHello,result,5,50));
+    check(ticks==1&&std::memcmp(message,result,5)==0&&liveEvents==0);
+    // A wait error must cancel and drain, just like deadline expiry.
+    FakeHandle stalled;ticks=0;failWait=true;
+    check(!ReadFrameExactTimed(&stalled,Function::kHello,result,5,50));failWait=false;
+    check(cancels==2&&drains==2&&liveEvents==0);
+    // No indefinite wait or leak on a bad pointer/size.
+    check(!ReadFrameExactTimed(nullptr,Function::kHello,result,5,50));
+    check(!ReadFrameExactTimed(&fast,Function::kHello,nullptr,1,50));
+    check(!ReadFrameExactTimed(&fast,Function::kHello,result,kMaxFramePayload+1,50));
+    check(liveEvents==0);
+    // Only the child-facing writer is inheritable; refuse a foreign client.
+    HANDLE rx=nullptr,tx=nullptr;SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+    check(CreateReplyPipe(rx,tx,sa,65536)&&rx==&namedServer&&tx==&namedClient);
+    CloseHandle(rx);CloseHandle(tx);
+    wrongPeer=true;check(!CreateReplyPipe(rx,tx,sa,65536)&&!rx&&!tx&&namedServer.closed&&namedClient.closed);wrongPeer=false;
+    failClient=true;check(!CreateReplyPipe(rx,tx,sa,65536)&&!rx&&!tx&&namedServer.closed);failClient=false;namedOpen=false;
+    check(liveEvents==0);
     check(!WriteFrame(&wire,Function::kHello,nullptr,1));
     check(!WriteFrame(&wire,Function::kHello,message,kMaxFramePayload+1));
     VendorApi api;api.read_msgs=vendorRead;api.ioctl=vendorIoctl;
