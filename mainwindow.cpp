@@ -1062,7 +1062,9 @@ bool MainWindow::flash_protocol_test_write_allowed()
     if (id < 0 || id >= configValues->flash_protocol_test_write.length() || id >= configValues->flash_protocol_kernel.length())
         return false;
     // Modules that implement their own dry run on the ECU's on-board loader (stop before erase)
-    static const QStringList own_dry_run = { "sub_tcu_hitachi_m32r_kline", "sub_tcu_hitachi_m32r_kline_recovery" };
+    static const QStringList own_dry_run = { "sub_tcu_hitachi_m32r_kline", "sub_tcu_hitachi_m32r_kline_recovery",
+                                             // Hitachi SH7059 / SH72543R / SH72544R: enter the on-board kernel (74 20), stop before the erase
+                                             "sub_ecu_hitachi_sh7059_can", "sub_ecu_hitachi_sh72543r_can", "sub_ecu_hitachi_sh72544r_can_2_5mb" };
     if (own_dry_run.contains(configValues->flash_protocol_selected_protocol_name))
         return configValues->flash_protocol_test_write.at(id) == "yes";
     return configValues->flash_protocol_test_write.at(id) == "yes"
@@ -1456,6 +1458,12 @@ int MainWindow::start_ecu_operations(QString cmd_type)
         }
         else if (configValues->flash_protocol_selected_protocol_name.startsWith("sub_ecu_hitachi_sh72544r_can_2_5mb"))
         {
+            FlashEcuSubaruHitachiSH72543rCan flash_module(serial, ecuCalDef[rom_number], cmd_type, this);
+            connect_signals_and_run_module(&flash_module);
+        }
+        else if (configValues->flash_protocol_selected_protocol_name.startsWith("sub_ecu_hitachi_sh7059_can"))
+        {
+            // Hitachi SH7059 (1.5 MB): the SH72543R flasher with the SH7059 memory model (window from 0x8000)
             FlashEcuSubaruHitachiSH72543rCan flash_module(serial, ecuCalDef[rom_number], cmd_type, this);
             connect_signals_and_run_module(&flash_module);
         }

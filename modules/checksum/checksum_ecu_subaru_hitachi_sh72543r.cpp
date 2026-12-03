@@ -23,7 +23,9 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
      * from the image size:
      *   SH72543R  2   MB  end 0x200000  balance 0x1FFFFE
      *   SH72544R  2.5 MB  end 0x280000  balance 0x27FFFE
-     * Only those two sizes are accepted; anything else is left unchanged so a
+     *   SH7059    1.5 MB  end 0x180000  balance 0x17FFFE, summed from 0x8000
+     *             (AF5G200D: markers 0x8000 / 0x17FFF2, sum 0x8000..0x17FFFF = 0x5AA5)
+     * Only those three sizes are accepted; anything else is left unchanged so a
      * mis-selected flash method cannot scribble on a partial image.
      *
      * Markers the boot block validates (word 0x6000 = 0x5555, word end-0xE =
@@ -34,12 +36,13 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
 
     QByteArray msg;
     const int flash_end = romData.length();
-    if (flash_end != 0x200000 && flash_end != 0x280000)
-        return romData;   // not a 2 MB / 2.5 MB SH725xx image - leave untouched
+    if (flash_end != 0x200000 && flash_end != 0x280000 && flash_end != 0x180000)
+        return romData;   // not a 1.5 MB SH7059 / 2 MB / 2.5 MB SH725xx image - leave untouched
+    const int sum_start = (flash_end == 0x180000) ? 0x8000 : 0x6000;
 
     uint16_t chksum = 0;
 
-    for (int i = 0x6000; i < flash_end; i+=2)
+    for (int i = sum_start; i < flash_end; i+=2)
     {
         chksum += ((uint8_t)romData.at(i) << 8) + (uint8_t)romData.at(i + 1);
     }

@@ -2750,6 +2750,12 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
                 chksumModuleAvailable = true;
                 ecuCalDef->FullRomData = ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(ecuCalDef->FullRomData);
             }
+            else if (flashMethod.startsWith("sub_ecu_hitachi_sh7059"))
+            {
+                // Hitachi SH7059 (1.5 MB): the same routine, summing from 0x8000 (taken from the image size).
+                chksumModuleAvailable = true;
+                ecuCalDef->FullRomData = ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(ecuCalDef->FullRomData);
+            }
             /*
             * Hitachi RH850 (2022+ Subaru DIT, LHB* calibrations)
             */

@@ -55,6 +55,12 @@ private:
 
     bool kill_process = false;
     bool kernel_alive = false;
+    // In-car entry: the other modules were quieted (woken again at the end); the user stopped at the kernel, before the erase.
+    bool car_quieted = false;
+    bool stopped_before_erase = false;
+    QString entry_way;
+    // The answer byte to A8 00 00 00 D7 (connect_bootloader): A0 / 20 = bench, anything else = in a car, -1 = no answer.
+    int programming_mode = -1;
     bool request_denso_kernel_init = false;
     bool request_denso_kernel_id = false;
 
@@ -87,6 +93,9 @@ private:
     int write_mem();
     int reflash_block(const uint8_t *newdata, const struct flashdev_t *fdt, unsigned blockno);
     int erase_mem();
+    int enter_kernel_session();
+    QByteArray uds_request(uint16_t id, const QByteArray &payload, int settle_ms = 200);
+    void broadcast_frames(bool wake);
     QByteArray request_download_message(uint32_t length_override = 0);
 
     QByteArray generate_can_seed_key(QByteArray requested_seed);
