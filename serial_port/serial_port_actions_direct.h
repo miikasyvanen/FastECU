@@ -137,12 +137,18 @@ public:
     int pulse_lec_2_line(int timeout);
 
     void reset_connection();
+    bool release_serial_port_checked();
 
     QByteArray set_error();
     QByteArray read_serial_obd_data(uint16_t timeout);
     QByteArray read_serial_data(uint16_t timeout);
     QByteArray write_serial_data(QByteArray output);
     QByteArray write_serial_data_echo_check(QByteArray output);
+
+    bool open_serial_port_checked(QString &error);
+    // Checked direct-transport I/O of already framed bytes; no implicit logging or battery poll.
+    bool write_serial_frame_checked(const QByteArray &frame);
+    bool read_serial_frame_checked(uint16_t timeout, QByteArray &frame);
 
     int clear_rx_buffer();
     int clear_tx_buffer();
@@ -187,7 +193,7 @@ private:
     long PassThruIoctl(unsigned long ChannelID, unsigned long IoctlID, const void *pInput, void *pOutput);
 
     int init_j2534_connection();
-    int set_j2534_can();
+    int set_j2534_can(long *connectionStatus = nullptr);
     int unset_j2534_can();
     unsigned long can_id_flag();
     int set_j2534_can_filters();
@@ -196,7 +202,7 @@ private:
     // The ISO15765 flow control filters set on the channel: answer id (destination) -> request id (source)
     QMap<uint32_t, uint32_t> iso15765_flow_filters;
     int set_j2534_can_timings();
-    int set_j2534_iso9141();
+    int set_j2534_iso9141(long *connectionStatus = nullptr);
     int set_j2534_iso9141_filters();
     int set_j2534_iso9141_timings();
 
@@ -229,6 +235,7 @@ private:
     bool ssm_init_ok = false;
 
     void close_j2534_serial_port();
+    QString checked_open_error(const QString &stage, long status);
     bool get_serial_num(char* serial);
     void dump_msg(PASSTHRU_MSG* msg);
     void reportJ2534Error();
@@ -241,6 +248,8 @@ private:
 
     bool J2534_init_ok = false;
     bool J2534_open_ok = false;
+    bool checked_release_failed = false;
+    bool last_release_ok = false;
     bool J2534_connect_ok = false;
     bool J2534_get_version_ok = false;
     bool J2534_timing_ok = false;

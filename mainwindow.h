@@ -162,6 +162,9 @@ private:
     bool can_listener_on = false;
 
     int ecuCalDefIndex = 0;
+    quint64 nextDocumentId = 1;
+    bool documentDialogActive = false;
+    bool workspaceClosing = false;
 
     uint16_t receive_timeout = 500;
     uint16_t serial_read_timeout = 2000;
@@ -186,7 +189,7 @@ private:
     FileActions *fileActions;
     FileActions::LogValuesStructure *logValues;
     FileActions::ConfigValuesStructure *configValues;
-    FileActions::EcuCalDefStructure *ecuCalDef[100];
+    FileActions::EcuCalDefStructure *ecuCalDef[100] = {};
     //FileActions::EcuCalDefStructure *ecuCalDefTemp;
 
     SerialPortActions *serial;
@@ -244,6 +247,15 @@ private:
     uint16_t logging_poll_timer_timeout = 150;
     uint16_t logging_counter = 0;
     bool logging_request_active = false;
+    bool log_send_active = false;
+    bool terminal_active = false;
+    bool terminal_requested = false;
+    bool ecu_connection_active = false;
+    bool ecu_operation_active = false;
+    bool interface_operation_active = false;
+    bool logger_control_active = false;
+    void send_log_request();
+    void queue_terminal_handover();
 
     QTimer *logparams_poll_timer;
     uint16_t logparams_poll_timer_timeout = 10;
@@ -292,8 +304,19 @@ private:
 
     // fileactions.c
     bool open_calibration_file(QString filename);
+    int selected_document() const;
+    int document_index(quint64 id) const;
+    bool document_capacity_available() const;
+    void initialize_document(int index, bool persisted);
+    void select_document(int index);
+    void refresh_document_views(int index, bool bytesChanged);
+    void record_rom_edit(int index);
+    qint64 document_history(int index, bool redo);
+    bool save_document(int index, bool saveAs, const QByteArray *rawReadback = nullptr);
+    bool confirm_document_close(int index);
+    void close_document_maps(int index);
     void save_calibration_file();
-    void save_calibration_file_as(bool correct_checksums = true);
+    void save_calibration_file_as();
     QStringList parse_stringlist_from_expression_string(QString expression, QString x);
     float calculate_value_from_expression(QStringList expression);
 
@@ -316,7 +339,7 @@ private:
     //Connect signals for any flash class and execute ::run() method
     template <typename FLASH_CLASS>
     FLASH_CLASS* connect_signals_and_run_module(FLASH_CLASS *object);
-    // the operation start_ecu_operations runs ("read", "test_write", "write"): the operation window's Stop button is shown for a read only
+    // Stop is only available for the active read operation.
     QString ecu_operation_cmd_type;
     QByteArray aes_ecb_test(QByteArray challenge, QByteArray key);
     void aes_ecb_example();
@@ -344,7 +367,7 @@ private:
     void set_realtime_state(bool state);
     void toggle_realtime();
     void toggle_log_to_file();
-    void set_maptablewidget_items();
+    void set_maptablewidget_items(QMdiSubWindow *window);
     // Part of a calibration table selected for editing: map data, X axis or Y axis
     struct MapEditTarget {
         enum Part { MapData, XScale, YScale } part = MapData;
@@ -354,17 +377,14 @@ private:
         int stride = 1;             // index = row * stride + col
         int first_row = 0, last_row = 0, first_col = 0, last_col = 0;   // in value coordinates
         int max_rows = 1, max_cols = 1;
-        QString storagetype, endian, to_byte, from_byte, min_value, max_value;
+        QString storagetype, endian, to_byte, min_value, max_value;
         float coarse_inc = 0, fine_inc = 0;
         uint32_t address = 0, interval = 1, start_pos = 1;
     };
     bool get_map_edit_target(int table_row, int table_col, int table_last_row, int table_last_col, MapEditTarget &t);
-    void store_map_edit_target(const MapEditTarget &t);
     QString map_value_to_rom_value(const MapEditTarget &t, double map_value, bool *clamped = nullptr);
     QString get_rom_data_value(uint8_t map_rom_number, uint32_t map_data_address, uint16_t map_value_index, QString map_value_storagetype, QString map_value_endian, uint32_t interval = 1, uint32_t start_pos = 1);
     void set_rom_data_value(uint8_t map_rom_number, uint32_t map_data_address, uint16_t map_value_index, QString map_value_storagetype, QString map_value_endian, QString rom_value, uint32_t interval = 1, uint32_t start_pos = 1);
-    int get_mapvalue_decimal_count(QString valueFormat);
-    int get_map_cell_colors(FileActions::EcuCalDefStructure *ecuCalDef, float mapDataValue, int mapIndex);
     void show_preferences_window();
 
     void toggle_haltech_ic7_display();
@@ -451,6 +471,7 @@ private slots:
     void update_vbatt();
 
 signals:
+    void romDocumentsChanged();
     void check_serial_port();
     void send_serial_data(QByteArray output);
     void LOG_E(QString message, bool timestamp, bool linefeed);

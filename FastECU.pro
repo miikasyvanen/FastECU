@@ -189,6 +189,9 @@ HEADERS += \
     calibration_treewidget.h \
     cipher.h \
     dataterminal.h \
+    serial_port/terminal_protocol.h \
+    serial_port/terminal_reply.h \
+    serial_port/terminal_wait.h \
     definition_file_convert.h \
     definition_resolver.h \
     definition_normalized.h \
@@ -206,6 +209,7 @@ HEADERS += \
     kernelmemorymodels.h \
     logbox.h \
     mainwindow.h \
+    rom_document_history.h \
     modules/bdm/flash_ecu_subaru_denso_mc68hc16y5_02_bdm.h \
     modules/biu/biu_operations_subaru.h \
     modules/biu/biu_ops_subaru_data.h \

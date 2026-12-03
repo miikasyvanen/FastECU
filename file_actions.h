@@ -45,6 +45,7 @@
 #include "modules/checksum/checksum_tcu_mitsu_mh8104_can.h"
 
 #include <kernelmemorymodels.h>
+#include "rom_document_history.h"
 
 #ifdef WIN32
     #include <windows.h>
@@ -337,6 +338,8 @@ public:
         QStringList MapDefined;
 
         QByteArray FullRomData;
+        quint64 documentId = 0;
+        RomDocumentHistory documentHistory;
         bool OemEcuFile;
         bool SyncedWithEcu;
         bool use_romraider_definition;
@@ -522,6 +525,7 @@ public:
      * checksum calculations and value conversions
      **********************************************/
     EcuCalDefStructure *save_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString fileName);
+    void refresh_calibration_values(EcuCalDefStructure *ecuCalDef, qint64 first = 0, qint64 end = -1);
 
     /***************************
      * Read software menu file
@@ -533,7 +537,7 @@ public:
      * Calculate Subaru 32-bit
      * checksums
      **************************/
-    EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef);
+    EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel = false);
 
     /*************************************
      * Parse expression strings for used
