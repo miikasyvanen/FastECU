@@ -2058,9 +2058,7 @@ static void refresh_hitachi_checksum_profile(FileActions::EcuCalDefStructure &ca
                            cfg.flash_protocol_mcu.value(i).trimmed().toStdString(),
                            cfg.flash_protocol_checksum.value(i).trimmed().toStdString()});
     const auto status = registration(*p, entries);
-    if (status == Registration::OfflineOnly) {
-        cal.checksumProfileStatus += QObject::tr("; offline only (no factory Hitachi SH7059 transport)");
-    } else if (status == Registration::Missing) {
+    if (status == Registration::Missing) {
         cal.checksumProfileStatus += QObject::tr("; protocol not registered");
     } else if (status == Registration::Conflict) {
         cal.checksumProfileStatus += QObject::tr("; protocol metadata conflict");
@@ -2128,7 +2126,7 @@ static int resolve_document_protocol(const FileActions::EcuCalDefStructure &cal,
     if (hitachi) {
         QString reason;
         p = document_hitachi_profile(cal, reason);
-        if (!p || p->algorithm == Algorithm::Hitachi7059 ||
+        if (!p ||
             !validLayout(*p, cal.FullRomData.constData(), std::size_t(cal.FullRomData.size())))
             return -1;
     } else if (!cal.inspectorIdentityValid(cal.FullRomData)) {
@@ -2657,7 +2655,7 @@ bool FileActions::checksum_document(EcuCalDefStructure &output)
         case Correction::InvalidLayout:
             return confirm_uncorrected_save(this, tr("Invalid ROM checksum markers."));
         case Correction::Unsupported:
-            return confirm_uncorrected_save(this, tr("SH7059 checksum mismatch; correction is not supported."));
+            return confirm_uncorrected_save(this, tr("Checksum correction is not supported for this profile."));
         case Correction::VerificationFailed:
             QMessageBox::warning(this, tr("Checksum correction"), tr("Checksum correction could not be verified. Save canceled."));
             return false;
@@ -2700,7 +2698,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(EcuCalDefStruc
         knownMethod(ConfigValuesStruct.flash_protocol_selected_protocol_name.toStdString())) {
         QString reason;
         const auto *p = document_hitachi_profile(*ecuCalDef, reason);
-        if (!p || p->algorithm != Algorithm::Hitachi7254 ||
+        if (!p ||
             ConfigValuesStruct.flash_protocol_selected_protocol_name != p->protocol ||
             ConfigValuesStruct.flash_protocol_selected_mcu != p->mcu) {
             QMessageBox::warning(this, tr("Checksum correction"), tr("No matching validated Hitachi ROM profile. Write canceled."));
@@ -2890,6 +2888,12 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction_for_protocol(
             else if (flashMethod.startsWith("sub_ecu_hitachi_sh72544r"))
             {
                 // Same SH725xx checksum routine; it takes the 2.5 MB end of flash from the image size.
+                chksumModuleAvailable = true;
+                ecuCalDef->FullRomData = ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(ecuCalDef->FullRomData);
+            }
+            else if (flashMethod.startsWith("sub_ecu_hitachi_sh7059"))
+            {
+                // Hitachi SH7059 (1.5 MB): upstream checksum routine selects the range by image size.
                 chksumModuleAvailable = true;
                 ecuCalDef->FullRomData = ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(ecuCalDef->FullRomData);
             }

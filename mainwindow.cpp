@@ -1150,7 +1150,9 @@ bool MainWindow::flash_protocol_test_write_allowed()
     // External kernels have not been verified to implement the no-erase command.
     if(!name.isEmpty()&&!user_paths::kernelFile(configValues->kernel_files_directory,name,configValues->external_resources).startsWith(":/"))return false;
     // Modules that implement their own dry run on the ECU's on-board loader (stop before erase)
-    static const QStringList own_dry_run = { "sub_tcu_hitachi_m32r_kline", "sub_tcu_hitachi_m32r_kline_recovery" };
+    static const QStringList own_dry_run = { "sub_tcu_hitachi_m32r_kline", "sub_tcu_hitachi_m32r_kline_recovery",
+                                             // Upstream Hitachi on-board dry run stops before erase.
+                                             "sub_ecu_hitachi_sh7059_can", "sub_ecu_hitachi_sh72543r_can", "sub_ecu_hitachi_sh72544r_can_2_5mb" };
     if (own_dry_run.contains(configValues->flash_protocol_selected_protocol_name))
         return configValues->flash_protocol_test_write.at(id) == "yes";
     return configValues->flash_protocol_test_write.at(id) == "yes"
@@ -1561,6 +1563,12 @@ int MainWindow::start_ecu_operations(QString cmd_type)
         }
         else if (configValues->flash_protocol_selected_protocol_name.startsWith("sub_ecu_hitachi_sh72544r_can_2_5mb"))
         {
+            FlashEcuSubaruHitachiSH72543rCan flash_module(serial, ecuCalDef[rom_number], cmd_type, this);
+            connect_signals_and_run_module(&flash_module);
+        }
+        else if (configValues->flash_protocol_selected_protocol_name.startsWith("sub_ecu_hitachi_sh7059_can"))
+        {
+            // Use the upstream SH7059 memory model and Hitachi flasher.
             FlashEcuSubaruHitachiSH72543rCan flash_module(serial, ecuCalDef[rom_number], cmd_type, this);
             connect_signals_and_run_module(&flash_module);
         }

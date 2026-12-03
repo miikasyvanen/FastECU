@@ -2,6 +2,8 @@
 #include "../read_page_check.h"
 #include "../page_write_retry.h"
 #include "serial_port_actions.h"
+#include <QMessageBox>
+#include <QPushButton>
 
 //QT_CHARTS_USE_NAMESPACE
 
@@ -13,7 +15,9 @@ FlashEcuSubaruHitachiSH72543rCan::FlashEcuSubaruHitachiSH72543rCan(SerialPortAct
 {
     ui->setupUi(this);
 
-    if (cmd_type == "write")
+    if (cmd_type == "test_write")
+        this->setWindowTitle("Test write ROM " + ecuCalDef->FileName + " to ECU (stops before erase)");
+    else if (cmd_type == "write")
         this->setWindowTitle("Write ROM " + ecuCalDef->FileName + " to ECU");
     else if (cmd_type == "read")
         this->setWindowTitle("Read ROM from ECU");
@@ -32,7 +36,7 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
 #endif
     this->show();
 
-    if (cmd_type != "read" && cmd_type != "write")
+    if (cmd_type != "read" && cmd_type != "write" && cmd_type != "test_write")
     {
         emit LOG_E("Operation '" + cmd_type + "' is not supported with this flash method", true, true);
         QMessageBox::warning(this, tr("ECU Operation"), "Operation '" + cmd_type + "' is not supported with this flash method!");
@@ -96,15 +100,29 @@ void FlashEcuSubaruHitachiSH72543rCan::run()
                     emit LOG_I("Reading ROM from ECU Subaru using CAN", true, true);
                     result = read_mem(flashdevices[mcu_type_index].fblocks[0].start, flashdevices[mcu_type_index].romsize);
                 }
-                else if (cmd_type == "write")
+                else if (cmd_type == "write" || cmd_type == "test_write")
                 {
-                    emit LOG_I("Writing ROM to ECU Subaru using CAN", true, true);
+                    emit LOG_I(cmd_type == "test_write" ? "Test writing ROM to ECU Subaru using CAN (stops before the erase)" : "Writing ROM to ECU Subaru using CAN", true, true);
                     result = write_mem();
+                    if (car_quieted)
+                    {
+                        emit LOG_I("Waking the other modules of the car...", true, true);
+                        broadcast_frames(true);
+                    }
                 }
             }
             emit external_logger("Finished");
 
-            if (result == STATUS_SUCCESS)
+            if (result == STATUS_SUCCESS && stopped_before_erase)
+            {
+                QMessageBox::information(this, tr("ECU Operation"), QString(cmd_type == "test_write"
+                                                                                ? "Test write OK: the ECU entered its on-board kernel (" + entry_way + "). Nothing was erased or written. "
+                                                                                : "Write stopped before the erase: nothing was erased or written. ")
+                                         + (kernel_alive ? "The ECU stays in boot mode until a ROM is written."
+                                                         : "Switch the ignition off and on: the ECU starts its own program again."));
+                this->close();
+            }
+            else if (result == STATUS_SUCCESS)
             {
                 QMessageBox::information(this, tr("ECU Operation"), "ECU operation was succesful, press OK to exit");
                 this->close();
@@ -350,7 +368,10 @@ int FlashEcuSubaruHitachiSH72543rCan::connect_bootloader()
     serial->write_serial_data_echo_check(output);
     delay(200);
     received = serial->read_serial_data(serial_read_timeout);
-    
+    // The Hitachi SH7058 tells bench from car by this answer (A0 / 20 = bench); a dealer tool's in-car SH7059 write got E8 00.
+    // The write (enter_kernel_session) uses it to pick the first way in.
+    programming_mode = (received.length() > 5 && (uint8_t)received.at(4) == 0xE8) ? (uint8_t)received.at(5) : -1;
+    emit LOG_I("Programming mode (A8 00 00 00 D7): " + (received.length() > 4 ? parse_message_to_hex(received.mid(4)) : QString("no answer")), true, true);
 
     output.clear();
     output.append((uint8_t)0x00);
@@ -686,6 +707,23 @@ int FlashEcuSubaruHitachiSH72543rCan::write_mem()
         return STATUS_ERROR;
     }
 
+    // The boot block starts the application only with 0x5555 at the window start and 0xAAAA at end - 0xE (LF79100P FUN_00000C54; the same
+    // words on LF9F000R and the SH7059 AF5G200D / AF5G800C). An image without them - e.g. a 2 MB SH72543R read cut off at 1.5 MB, as
+    // LF75300T is - would leave the ECU in its boot loop.
+    {
+        uint32_t win_start = flashdevices[mcu_type_index].fblocks[1].start;
+        uint32_t end_marker = flashdevices[mcu_type_index].romsize - 0x0E;
+        uint16_t first = ((uint8_t)filedata.at(win_start) << 8) | (uint8_t)filedata.at(win_start + 1);
+        uint16_t last = ((uint8_t)filedata.at(end_marker) << 8) | (uint8_t)filedata.at(end_marker + 1);
+        if (first != 0x5555 || last != 0xAAAA)
+        {
+            emit LOG_E(QString("This ROM is not a complete image for this ECU: the boot block needs 0x5555 at 0x%1 and 0xAAAA at 0x%2, the ROM has 0x%3 / 0x%4 "
+                               "(a read of a bigger flash cut short, or the wrong protocol). Nothing was erased.")
+                       .arg(win_start, 0, 16).arg(end_marker, 0, 16).arg(first, 4, 16, QLatin1Char('0')).arg(last, 4, 16, QLatin1Char('0')), true, true);
+            return STATUS_ERROR;
+        }
+    }
+
     QScopedArrayPointer<uint8_t> data_array(new uint8_t[filedata.length()]);
 
     int block_modified[16] = {0,1,1};   // assume blocks after 0x8000 are modified
@@ -716,6 +754,8 @@ int FlashEcuSubaruHitachiSH72543rCan::write_mem()
         emit LOG_I("--- erasing ECU flash memory ---", true, true);
         if (erase_mem())
         {
+            if (stopped_before_erase)
+                return STATUS_SUCCESS;
             emit LOG_I("--- erasing did not complete successfully ---", true, true);
             return STATUS_ERROR;
         }
@@ -1022,148 +1062,14 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
         return STATUS_ERROR;
     }
 
-    // With the kernel already running (see connect_bootloader) the session change, the key and the jump are skipped:
-    // the kernel knows none of them.
-    if (!kernel_alive)
-    {
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x10);
-        output.append((uint8_t)0x43);
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-
-        // On the 2.5 MB SH72544R a failed session change stops the write here, before seed/key and erase.
-        // The 2 MB path keeps its previous (lenient) behaviour.
-        bool strict = flashdevices[mcu_type_index].romsize > 0x200000;
-
-        if (received.length() > 5)
-        {
-            if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x43)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-                if (strict)
-                    return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-            if (strict)
-                return STATUS_ERROR;
-        }
-
-        emit LOG_I("Starting seed request...", true, true);
-
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x27);
-        output.append((uint8_t)0x01);
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-        if (received.length() > 9)
-        {
-            if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x01)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-                return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-        
-            return STATUS_ERROR;
-        }
-
-        emit LOG_I("Seed request ok", true, true);
-
-        seed.clear();
-        seed.append(received.at(6));
-        seed.append(received.at(7));
-        seed.append(received.at(8));
-        seed.append(received.at(9));
-
-        seed_key = generate_can_seed_key(seed);
-
-        emit LOG_I("Sending seed key...", true, true);
-
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x27);
-        output.append((uint8_t)0x02);
-        output.append(seed_key);
-
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-        if (received.length() > 5)
-        {
-            if ((uint8_t)received.at(4) != 0x67 || (uint8_t)received.at(5) != 0x02)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-                return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-        
-            return STATUS_ERROR;
-        }
-
-        emit LOG_I("Seed key ok", true, true);
-
-        emit LOG_I("Jumping to onboad kernel...", true, true);
-
-        output.clear();
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x07);
-        output.append((uint8_t)0xE0);
-        output.append((uint8_t)0x10);
-        output.append((uint8_t)0x42);
-    
-        serial->write_serial_data_echo_check(output);
-        delay(200);
-        received = serial->read_serial_data(serial_read_timeout);
-    
-
-        if (received.length() > 5)
-        {
-            if ((uint8_t)received.at(4) != 0x50 || (uint8_t)received.at(5) != 0x42)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            
-                return STATUS_ERROR;
-            }
-        }
-        else
-        {
-            emit LOG_E("No valid response from ECU", true, true);
-        
-            return STATUS_ERROR;
-        }
-    }
+    // With the kernel already running (see connect_bootloader) the way in is skipped: the kernel knows none of it.
+    // Otherwise bench (10 43 / key / 10 42) or in-car (10 03 / key / 10 02), chosen by the ECU's answers (enter_kernel_session).
+    if (kernel_alive)
+        entry_way = "the kernel was already running";
+    else if (enter_kernel_session() != STATUS_SUCCESS)
+        return STATUS_ERROR;
+    else if (car_quieted)
+        delay(900);     // the captured tool's pause between 50 02 and the window request
 
     /*
      * The flash size of the ECU itself, before anything is erased. The kernel's 34 only sets the window and refuses one
@@ -1194,6 +1100,32 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
         }
     }
 
+    /*
+     * A 1.5 MB SH7059 write on a 2 MB / 2.5 MB ECU would rewrite only 0x8000..0x17FFFF of it and keep both markers: a window that
+     * ends above 1.5 MB is accepted only by the bigger flashes (SH7059: end at most 0x180000), so it is asked for first.
+     */
+    if (flashdevices[mcu_type_index].romsize == 0x180000)
+    {
+        emit LOG_I("Checking the flash size of the ECU...", true, true);
+        output = request_download_message(0x1F0000);
+        if (output.isEmpty())
+            return STATUS_ERROR;
+        serial->write_serial_data_echo_check(output);
+        delay(200);
+        received = serial->read_serial_data(serial_read_timeout);
+        if (received.length() > 5 && (uint8_t)received.at(4) == 0x74 && (uint8_t)received.at(5) == 0x20)
+        {
+            emit LOG_E("This ECU has a flash larger than 1.5 MB (Hitachi SH72543R / SH72544R), not the SH7059 the selected protocol is for. Nothing was erased. "
+                       "Connect with sub_ecu_hitachi_sh72543r_can or sub_ecu_hitachi_sh72544r_can_2_5mb.", true, true);
+            return STATUS_ERROR;
+        }
+        if (!(received.length() > 5 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x34))
+        {
+            emit LOG_E("Could not check the flash size of the ECU. Nothing was erased.", true, true);
+            return STATUS_ERROR;
+        }
+    }
+
     emit LOG_I("Settting flash start & length...", true, true);
 
     output = request_download_message();
@@ -1214,6 +1146,12 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
                        + "): it is most likely a 2 MB SH72543R. Nothing was erased. Connect with sub_ecu_hitachi_sh72543r_can and a 2 MB ROM.", true, true);
             return STATUS_ERROR;
         }
+        if (flashdevices[mcu_type_index].romsize == 0x200000 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x34)
+        {
+            emit LOG_E("The ECU refused the 2 MB flash window (" + FileActions::parse_nrc_message(received.mid(4, received.length()-1))
+                       + "): it may be a 1.5 MB Hitachi SH7059 (its window starts at 0x8000). Nothing was erased. Connect with sub_ecu_hitachi_sh7059_can and a 1.5 MB ROM.", true, true);
+            return STATUS_ERROR;
+        }
         if ((uint8_t)received.at(4) != 0x74 || (uint8_t)received.at(5) != 0x20)
         {
             emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
@@ -1225,6 +1163,32 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
     {
         emit LOG_E("No valid response from ECU", true, true);
         
+        return STATUS_ERROR;
+    }
+
+    // The kernel runs (74 20) and nothing is erased yet: a test write stops here; a write asks the user whether the erase and the write go on.
+    emit LOG_I("The on-board kernel runs (" + entry_way + "). Nothing has been erased yet.", true, true);
+    if (cmd_type == "test_write")
+    {
+        stopped_before_erase = true;
+        emit LOG_I("Test write: the way into the kernel works. Stopping before the erase - nothing was erased or written.", true, true);
+        return STATUS_ERROR;
+    }
+    QMessageBox confirm(QMessageBox::Warning, tr("Write ECU"),
+                        "The ECU's on-board kernel is running (" + entry_way + "). Nothing has been erased yet.\n\n"
+                        "Erase and write: the flash is erased and the ROM written (several minutes). Do not touch the ignition, adapter or cable until it has finished.\n\n"
+                        + QString(kernel_alive ? "Stop: nothing is erased; the ECU stays in boot mode until a ROM is written."
+                                               : "Stop: nothing is erased; switch the ignition off and on and the ECU starts its own program again."),
+                        QMessageBox::NoButton, this);
+    QPushButton *erase_button = confirm.addButton(tr("Erase and write"), QMessageBox::AcceptRole);
+    QPushButton *stop_button = confirm.addButton(tr("Stop"), QMessageBox::RejectRole);
+    confirm.setDefaultButton(stop_button);
+    confirm.setEscapeButton(stop_button);
+    confirm.exec();
+    if (confirm.clickedButton() != erase_button)
+    {
+        stopped_before_erase = true;
+        emit LOG_I("Stopped by the user before the erase - nothing was erased or written.", true, true);
         return STATUS_ERROR;
     }
 
@@ -1287,6 +1251,225 @@ int FlashEcuSubaruHitachiSH72543rCan::erase_mem()
     return STATUS_SUCCESS;
 }
 
+
+/*
+ * One request to `id` (0x7E0 = the ECU; 0x7DF / other ids = broadcast or other modules), then one answer read.
+ */
+QByteArray FlashEcuSubaruHitachiSH72543rCan::uds_request(uint16_t id, const QByteArray &payload, int settle_ms)
+{
+    QByteArray output;
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)0x00);
+    output.append((uint8_t)((id >> 8) & 0xFF));
+    output.append((uint8_t)(id & 0xFF));
+    output.append(payload);
+    serial->write_serial_data_echo_check(output);
+    delay(settle_ms);
+    return serial->read_serial_data(serial_read_timeout);
+}
+
+/*
+ * Quiets (wake = false) or wakes (wake = true) the other modules of the car around an in-car entry. The quieting frames and the
+ * pause after each are exactly what a dealer tool sent on a Hitachi SH7059 in a car (2025-06-11 capture; Qt's Denso SH72531 set
+ * plus the SH7058's 7E1 04): 7A2 10 C0; 7DF 10 03 (all modules, the ECU too, into the extended session); 7E1 04 (OBD mode 04 to
+ * the TCU: clears its fault codes); 7B0 10 03; 85 02 (fault logging off) to 0x7B0 and 0x7DF, twice; 7DF 28 03 01 (normal messages
+ * off). Waking (normal messages, fault logging, default session) is FastECU's own addition; the captured tool sends none.
+ * Answers are not looked at; the ECU's own answers to the broadcast are drained.
+ */
+void FlashEcuSubaruHitachiSH72543rCan::broadcast_frames(bool wake)
+{
+    struct frame_t { uint16_t id; QByteArray payload; int wait_ms; };
+    const QList<frame_t> quiet = {
+        { 0x7A2, QByteArray::fromHex("10C0"), 500 }, { 0x7DF, QByteArray::fromHex("1003"), 1000 }, { 0x7E1, QByteArray::fromHex("04"), 50 },
+        { 0x7B0, QByteArray::fromHex("1003"), 50 }, { 0x7B0, QByteArray::fromHex("8502"), 50 }, { 0x7DF, QByteArray::fromHex("8502"), 200 },
+        { 0x7B0, QByteArray::fromHex("8502"), 50 }, { 0x7DF, QByteArray::fromHex("8502"), 200 }, { 0x7DF, QByteArray::fromHex("280301"), 200 }
+    };
+    const QList<frame_t> awake = {
+        { 0x7DF, QByteArray::fromHex("280001"), 50 }, { 0x7DF, QByteArray::fromHex("8501"), 50 }, { 0x7DF, QByteArray::fromHex("1001"), 50 }
+    };
+    for (const frame_t &f : (wake ? awake : quiet))
+    {
+        QByteArray output;
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)0x00);
+        output.append((uint8_t)((f.id >> 8) & 0xFF));
+        output.append((uint8_t)(f.id & 0xFF));
+        output.append(f.payload);
+        serial->write_serial_data_echo_check(output);
+        delay(f.wait_ms);
+    }
+    for (int i = 0; i < 16; i++)
+        if (serial->read_serial_data(serial_read_extra_short_timeout).isEmpty())
+            break;
+}
+
+/*
+ * Puts the application into a session in which it hands the 34 window request to the boot block, which copies the kernel to RAM
+ * and jumps there: session 42 or 02, with the key (FastECU-RE RE_FINDINGS_LF9D000d.md, the application's 10 handler; the same code
+ * in LF79100P; the same service table in the SH7059 AF5G200D).
+ *  - Bench: 10 43 needs the gate flag 99A7F.5 and the voltage byte in 0x80..0xB4; then the key (27 is answered in session 43) and 10 42.
+ *  - In-car (as the captured dealer tool on an SH7059): the car is quieted (broadcast_frames; its 7DF 10 03 puts the ECU into session 03,
+ *    where 27 is answered; 7E0 10 03 only when the seed request goes unanswered), the key, four SSM reads (A8: flags 0xD5 / 0x13B,
+ *    battery 0x1C, engine speed 0x0E / 0x0F; a running engine stops here), 10 02 (needs the key, the voltage byte, engine and car at rest).
+ * Which first: the A8 00 00 00 D7 answer from connect_bootloader (A0 / 20 = bench, any other answer = in-car, no answer = bench). A refused
+ * 10 43 / 10 42 goes in-car; a refused 10 02 goes bench unless it is "conditions not correct" (then that is reported).
+ */
+int FlashEcuSubaruHitachiSH72543rCan::enter_kernel_session()
+{
+    auto positive = [](const QByteArray &r, uint8_t sid, uint8_t sub) { return r.length() > 5 && (uint8_t)r.at(4) == sid && (uint8_t)r.at(5) == sub; };
+    auto refused = [](const QByteArray &r) { return r.length() > 6 && (uint8_t)r.at(4) == 0x7F && (uint8_t)r.at(5) == 0x10; };
+    auto nrc = [](const QByteArray &r) { return r.length() > 4 ? FileActions::parse_nrc_message(r.mid(4, r.length() - 1)) : QString("no answer"); };
+
+    auto send_key = [&](const QByteArray &seed_reply) -> int {
+        if (!(seed_reply.length() > 9 && (uint8_t)seed_reply.at(4) == 0x67 && (uint8_t)seed_reply.at(5) == 0x01))
+        {
+            emit LOG_E("Wrong response from ECU to the seed request: " + nrc(seed_reply), true, true);
+            return STATUS_ERROR;
+        }
+        emit LOG_I("Seed request ok", true, true);
+        QByteArray key = QByteArray::fromHex("2702");
+        key.append(generate_can_seed_key(seed_reply.mid(6, 4)));
+        emit LOG_I("Sending seed key...", true, true);
+        QByteArray received = uds_request(0x7E0, key);
+        if (!positive(received, 0x67, 0x02))
+        {
+            emit LOG_E("Wrong response from ECU to the seed key: " + nrc(received), true, true);
+            return STATUS_ERROR;
+        }
+        emit LOG_I("Seed key ok", true, true);
+        return STATUS_SUCCESS;
+    };
+
+    // 1 = in, 0 = refused (try the other way), -1 = error (stop)
+    auto bench = [&]() -> int {
+        emit LOG_I("Requesting the bench programming session (10 43)...", true, true);
+        QByteArray received = uds_request(0x7E0, QByteArray::fromHex("1043"));
+        if (refused(received))
+        {
+            emit LOG_I("The ECU refused 10 43 (" + nrc(received) + ")", true, true);
+            return 0;
+        }
+        if (!positive(received, 0x50, 0x43))
+        {
+            emit LOG_E("Wrong response from ECU to the bench session request (10 43): " + nrc(received), true, true);
+            return -1;
+        }
+        emit LOG_I("Bench programming: accessing, please wait...", true, true);
+        emit LOG_I("Starting seed request...", true, true);
+        if (send_key(uds_request(0x7E0, QByteArray::fromHex("2701"))) != STATUS_SUCCESS)
+            return -1;
+        emit LOG_I("Requesting the programming session (10 42)...", true, true);
+        received = uds_request(0x7E0, QByteArray::fromHex("1042"));
+        if (positive(received, 0x50, 0x42))
+        {
+            entry_way = "bench way in: 10 43 / 10 42";
+            return 1;
+        }
+        if (!refused(received))
+        {
+            emit LOG_E("Wrong response from ECU to the programming session request (10 42): " + nrc(received), true, true);
+            return -1;
+        }
+        emit LOG_W("The ECU refused 10 42 (" + nrc(received) + ")", true, true);
+        return 0;
+    };
+
+    auto in_car = [&]() -> int {
+        emit LOG_I("In-car programming: accessing, please wait...", true, true);
+        if (!car_quieted)
+        {
+            emit LOG_I("Quieting the other modules of the car...", true, true);
+            car_quieted = true;
+            broadcast_frames(false);
+        }
+        emit LOG_I("Starting seed request...", true, true);
+        QByteArray received = uds_request(0x7E0, QByteArray::fromHex("2701"));
+        if (received.length() <= 4)
+        {
+            // 27 is answered in session 03 only: this ECU did not take the broadcast 10 03.
+            emit LOG_I("No answer to the seed request: requesting the extended session (10 03) directly", true, true);
+            received = uds_request(0x7E0, QByteArray::fromHex("1003"));
+            if (!positive(received, 0x50, 0x03))
+            {
+                emit LOG_E("Wrong response from ECU to the extended session request (10 03): " + nrc(received), true, true);
+                return -1;
+            }
+            received = uds_request(0x7E0, QByteArray::fromHex("2701"));
+        }
+        if (send_key(received) != STATUS_SUCCESS)
+            return -1;
+
+        // The captured tool's condition reads (SSM): the ECU checks its own conditions at 10 02; a running engine stops here.
+        auto value = [&](const char *address) -> QByteArray {
+            QByteArray r = uds_request(0x7E0, QByteArray::fromHex(address), 50);
+            return (r.length() > 5 && (uint8_t)r.at(4) == 0xE8) ? r.mid(5) : QByteArray();
+        };
+        QByteArray flag_d5 = value("A8000000D5");
+        QByteArray flag_13b = value("A80000013B");
+        QByteArray battery = value("A80000001C");
+        QByteArray rpm = value("A80000000E00000F");
+        int engine_rpm = rpm.length() >= 2 ? ((((uint8_t)rpm.at(0)) << 8) | (uint8_t)rpm.at(1)) / 4 : -1;
+        emit LOG_I("Conditions: battery " + (battery.isEmpty() ? QString("no answer") : QString::number((uint8_t)battery.at(0) * 0.08, 'f', 1) + " V")
+                   + ", engine speed " + (engine_rpm < 0 ? QString("no answer") : QString::number(engine_rpm) + " rpm")
+                   + ", flags D5 " + (flag_d5.isEmpty() ? QString("-") : parse_message_to_hex(flag_d5))
+                   + " / 13B " + (flag_13b.isEmpty() ? QString("-") : parse_message_to_hex(flag_13b)), true, true);
+        if (engine_rpm > 0)
+        {
+            emit LOG_E("The engine is running (" + QString::number(engine_rpm) + " rpm). Stop the engine, leave the ignition ON and try again. Nothing was erased.", true, true);
+            return -1;
+        }
+
+        emit LOG_I("Requesting the programming session (10 02)...", true, true);
+        received = uds_request(0x7E0, QByteArray::fromHex("1002"));
+        if (positive(received, 0x50, 0x02))
+        {
+            entry_way = "in-car way in: 10 03 / 10 02";
+            return 1;
+        }
+        if (refused(received) && (uint8_t)received.at(6) == 0x22)
+        {
+            emit LOG_E("The ECU refused the programming session (10 02: " + nrc(received) + ", conditions not correct): the battery voltage is out of range, "
+                       "or the engine is running or the car is moving. Nothing was erased.", true, true);
+            return -1;
+        }
+        if (!refused(received))
+        {
+            emit LOG_E("Wrong response from ECU to the programming session request (10 02): " + nrc(received), true, true);
+            return -1;
+        }
+        emit LOG_W("The ECU refused 10 02 (" + nrc(received) + ")", true, true);
+        return 0;
+    };
+
+    bool car_by_mode = programming_mode >= 0 && programming_mode != 0xA0 && programming_mode != 0x20;
+    int r;
+    if (car_by_mode)
+    {
+        emit LOG_I("The ECU reports a car around (A8 00 00 00 D7 = " + QString::number(programming_mode, 16).toUpper() + "): in-car way first", true, true);
+        r = in_car();
+        if (r == 0)
+        {
+            emit LOG_W("Trying the bench way (10 43)", true, true);
+            r = bench();
+        }
+    }
+    else
+    {
+        emit LOG_I(programming_mode < 0 ? QString("No programming mode answer: bench way first")
+                                        : "The ECU reports the bench (A8 00 00 00 D7 = " + QString::number(programming_mode, 16).toUpper() + "): bench way first", true, true);
+        r = bench();
+        if (r == 0)
+        {
+            emit LOG_I("Trying the in-car way (10 02)", true, true);
+            r = in_car();
+        }
+    }
+    if (r == 1)
+        return STATUS_SUCCESS;
+    if (r == 0)
+        emit LOG_E("The ECU refused both ways into its programming session (10 43 and 10 02). Nothing was erased.", true, true);
+    return STATUS_ERROR;
+}
 
 /*
  * Generate tcu hitachi can seed key from received seed bytes

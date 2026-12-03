@@ -24,7 +24,8 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
      * from the image size:
      *   SH72543R  2   MB  end 0x200000  balance 0x1FFFFE
      *   SH72544R  2.5 MB  end 0x280000  balance 0x27FFFE
-     * Only those two sizes are accepted; anything else is left unchanged so a
+     *   SH7059    1.5 MB  end 0x180000  balance 0x17FFFE, summed from 0x8000
+     * Only those three sizes are accepted; anything else is left unchanged so a
      * mis-selected flash method cannot scribble on a partial image.
      *
      * Markers the boot block validates (word 0x6000 = 0x5555, word end-0xE =
@@ -35,10 +36,11 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
 
     QByteArray msg;
     const int flash_end = romData.length();
-    if (flash_end != 0x200000 && flash_end != 0x280000)
-        return romData;   // not a 2 MB / 2.5 MB SH725xx image - leave untouched
+    if (flash_end != 0x200000 && flash_end != 0x280000 && flash_end != 0x180000)
+        return romData;   // not a supported Hitachi image - leave untouched
+    const int sum_start = (flash_end == 0x180000) ? 0x8000 : 0x6000;
 
-    const uint16_t chksum = rom_checksum_profile::sumWords(romData.constData(), 0x6000, flash_end);
+    const uint16_t chksum = rom_checksum_profile::sumWords(romData.constData(), sum_start, flash_end);
     msg.clear();
     msg.append(QString("CHKSUM: 0x%1").arg(chksum,4,16,QLatin1Char('0')).toUtf8());
     qDebug() << msg;

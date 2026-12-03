@@ -25,6 +25,7 @@ enum mcu_type {
     N83M_1_5MB,
     SH72543R,
     SH72544R,
+    SH7059,
     RH850_DI,
     MH8104,
     MH5006,
@@ -251,6 +252,13 @@ const struct flashblock fblocks_SH72543R[] = {
 const struct flashblock fblocks_SH72544R[] = {
     {0x00000000,    0x00006000},
     {0x00006000,    0x0027A000},
+};
+
+// Hitachi SH7059, 1.5 MB (Subaru Forester 2013+ 2.0 turbo SJ, e.g. AF5G200D): the SH72543R boot block design with the window from 0x8000:
+// flash blocks 8..15 0x8000-0x17FFFF, 34 limits 0x8000 / 0x180000, markers 0x8000 = 0x5555 / 0x17FFF2 = 0xAAAA, sum 0x8000..0x17FFFF = 0x5AA5.
+const struct flashblock fblocks_SH7059[] = {
+    {0x00000000,    0x00008000},
+    {0x00008000,    0x00178000},
 };
 
 // Renesas RH850 (Subaru 2022+ DIT, "LHB*" calibrations). The image file covers CPU 0x10000-0x3FFFFF (file offset 0 is
@@ -580,6 +588,7 @@ const struct flashdev_t flashdevices[] = {
     { "N83M_1_5MB", N83M_1_5MB, 1488 * 1024, 3, fblocks_N83M_1_5MB, rblocks_SH7058, kblocks_SH7058, eblocks_SH7058 },  // rblocks, kblocks, eblocks not updated
     { "SH72543R", SH72543R, 2 * 1024 * 1024, 2, fblocks_SH72543R, rblocks_SH7058, kblocks_SH7058, eblocks_SH7058 },  // rblocks, kblocks, eblocks not updated
     { "SH72544R", SH72544R, 2560 * 1024, 2, fblocks_SH72544R, rblocks_SH7058, kblocks_SH7058, eblocks_SH7058 },  // rblocks, kblocks, eblocks not updated
+    { "SH7059", SH7059, 1536 * 1024, 2, fblocks_SH7059, rblocks_SH7058, kblocks_SH7058, eblocks_SH7058 },  // Hitachi SH7059; rblocks, kblocks, eblocks not updated
     { "RH850_DI", RH850_DI, 4032 * 1024, 1, fblocks_RH850_DI, rblocks_SH7058, kblocks_SH7058, eblocks_SH7058 },  // image size for the checksum module; rblocks, kblocks, eblocks not used
     { "MH8104", MH8104, 512 * 1024, 4, fblocks_MH8104, rblocks_MH8104, kblocks_MH8104, eblocks_MH8104 },
     { "MH5006", MH5006, 1024 * 1024, 4, fblocks_MH5006, rblocks_MH5006, kblocks_MH5006, eblocks_MH5006 },

@@ -15,9 +15,10 @@ The optional make must be Subaru if present.
 
 All three sums are modulo 65536 with target 0x5AA5. Expected start/end
 markers and matching boot/application format words are mandatory. SH7059
-also checks the fixed ASCII calibration ID and mirrored part number. SH7059
-remains inspection-only: no correction or factory transport is enabled.
-For SH72543R/SH72544R, correction adjusts only the existing final BE16 balance
+also checks the ASCII calibration ID at the known LF6A200A or upstream AF5G
+catalog offset and mirrored part number. Upstream now registers SH7059 with
+MCU `SH7059` and implements its transport and Test Write. For all three sizes,
+correction adjusts only the existing final BE16 balance
 word and verifies the result. The arithmetic is shared with the existing
 checksum module. An already valid image is unchanged. The live document is
 updated only after successful atomic file commit. Invalid or unsupported
@@ -55,7 +56,9 @@ Reselect the document once the connection is idle if necessary.
 Write/Test Write also use the existing permission checks. The Hitachi
 preparation path verifies the same profile and correction; it rejects invalid
 or mismatched images. No flash transport, driver, command sequence, recovery
-functionality, or new programming permission is introduced. A valid checksum
+functionality, or new programming permission is introduced by this PR beyond
+what is already present in upstream master. The new SH7059 transport has not
+been hardware-validated by this synchronization. A valid checksum
 is not proof of ECU compatibility.
 
 ## Offline checks
@@ -68,7 +71,7 @@ python3 tests/test_r17_protocol_binding.py
 
 These compile production C++11 core and extracted adapter/workspace/UI logic
 with UBSan and minimal Qt/I/O/transport doubles. Tests cover profile/identity
-conflicts, invalid markers, both Hitachi sizes, offline-only SH7059, unchanged
+conflicts, invalid markers, all three Hitachi sizes, registered SH7059, unchanged
 valid images, two-byte correction, independent checksum sums, ambiguous/duplicate
 catalog rows, local save independence, failed/canceled save, document selection,
 manual selection, transport list updates and active-operation guards. They are
