@@ -1,0 +1,98 @@
+#ifndef ECU_LOGGER_WINDOW_H
+#define ECU_LOGGER_WINDOW_H
+
+#include "ecu_logger_definitions.h"
+#include <QDialog>
+#include <QElapsedTimer>
+#include <QDateTime>
+#include <QFile>
+#include <QTextStream>
+#include <QVector>
+#include <functional>
+
+class SerialPortActions;
+class QComboBox;
+class QTableWidget;
+class QGridLayout;
+class QLineEdit;
+class QLabel;
+class QPushButton;
+class QTimer;
+class QCloseEvent;
+
+// One read-only diagnostic owner. MainWindow is responsible for preventing
+// any other transport operation while this dialog owns/is acquiring it.
+class EcuLoggerWindow : public QDialog {
+    Q_OBJECT
+public:
+    explicit EcuLoggerWindow(SerialPortActions *serial, QWidget *parent=nullptr);
+    void setSource(const QString &xml,const QString &transport,const QString &preferred,
+                   const QString &port,const QString &datalogDirectory,const QString &profileFile);
+    void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
+    bool ownsTransport() const { return owned_||busy_; }
+    bool connected() const { return connected_; }
+    bool polling() const { return polling_; }
+    bool recording() const { return csv_.isOpen(); }
+    QString ecuId() const { return ecuId_; }
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void reject() override;
+signals:
+    void stateChanged();
+    void LOG_I(QString message,bool timestamp,bool linefeed);
+    void LOG_W(QString message,bool timestamp,bool linefeed);
+private:
+    struct Sample { bool valid=false,seen=false;double value=0,minimum=0,maximum=0; QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr; };
+    enum class Reply { Waiting, Positive, Negative, Fault };
+    SerialPortActions *serial_;
+    std::function<QString()> acquireGuard_;
+    QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
+    QDateTime xmlModified_;
+    QVector<ecu_logger::Definition> definitions_;
+    QStringList unsupported_;
+    QVector<Sample> samples_;
+    QVector<bool> available_;
+    QVector<int> selected_, units_, cycle_;
+    ecu_logger::Bytes rx_;
+    int cursor_=0;
+    bool awaiting_=false,pending_=false,skipCsvCycle_=false,stopRequested_=false;
+    int requestSid_=0,expected_=0,expectedPid_=-1;
+    QElapsedTimer requestClock_;
+    bool owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,selectionEdited_=false;
+    QComboBox *protocol_;
+    QTableWidget *parameters_;
+    QLineEdit *filter_;
+    QGridLayout *gauges_;
+    QLabel *status_,*sourceLabel_,*identityLabel_;
+    QPushButton *start_,*stop_,*record_,*reset_;
+    QTimer *pollTimer_;
+    QFile csv_;
+    QTextStream csvStream_;
+    QElapsedTimer csvClock_;
+    const ecu_logger::Definition *definition() const;
+    bool connectEcu();
+    void disconnectEcu();
+    void startPolling();
+    void stopPolling();
+    void toggleRecording();
+    void updateControls();
+    void setStatus(const QString &status);
+    void populateParameters();
+    void rebuildGauges();
+    void refreshSample(int row);
+    void resetData();
+    void clearSamples();
+    void filterParameters();
+    void pollOne();
+    bool stopRecording();
+    void appendCsvRow();
+    bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error);
+    Reply receiveStep(ecu_logger::Bytes &response,QString &error);
+    ecu_logger::Bytes valueRequest(int row) const;
+    bool convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
+    Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error);
+    void updateAvailability();
+    void clearIdentity();
+    bool initializeEcu(QString &error);
+};
+#endif

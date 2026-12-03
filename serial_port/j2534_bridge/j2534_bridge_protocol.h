@@ -247,7 +247,11 @@ bool ReadFramePayload(HANDLE pipe, void *payload, std::uint32_t payload_size);
 // Convenience wrapper for callers that already know their expected payload
 // type up front (e.g. the protocol test): reads the header, then the payload.
 bool ReadFrame(HANDLE pipe, FrameHeader& out_header, void *payload, std::uint32_t payload_capacity);
+// The parent reads asynchronously; the child keeps a synchronous, inheritable
+// stdout handle. Only the local, single-instance connection is accepted.
+bool CreateReplyPipe(HANDLE &reader, HANDLE &writer, SECURITY_ATTRIBUTES &childSecurity, DWORD bufferSize);
 // A single deadline covers header and payload, rejecting wrong tags and short frames.
+// pipe must be the overlapped reader returned by CreateReplyPipe.
 using IdleCallback = void (*)();
 bool ReadFrameExactTimed(HANDLE pipe, Function expected, void *payload, std::uint32_t size,
                          std::uint64_t timeout_ms, IdleCallback idle = nullptr);

@@ -126,7 +126,7 @@ struct FakeJ2534 {
 struct SerialPortActionsDirect {
     FakeJ2534 *j2534;
     bool responsive_j2534_reads=true,is_iso15765_connection=true,is_can_connection=false;
-    bool j2534_read_active=false;
+    bool j2534_read_active=false,last_receive_error=false;
     unsigned long chanID=1;
     int errors=0;
     void LOG_E(const std::string &,bool,bool){++errors;}
@@ -148,6 +148,7 @@ int main(){
         const auto reply=port.read_j2534_data(timeout);
         assert((reply.bytes==data)==positive);assert(now_ms==elapsed);
         assert(!port.j2534_read_active);assert(port.errors==(error?1:0));
+        assert(port.last_receive_error==error);
         if(responsive)for(auto t:api.timeouts)assert(t<=50);
         assert(input_count==0);
         if(responsive && timeout && elapsed>=50)assert(paint_count>0);
@@ -173,7 +174,7 @@ int main(){
     test("stalled helper (watchdog, paint events)",{},2000,15000,false,true,false,false,true);
     test("non-opted-in path unchanged",{{1800,TX_DONE,0,{}},{3600,START_OF_MESSAGE,0,{}},{5400,0,0,data}},2000,5400,true,false,false,false,false,false);
     FakeJ2534 api; SerialPortActionsDirect port{&api}; port.j2534_read_active=true;
-    assert(port.read_j2534_data(100).isEmpty() && api.timeouts.empty()); ++tests;
+    assert(port.read_j2534_data(100).isEmpty() && api.timeouts.empty() && port.last_receive_error); ++tests;
     std::cout<<tests<<"/"<<tests<<" driver replay scenarios PASS\n";
 }
 '''

@@ -51,6 +51,21 @@ public:
         const bool previous;
     };
 
+    // A protocol with a request-scoped reply state machine must see NRC 78.
+    // Leave the default upstream ISO15765 policy untouched for other owners.
+    class RawIso15765Replies
+    {
+    public:
+        explicit RawIso15765Replies(SerialPortActions &owner)
+            : owner(owner), previous(owner.set_raw_iso15765_replies(true)) {}
+        ~RawIso15765Replies() { owner.set_raw_iso15765_replies(previous); }
+        RawIso15765Replies(const RawIso15765Replies &) = delete;
+        RawIso15765Replies &operator=(const RawIso15765Replies &) = delete;
+    private:
+        SerialPortActions &owner;
+        const bool previous;
+    };
+
     bool get_serialPortAvailable();
     bool set_serialPortAvailable(bool value);
     bool get_setRequestToSend();
@@ -175,6 +190,7 @@ public:
 
     QByteArray read_serial_obd_data(uint16_t timeout);
     QByteArray read_serial_data(uint16_t timeout);
+    bool last_receive_failed();
     QByteArray write_serial_data(QByteArray output);
     QByteArray write_serial_data_echo_check(QByteArray output);
 
@@ -248,6 +264,7 @@ private:
     void delay(int timeout);
 
     bool set_responsive_j2534_reads(bool enabled);
+    bool set_raw_iso15765_replies(bool enabled);
     QAtomicInteger<bool> is_read_vbatt = false;
     QAtomicInteger<bool> is_comm_busy = false;
     // Same-thread reentrancy guard for checked operations, not a global session lease.

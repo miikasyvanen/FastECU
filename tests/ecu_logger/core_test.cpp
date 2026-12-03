@@ -1,0 +1,40 @@
+#include "ecu_logger_core.h"
+#include <cassert>
+#include <iostream>
+#include <limits>
+using namespace ecu_logger;
+int main() {
+    int n=0;
+    auto check=[&](bool ok){++n;if(!ok){std::cerr<<"Check "<<n<<" failed\n";std::abort();}};
+    auto calc=[&](const std::string &e,double x,double expected){double v=0;check(evaluate(e,x,v)&&std::abs(v-expected)<1e-8);};
+    auto invalid=[&](const std::string &e,double x){double v=0;check(!evaluate(e,x,v));};
+    calc("x/4",8000,2000);calc("(x-40)*1.8+32",100,140);calc("x*0.08",150,12);
+    calc("(x>>16)/32768",0x80000000u,1);calc("(x&65535)/256-128",0x80008000u,0);
+    calc("(x>>8)/200",0x647f,0.5);calc("x/2-64",150,11);calc("x*100/255",255,100);
+    calc("x*1e-3",12000,12);calc("x+-2",5,3);calc("-(x+2)",1,-3);calc("x/2/2",8,2);
+    calc("2*(x+3)/5",7,4);calc("(x&0xFF)>>2",0x1234,13);calc("x|0x10",1,17);calc("x^3",7,4);calc("x<<31",1,2147483648.0);
+    calc("x%4",9,1);calc("1 + 2 * 3",0,7);calc("(x>>4)&1",16,1);
+    for(auto e:{"", "x/0", "x<<32", "x>>-1", "x&&1", "x||1", "x**2", "x;exit()", "1..2", "x+", "(x", "x)", "1e", "0x", "0x100000000", "x&1.2", "2/0", "1e309", "foo(x)", "x<1"})invalid(e,1);
+    invalid(std::string(300,'1'),1);invalid(std::string(40,'(')+"x"+std::string(40,')'),1);invalid("x&1",-1);invalid("x",std::numeric_limits<double>::infinity());
+    double v=0;check(decode(Bytes{0x1f,0x40},storage("uint16",1),v)&&v==8000);check(decode(Bytes{0xff},storage("int8",1),v)&&v==-1);check(decode(Bytes{0xff,0xff},storage("int16",2),v)&&v==-1);check(decode(Bytes{0x80,0,0},storage("int24",3),v)&&v==-8388608);check(decode(Bytes{0xff,0xff,0xff,0xff},storage("uint32",4),v)&&v==4294967295.0);check(decode(Bytes{0x80,0,0,0},storage("int32",4),v)&&v==-2147483648.0);check(decode(Bytes{0x3f,0x80,0,0},storage("float",4),v)&&v==1);check(!decode(Bytes{0x7f,0x80,0,0},storage("float",4),v));check(!decode(Bytes{1},storage("uint16",2),v));check(!decode(Bytes{1},storage("unknown",1),v));check(decode(Bytes{1,2},storage("",2),v)&&v==258);
+    check(ssmRequest({0xe,0xf})==Bytes({0xa8,0,0,0,0xe,0,0,0xf}));check(ssmRequest({}).empty());check(ssmRequest({0x1000000}).empty());check(ssmRequest({1,2,3,4,5}).empty());
+    Bytes p;auto request=ssmFrame(0x10,0xf0,{0xa8,0,0,0,0xe});auto reply=ssmFrame(0xf0,0x10,{0xe8,0x19,0x00});Bytes stream{0,1};stream.insert(stream.end(),request.begin(),request.end());stream.insert(stream.end(),reply.begin(),reply.begin()+4);check(!ssmPayload(stream,0x10,0xf0,p));stream.insert(stream.end(),reply.begin()+4,reply.end());check(ssmPayload(stream,0x10,0xf0,p)&&p==Bytes({0xe8,0x19,0})&&stream.empty());reply.back()^=1;stream=reply;check(!ssmPayload(stream,0x10,0xf0,p));
+    check(canPayload(canFrame(0x7e8,{0x41,0x0c,0x1f,0x40}),0x7e8,p)&&p==Bytes({0x41,0x0c,0x1f,0x40}));check(!canPayload(canFrame(0x7e9,{0x41,0x0c,0x1f,0x40}),0x7e8,p));check(!canPayload(Bytes{0,0,7,0xe8},0x7e8,p));
+    check(obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,1));check(obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,12));check(obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,32));check(!obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,11));check(!obdSupported(Bytes{0x41,0,0x80,0x10,0},0,1));check(!obdSupported(Bytes{0x41,0x20,0xff,0xff,0xff,0xff},0,1));check(obdSupported(Bytes{0x41,0x20,0x80,0,0,0},32,33));check(!obdSupported(Bytes{0x41,0x20,0x80,0,0,0},32,32));
+    check(valueBytes(Bytes{0x41,0x0c,0x1f,0x40},true,0x0c,2,p)&&p==Bytes({0x1f,0x40}));check(!valueBytes(Bytes{0x41,0x0c,0x1f},true,0x0c,2,p));check(!valueBytes(Bytes{0x41,0x0d,0x1f,0x40},true,0x0c,2,p));check(!valueBytes(Bytes{0x41,0x0c,0x1f,0x40,0},true,0x0c,2,p));check(valueBytes(Bytes{0x41,0x44,0x80,0,0x12,0x34},true,0x44,2,p)&&p==Bytes({0x80,0}));check(!valueBytes(Bytes{0x41,0x44,0x80,0},true,0x44,2,p));check(valueBytes(Bytes{0x41,0x34,0x80,0,0x12,0x34},true,0x34,4,p)&&p.size()==4);check(valueBytes(Bytes{0xe8,1,2,3,4},false,0,4,p)&&p==Bytes({1,2,3,4}));check(!valueBytes(Bytes{0xe8,1,2},false,0,4,p));check(!valueBytes(Bytes{0xe7,1},false,0,1,p));check(!valueBytes(Bytes{},false,0,1,p));
+    const Bytes init{0xea,0xa3,0x10,0x0f,0x92,0x04,0x5c,0x70,0x07,0xf3,0xfa,0xc9,0x8c,0x0b,0x83,0xfe};
+    check(ssmEcuId(init,true)=="92045C7007");check(ssmEcuId(init,false).empty());
+    auto kline=init;kline[0]=0xff;check(ssmEcuId(kline,false)=="92045C7007");
+    for(std::size_t n=0;n<9;++n)check(ssmEcuId(Bytes(init.begin(),init.begin()+n),true).empty());
+    auto bad=init;std::fill(bad.begin()+4,bad.begin()+9,0);check(ssmEcuId(bad,true).empty());std::fill(bad.begin()+4,bad.begin()+9,255);check(ssmEcuId(bad,true).empty());
+    check(validEcuId("92045C7007"));check(!validEcuId("92045C700"));check(!validEcuId("92045c7007"));check(!validEcuId("92045X7007"));check(!validEcuId("0000000000"));check(!validEcuId("FFFFFFFFFF"));
+    check(obdCalId({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0})=="LF6A200A");
+    check(obdCalId({0x49,4,1,'L','F','9','D','0','0','0','d',' ',' '})=="LF9D000d");
+    for(const Bytes &invalid:std::vector<Bytes>{{},{0x49,4,1},{0x49,4,1,0},{0x49,4,1,'A',0,'B'},{0x49,4,2,'A'},{0x49,5,1,'A'},{0x49,4,1,0x80}})check(obdCalId(invalid).empty());
+    check(ssmAdvertised(init,8,7));check(!ssmAdvertised(init,8,2));check(ssmAdvertised(init,9,1));
+    check(!ssmAdvertised(init,7,0));check(!ssmAdvertised(init,8,8));check(!ssmAdvertised(init,8,-1));check(!ssmAdvertised(init,100,0));
+    check(ssmAvailable(init,"92045C7007",{},-1,-1));check(ssmAvailable(init,"92045C7007",{"C000A04007","92045C7007"},-1,-1));
+    check(!ssmAvailable(init,"92045C7007",{"C000A04007"},-1,-1));check(!ssmAvailable(init,"",{},-1,-1));check(!ssmAvailable(init,"92045C7007",{},8,-1));check(!ssmAvailable(init,"92045C7007",{},8,2));check(ssmAvailable(init,"92045C7007",{},8,7));
+    check(csvCell("a,b\"c")=="\"a,b\"\"c\"");
+    std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap and CSV assertions\n";
+}

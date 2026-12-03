@@ -2,6 +2,7 @@
 #define PAGE_WRITE_RETRY_H
 
 #include <functional>
+#include <cstdint>
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QString>
@@ -36,6 +37,10 @@ namespace PageWriteRetry
         QString unit = "ECU";
         // frames for which this is true are not this unit's answer (e.g. another CAN id) and are skipped
         std::function<bool(const QByteArray &)> ignore = nullptr;
+        // Optional checked-send result. Abort immediately on a refused or
+        // uncertain send instead of retransmitting it automatically.
+        std::function<bool()> sendFailed = nullptr;
+        std::function<bool()> receiveFailed = nullptr;
     };
 
     inline QString hex_bytes(const QByteArray &data)
@@ -57,6 +62,65 @@ namespace PageWriteRetry
         const int at = o.service_offset;
         const QString where = "0x" + QString("%1").arg(o.address, 0, 16);
         QString reason;
+        if (o.receiveFailed)
+        {
+            for (int attempt = 1; attempt <= o.attempts; ++attempt)
+            {
+                if (attempt > 1)
+                {
+                    if (on_retry) on_retry("Writing " + where + ": " + reason + "; retrying same page.");
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        const QByteArray stale = read(50);
+                        if (o.receiveFailed()) return "Writing " + where + ": Receive/transport error during drain; write stopped.";
+                        if (stale.isEmpty()) break;
+                    }
+                }
+                reason = QString();
+                send();
+                if (o.sendFailed && o.sendFailed())
+                    return "Writing " + where + ": transport did not confirm the send; write stopped.";
+                QElapsedTimer timer;
+                timer.start();
+                int64_t deadline = o.answer_ms;
+                bool pending = false;
+                for (;;)
+                {
+                    const auto remaining = deadline - timer.elapsed();
+                    if (remaining <= 0) break;
+                    const QByteArray frame = read(static_cast<int>(remaining < o.answer_ms ? remaining : o.answer_ms));
+                    if (o.receiveFailed()) return "Writing " + where + ": Receive/transport error; write stopped.";
+                    if (frame.isEmpty())
+                    {
+                        if (pending) continue;
+                        break;
+                    }
+                    if (o.ignore && o.ignore(frame)) continue;
+                    if (frame.length() > at + 2 && uint8_t(frame.at(at)) == 0x7F &&
+                        uint8_t(frame.at(at + 1)) == o.sid && uint8_t(frame.at(at + 2)) == 0x78)
+                    {
+                        if (!pending) { pending = true; deadline = timer.elapsed() + o.pending_ms; }
+                        continue;
+                    }
+                    if (frame.length() > at && uint8_t(frame.at(at)) == uint8_t(o.sid + 0x40))
+                        return QString();
+                    if (frame.length() > at + 2 && uint8_t(frame.at(at)) == 0x7F && uint8_t(frame.at(at + 1)) == o.sid)
+                    {
+                        reason = "negative ECU response: " + hex_bytes(frame.mid(at, 3));
+                        // A matching final NRC resolves the pending request.
+                        pending = false;
+                        break;
+                    }
+                    // An unrelated/malformed response does not resolve a pending write.
+                    if (pending) return "Writing " + where + ": invalid response while pending; write stopped.";
+                    reason = "invalid ECU response: " + hex_bytes(frame.mid(at));
+                    break;
+                }
+                if (pending) return "Writing " + where + ": Response Pending deadline expired; write stopped without replay.";
+                if (reason.isEmpty()) reason = "no ECU response (timeout)";
+            }
+            return "Writing " + where + " failed " + QString::number(o.attempts) + " times (" + reason + "). Write stopped.";
+        }
         for (int attempt = 1; attempt <= o.attempts; attempt++)
         {
             if (attempt > 1)
@@ -68,12 +132,17 @@ namespace PageWriteRetry
                         break;
             }
             send();
+            if (o.sendFailed && o.sendFailed())
+                return "Writing " + where + ": transport did not confirm the send; write stopped.";
             QElapsedTimer pending;
             pending.start();
             auto next = [&]() -> QByteArray {
                 QByteArray frame = read(o.answer_ms);
                 while (!frame.isEmpty() && o.ignore && o.ignore(frame) && pending.elapsed() < o.pending_ms)
                     frame = read(o.answer_ms);
+                // The last foreign frame at the deadline is still foreign.
+                if (!frame.isEmpty() && o.ignore && o.ignore(frame))
+                    return QByteArray();
                 return frame;
             };
             QByteArray reply = next();

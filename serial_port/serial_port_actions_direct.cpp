@@ -4,7 +4,6 @@
 
 #include "serial_port_actions_direct.h"
 #include <QDir>
-#include <QElapsedTimer>
 #include <QThread>
 #include <QEventLoop>
 #include <QEvent>
@@ -868,6 +867,7 @@ QByteArray SerialPortActionsDirect::set_error()
 
 QByteArray SerialPortActionsDirect::read_serial_obd_data(uint16_t timeout)
 {
+    last_receive_error = false;
     QByteArray received;
 
     if (is_serial_port_open())
@@ -911,15 +911,9 @@ QByteArray SerialPortActionsDirect::read_serial_obd_data(uint16_t timeout)
     return received;
 }
 
-/*
- * A "response pending" (7F <sid> 78 after the 4-byte CAN id) is never the answer: the unit is still working (a CVN over the whole ROM, an erase).
- * Taken as the answer, it shifts every later answer by one: a 2008 Tribeca SH7058 answered the CVN request (09 06) with 7F 09 78 and the CVN
- * 1.4 s later, and the SH7058 CAN connect then took the CVN as the answer to 10 03 and failed at the seed request (user report, 2026-12-03).
- * So on an ISO15765 connection the next frame is waited for: up to 5 s (UDS P2*) for each, 10 s in all.
- */
 QByteArray SerialPortActionsDirect::read_past_response_pending(QByteArray received, unsigned long timeout)
 {
-    if (!is_iso15765_connection || is_can_connection)
+    if (raw_iso15765_replies || last_receive_error || !is_iso15765_connection || is_can_connection)
         return received;
     QElapsedTimer timer;
     timer.start();
@@ -935,6 +929,7 @@ QByteArray SerialPortActionsDirect::read_past_response_pending(QByteArray receiv
 
 QByteArray SerialPortActionsDirect::read_serial_data(uint16_t timeout)
 {
+    last_receive_error = false;
     QByteArray received;
     QByteArray req_bytes;
     uint32_t msglen = 0;
@@ -1372,7 +1367,10 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
 {
 #if defined(_WIN32)
     if (j2534_read_active)
+    {
+        last_receive_error = true;
         return {};
+    }
     if (responsive_j2534_reads && is_iso15765_connection && !is_can_connection)
     {
         QScopedValueRollback<bool> readGuard(j2534_read_active, true);
@@ -1416,6 +1414,7 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             betweenReads();
             if (status == STATUS_NOERROR && count > 1)
             {
+                last_receive_error = true;
                 emit LOG_E("J2534 read: invalid message count", true, true);
                 return {};
             }
@@ -1423,6 +1422,7 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             {
                 if (message.DataSize > sizeof(message.Data))
                 {
+                    last_receive_error = true;
                     emit LOG_E("J2534 read: invalid message size", true, true);
                     return {};
                 }
@@ -1438,6 +1438,7 @@ QByteArray SerialPortActionsDirect::read_j2534_data(unsigned long timeout)
             }
             else if (status != STATUS_NOERROR && status != ERR_TIMEOUT && status != ERR_BUFFER_EMPTY)
             {
+                last_receive_error = true;
                 emit LOG_E("J2534 read error: " + QString::number(status), true, true);
                 return {};
             }

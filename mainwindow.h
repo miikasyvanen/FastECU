@@ -98,6 +98,7 @@
 
 //Forward declaration
 class SerialPortActions;
+class EcuLoggerWindow;
 
 extern void log_error(const QString &message, bool timestamp, bool linefeed);
 extern void log_warning(const QString &message, bool timestamp, bool linefeed);
@@ -255,6 +256,14 @@ private:
     bool ecu_operation_active = false;
     bool interface_operation_active = false;
     bool logger_control_active = false;
+    EcuLoggerWindow *ecuLoggerWindow = nullptr;
+    bool loggerUiOwned = false;
+    EcuLoggerWindow *show_ecu_logger();
+    bool logger_owns_transport() const;
+    QString logger_acquire_blocker();
+    void refresh_logger_source();
+    void sync_logger_state();
+    bool warn_logger_busy();
     void send_log_request();
     void queue_terminal_handover();
 
@@ -367,14 +376,9 @@ private:
     void interpolate_value(QString action);
     void copy_value();
     void paste_value();
-    int connect_to_ecu();
-    void disconnect_from_ecu();
     void ecu_definition_manager();
     void logger_definition_manager();
     void winols_csv_to_romraider_xml();
-    void set_realtime_state(bool state);
-    void toggle_realtime();
-    void toggle_log_to_file();
     void set_maptablewidget_items(QMdiSubWindow *window);
     // Part of a calibration table selected for editing: map data, X axis or Y axis
     struct MapEditTarget {
@@ -446,9 +450,6 @@ private slots:
     int start_ecu_operations(QString cmd_type);
     void close_calibration();
     void close_calibration_map(QObject* obj);
-    void change_gauge_values();
-    void change_digital_values();
-    void change_switch_values();
     void update_logboxes(QString protocol);
     void update_logbox_values(QString protocol);
     void add_new_ecu_definition_file();

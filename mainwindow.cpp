@@ -1,18 +1,20 @@
 #include "rom_checksum_profile.h"
 #include "mainwindow.h"
+#include "ecu_logger_window.h"
 #include <QPushButton>
 #include "appearance.h"
 #include "ui_mainwindow.h"
 #include <QSplashScreen>
 #include <QCloseEvent>
+#include <QStatusBar>
 #include <QKeySequence>
 #include <QItemSelectionModel>
 #include <QSaveFile>
+#include <QTextCursor>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <memory>
 #include "serial_port_actions.h"
-#include <QScopedValueRollback>
 
 // J2534 entries are full driver names, not "port - description" pairs.
 // Accept an old bare port name only when it identifies one list entry.
@@ -276,9 +278,6 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
         emit ui->calibrationFilesTreeWidget->clicked(index);
     }
 */
-    connect(ui->switchBoxWidget, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(change_switch_values()));
-    connect(ui->logBoxWidget, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(change_digital_values()));
-    connect(ui->mdiArea, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(change_gauge_values()));
     //connect(ui->action_Preferences, SIGNAL(triggered()), this, SLOT(openPreferences()));
     connect(ui->calibrationFilesTreeWidget, SIGNAL(itemClicked(QTreeWidgetItem *,int)), this, SLOT(calibration_files_treewidget_item_selected(QTreeWidgetItem*)));
     connect(ui->calibrationFilesTreeWidget, &QTreeWidget::currentItemChanged, this,
@@ -495,6 +494,7 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
                 configValues->serial_port = selected;
                 fileActions->save_config_file(configValues);
             }
+            refresh_logger_source();
         }
     });
     ui->toolBar->addWidget(serial_port_list);
@@ -507,14 +507,11 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     connect(refresh_serial_port_list, SIGNAL(clicked(bool)), this, SLOT(check_serial_ports()));
     ui->toolBar->addWidget(refresh_serial_port_list);
 
+    // Logger definitions are loaded on demand by the separate ECU Logger.
     logValues = &fileActions->LogValuesStruct;
-    logValues = fileActions->read_logger_definition_file();
     logBoxes = new LogBox();
-
-    if (logValues != NULL)
-    {
-        update_logboxes(configValues->flash_protocol_selected_log_protocol);
-    }
+    ui->switchBoxWidget->hide();
+    ui->logBoxWidget->hide();
 
     serial_port = serial_port_prefix + configValues->serial_port;
     serial_port_baudrate = default_serial_port_baudrate;
@@ -781,7 +778,7 @@ void MainWindow::select_vehicle()
 
 bool MainWindow::protocol_change_blocked() const
 {
-    return terminal_active || terminal_requested || ecu_operation_active || interface_operation_active ||
+    return logger_owns_transport() || terminal_active || terminal_requested || ecu_operation_active || interface_operation_active ||
         ecu_connection_active || logging_state || log_send_active || logparams_read_active ||
         logging_request_active || logger_control_active;
 }
@@ -917,7 +914,7 @@ void MainWindow::set_flash_arrow_state()
 
 void MainWindow::log_transport_changed()
 {
-    if (terminal_active || terminal_requested) return;
+    if (logger_owns_transport() || terminal_active || terminal_requested) return;
     QScopedValueRollback<bool> changing(interface_operation_active, true);
     //emit LOG_D("Change log transport";
     QComboBox *log_transport_list = ui->toolBar->findChild<QComboBox*>("log_transport_list");
@@ -952,11 +949,12 @@ void MainWindow::log_transport_changed()
     ecuid.clear();
     ecu_init_complete = false;
     //ssm_init_poll_timer->start();
+    refresh_logger_source();
 }
 
 void MainWindow::flash_transport_changed()
 {
-    if (terminal_active || terminal_requested) return;
+    if (logger_owns_transport() || terminal_active || terminal_requested) return;
     //emit LOG_D("Change flash transport";
     QComboBox *flash_transport_list = ui->toolBar->findChild<QComboBox*>("flash_transport_list");
 
@@ -966,6 +964,7 @@ void MainWindow::flash_transport_changed()
 
 void MainWindow::check_serial_ports()
 {
+    if (warn_logger_busy()) return;
     if (terminal_active || terminal_requested) return;
     QScopedValueRollback<bool> changing(interface_operation_active, true);
     QComboBox *serial_port_list = ui->toolBar->findChild<QComboBox*>("serial_port_list");
@@ -1001,10 +1000,12 @@ void MainWindow::check_serial_ports()
     //emit LOG_D("Start serial and ssm poll timers";
     //serial_poll_timer->start();
     //ssm_init_poll_timer->start();
+    refresh_logger_source();
 }
 
 void MainWindow::open_serial_port()
 {
+    if (logger_owns_transport()) return;
     if (serial->responsive_j2534_wait_enabled())
         return;
     if (terminal_active || terminal_requested || interface_operation_active) return;
@@ -1161,6 +1162,7 @@ bool MainWindow::flash_protocol_test_write_allowed()
 
 int MainWindow::start_ecu_operations(QString cmd_type)
 {
+    if (warn_logger_busy()) return 0;
     if (serial->responsive_j2534_wait_enabled())
         return 0;
     if (terminal_active || terminal_requested || ecu_operation_active || interface_operation_active) return 0;
@@ -1204,8 +1206,10 @@ int MainWindow::start_ecu_operations(QString cmd_type)
     }
     QScopedValueRollback<bool> workspaceBusy(documentDialogActive, true);
 
-    set_realtime_state(false);
-    toggle_realtime();
+    // The logger must be explicitly stopped and its adapter released before we reach here.
+    logging_state = false;
+    log_params_request_started = false;
+    logparams_poll_timer->stop();
 
     int rom_number = 0;
 
@@ -1243,8 +1247,17 @@ int MainWindow::start_ecu_operations(QString cmd_type)
         serial->set_serial_port_parity(QSerialPort::NoParity);
         serial->set_serial_port_baudrate("4800");
 
-        update_vbatt();
-        vbatt_timer->start();
+        // Hitachi owns the adapter during its modal operation, including diagnostics.
+        if (rom_checksum_profile::knownMethod(configValues->flash_protocol_selected_protocol_name.toStdString()))
+        {
+            vbatt_timer->stop();
+            serial->set_read_vbatt(false);
+        }
+        else
+        {
+            update_vbatt();
+            vbatt_timer->start();
+        }
 
         if (configValues->kernel_files_directory.at(configValues->kernel_files_directory.length() - 1) != '/')
             configValues->kernel_files_directory.append("/");
@@ -1311,6 +1324,42 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                     return 0;
                 }
                 ecuCalDef[rom_number] = corrected;
+                // Hitachi prewrite update v2: persist the verified image, not a transient copy.
+                if (cmd_type == "write" && rom_checksum_profile::knownMethod(
+                        configValues->flash_protocol_selected_protocol_name.toStdString()))
+                {
+                    auto *cal = ecuCalDef[rom_number];
+                    const bool mustSave = cal->FullRomData != fullRomDataTmp || cal->documentHistory.modified();
+                    if (mustSave)
+                    {
+                        const QString path = cal->FullFileName;
+                        const QFileInfo info(path);
+                        // Do not replace an encrypted/Intel HEX container or an unnamed document with raw bytes.
+                        if (path.isEmpty() || !info.isFile() || info.suffix().compare("bin", Qt::CaseInsensitive) != 0)
+                        {
+                            cal->FullRomData = fullRomDataTmp;
+                            emit LOG_E("Hitachi prewrite: save the ROM as a BIN file first. Nothing erased.", true, true);
+                            QMessageBox::warning(this, tr("Write ROM"), tr("Save the ROM as a BIN file before writing."));
+                            return 0;
+                        }
+                        QSaveFile file(path);
+                        if (!file.open(QIODevice::WriteOnly) ||
+                            file.write(cal->FullRomData) != cal->FullRomData.size() || !file.commit())
+                        {
+                            cal->FullRomData = fullRomDataTmp;
+                            emit LOG_E("Hitachi prewrite: cannot save corrected ROM: " + file.errorString(), true, true);
+                            QMessageBox::warning(this, tr("Save ROM"), file.errorString());
+                            return 0;
+                        }
+                        const bool changed = cal->documentHistory.record(cal->FullRomData);
+                        cal->documentHistory.markSaved();
+                        refresh_document_views(rom_number, changed);
+                        emit LOG_I("Hitachi prewrite: verified ROM saved under the original filename.", true, true);
+                    }
+                    // The common post-operation restoration must not undo the committed checksum.
+                    fullRomDataTmp = cal->FullRomData;
+                    emit LOG_I("Hitachi prewrite: checksum PASS (0x5AA5).", true, true);
+                }
             }
         }
         else
@@ -1633,9 +1682,18 @@ int MainWindow::start_ecu_operations(QString cmd_type)
                 const QByteArray rawReadback = readback->FullRomData;
                 // The read's size against the MCU's flash size: checksum_correction checked it on this save before ("Bad ROM size!"),
                 // and the file of a read is no longer corrected.
+                // A verified smaller Hitachi read may have corrected the model.
+                // Use the readback metadata, not the stale GUI selection.
+                const bool hitachiReadback = rom_checksum_profile::knownMethod(readback->FlashMethod.toStdString());
+                const QString readMcu = hitachiReadback && !readback->McuType.isEmpty()
+                    ? readback->McuType : configValues->flash_protocol_selected_mcu;
+                if (hitachiReadback) {
+                    readback->RomInfo.replace(fileActions->FlashMethod, readback->FlashMethod);
+                    readback->RomInfo.replace(fileActions->MemModel, readMcu);
+                }
                 for (int i = 0; flashdevices[i].name; i++)
                 {
-                    if (configValues->flash_protocol_selected_mcu != flashdevices[i].name)
+                    if (readMcu != flashdevices[i].name)
                         continue;
                     uint32_t read_size = rawReadback.size();
                     if (read_size != flashdevices[i].romsize)
@@ -2193,7 +2251,8 @@ void MainWindow::close_calibration_map(QObject *obj)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    if (terminal_active || terminal_requested)
+    if (warn_logger_busy()) { event->ignore(); return; }
+    if (ecu_operation_active || terminal_active || terminal_requested)
     {
         event->ignore();
         return;
@@ -2214,21 +2273,96 @@ void MainWindow::close_app()
     close();
 }
 
-void MainWindow::change_gauge_values()
+bool MainWindow::logger_owns_transport() const
 {
-    change_log_values(0, protocol);
-    //if (ecu_init_complete)
-    //    fileActions->read_logger_conf(logValues, ecuid, true);
+    return ecuLoggerWindow && ecuLoggerWindow->ownsTransport();
 }
 
-void MainWindow::change_digital_values()
+bool MainWindow::warn_logger_busy()
 {
-    change_log_values(1, protocol);
+    if (!logger_owns_transport()) return false;
+    // A warning must not open a nested modal event loop during a logger read.
+    // Keep the logger visible and show a nonblocking message instead.
+    statusBar()->showMessage(tr("Adapter busy: stop ECU Logger first."), 8000);
+    ecuLoggerWindow->show();
+    ecuLoggerWindow->raise();
+    if (!findChild<QMessageBox *>("loggerBusyWarning"))
+    {
+        auto *warning = new QMessageBox(QMessageBox::Warning, tr("Adapter busy"),
+            tr("Stop ECU Logger and wait for adapter release before starting another adapter operation."), QMessageBox::Ok, this);
+        warning->setObjectName("loggerBusyWarning");
+        warning->setAttribute(Qt::WA_DeleteOnClose);
+        warning->open();
+    }
+    return true;
 }
 
-void MainWindow::change_switch_values()
+QString MainWindow::logger_acquire_blocker()
 {
-    change_log_values(2, protocol);
+    if (workspaceClosing || documentDialogActive || terminal_active || terminal_requested ||
+        ecu_operation_active || ecu_connection_active || interface_operation_active ||
+        logger_control_active || logging_state || logparams_read_active || log_send_active ||
+        logging_request_active || ecu_init_complete || can_listener_on || simulate_obd_on ||
+        haltech_ic7_display_on || serial->responsive_j2534_wait_enabled())
+        return tr("The adapter is busy. Disconnect the current owner before starting ECU Logger. No connection was changed.");
+    if (tcu_radio_button->isChecked())
+        return tr("ECU Logger supports ECU only. Select ECU before connecting.");
+    // The logger itself checks the local port and driver before configuring it.
+    refresh_logger_source();
+    return QString();
+}
+
+void MainWindow::refresh_logger_source()
+{
+    if (!ecuLoggerWindow || logger_owns_transport()) return;
+    const int index = serial_port_list->currentIndex();
+    const QString port = serial_ports.value(index);
+    ecuLoggerWindow->setSource(configValues->romraider_logger_definition_file,
+        configValues->flash_protocol_selected_log_transport,
+        configValues->flash_protocol_selected_log_protocol, port,
+        configValues->datalog_files_directory, configValues->logger_file);
+}
+
+EcuLoggerWindow *MainWindow::show_ecu_logger()
+{
+    if (workspaceClosing) return nullptr;
+    if (!ecuLoggerWindow)
+    {
+        ecuLoggerWindow = new EcuLoggerWindow(serial, this);
+        ecuLoggerWindow->setAcquireGuard([this] { return logger_acquire_blocker(); });
+        connect(ecuLoggerWindow, &EcuLoggerWindow::stateChanged, this, &MainWindow::sync_logger_state);
+        connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_I, syslogger, &SystemLogger::log_messages);
+        connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_W, syslogger, &SystemLogger::log_messages);
+    }
+    refresh_logger_source();
+    ecuLoggerWindow->show();
+    ecuLoggerWindow->raise();
+    ecuLoggerWindow->activateWindow();
+    return ecuLoggerWindow;
+}
+
+void MainWindow::sync_logger_state()
+{
+    const bool owns = logger_owns_transport();
+    const bool changed = owns != loggerUiOwned;
+    loggerUiOwned = owns;
+    if (changed)
+    {
+        serial_port_list->setEnabled(!owns);
+        refresh_serial_port_list->setEnabled(!owns);
+        flash_transport_list->setEnabled(!owns);
+        log_transport_list->setEnabled(!owns);
+        ecu_radio_button->setEnabled(!owns);
+        tcu_radio_button->setEnabled(!owns);
+    }
+    if (!ecuLoggerWindow) return;
+    if (owns || changed)
+    {
+        set_status_bar_label(owns, ecuLoggerWindow->connected(), ecuLoggerWindow->ecuId());
+        if (owns) status_bar_connection_label->setText(ecuLoggerWindow->connected()
+            ? tr("FastECU | ECU Logger connected | ECU ID: %1").arg(ecuLoggerWindow->ecuId().isEmpty()?tr("--"):ecuLoggerWindow->ecuId())
+            : tr("FastECU | ECU Logger owns adapter"));
+    }
 }
 
 void MainWindow::update_logboxes(QString protocol)
@@ -2534,6 +2668,10 @@ FLASH_CLASS* MainWindow::connect_signals_and_run_module(FLASH_CLASS *object)
     {
         stop_button->setVisible(ecu_operation_cmd_type == "read");
         QObject::connect(stop_button, &QPushButton::clicked, object, [object, stop_button]() {
+            if (auto *hitachi = qobject_cast<FlashEcuSubaruHitachiSH72543rCan *>(object)) {
+                hitachi->request_stop();
+                return;
+            }
             stop_button->setEnabled(false);
             stop_button->setText("Stopping...");
             emit object->LOG_I("Stopping the read after the current request...", true, true);
@@ -2576,7 +2714,8 @@ void MainWindow::send_message_to_log_window(QString msg)
         QTextEdit *textEdit = ecuOperationsWindow->findChild<QTextEdit*>("text_edit");
         if (textEdit)
         {
-            //emit LOG_D("Found ecuOperationsWindow->textEdit", true, true);
+            // Append at the end even when the operator moved the cursor.
+            textEdit->moveCursor(QTextCursor::End);
             textEdit->insertPlainText(msg);
             textEdit->ensureCursorVisible();
         }
@@ -2609,6 +2748,7 @@ void MainWindow::send_message_to_log_window(QString msg)
 
 void MainWindow::update_vbatt()
 {
+    if (logger_owns_transport()) return;
     if (serial->responsive_j2534_wait_enabled())
         return;
     unsigned long vBatt = 0;

@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "ecu_logger_window.h"
 #include "appearance.h"
 #include "ui_mainwindow.h"
 #include "serial_port_actions.h"
@@ -51,26 +52,19 @@ void MainWindow::menu_action_triggered(QString action)
         set_value();
     if (action == "interpolate_horizontal" || action == "interpolate_vertical" || action == "interpolate_bidirectional")
         interpolate_value(action);
-    if (action == "toggle_realtime")
-        toggle_realtime();
-    if (action == "log_to_file")
-        toggle_log_to_file();
 
     // ECU MENU
-    if (action == "connect_to_ecu")
-        connect_to_ecu();
-    if (action == "disconnect_from_ecu")
-        disconnect_from_ecu();
+    if (action == "open_logger")
+    {
+        show_ecu_logger();
+        return;
+    }
     if (action == "read_rom_from_ecu")
         start_ecu_operations("read");
     if (action == "test_write_rom_to_ecu")
         start_ecu_operations("test_write");
     if (action == "write_rom_to_ecu")
         start_ecu_operations("write");
-
-    // VIEW MENU
-    if (action == "setlogviews")
-        change_gauge_values();
 
     // TESTING MENU
     if (action == "dtc_window")
@@ -604,57 +598,6 @@ void MainWindow::paste_value()
     record_rom_edit(t.rom_number);
 }
 
-int MainWindow::connect_to_ecu()
-{
-    if (terminal_active || terminal_requested || ecu_connection_active || interface_operation_active) return STATUS_ERROR;
-    QScopedValueRollback<bool> connecting(ecu_connection_active, true);
-    ecuid.clear();
-    ecu_init_complete = false;
-    set_status_bar_label(false, false, "");
-    serial->reset_connection();
-
-    qDebug() << "Opening interface, please wait...";
-    open_serial_port();
-    if (serial->is_serial_port_open())
-    {
-        serial_port_list->setDisabled(true);
-        refresh_serial_port_list->setDisabled(true);
-        qDebug() << "Initialising ECU, please wait...";
-        int loopcount = 0;
-        while (!ecu_init_complete && loopcount < 5)
-        {
-            ecu_init();
-            delay(500);
-            loopcount++;
-        }
-        if (!ecu_init_complete)
-            disconnect_from_ecu();
-    }
-    else
-    {
-        QMessageBox::warning(this, tr("Serial port"), "Could not open interface!");
-        return STATUS_ERROR;
-    }
-    return STATUS_SUCCESS;
-}
-
-void MainWindow::disconnect_from_ecu()
-{
-    if (terminal_active || terminal_requested) return;
-    QScopedValueRollback<bool> changing(interface_operation_active, true);
-    qDebug() << "Disconnecting...";
-    ecuid.clear();
-    ecu_init_complete = false;
-    set_status_bar_label(false, false, "");
-    serial->reset_connection();
-
-    serial->set_serial_port_baudrate("4800");
-    serial->set_serial_port_parity(QSerialPort::NoParity);
-
-    serial_port_list->setEnabled(true);
-    refresh_serial_port_list->setEnabled(true);
-}
-
 void MainWindow::ecu_definition_manager()
 {
     QDialog *definitions_manager_dialog = new QDialog;
@@ -705,116 +648,9 @@ void MainWindow::logger_definition_manager()
 
 }
 
-void MainWindow::set_realtime_state(bool state)
-{
-    QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
-    foreach (QMenu *menu, menus) {
-        foreach (QAction *action, menu->actions()) {
-            if (action->isSeparator()) {
-
-            } else if (action->menu()) {
-
-            } else {
-                if (action->text() == "Logging")
-                {
-                    action->setChecked(state);
-                }
-            }
-        }
-    }
-}
-
-void MainWindow::toggle_realtime()
-{
-    if (terminal_active || terminal_requested || logger_control_active) return;
-    QScopedValueRollback<bool> controlling(logger_control_active, true);
-    QAction *logger = nullptr;
-    QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
-    foreach (QMenu *menu, menus) {
-        foreach (QAction *action, menu->actions()) {
-            if (action->isSeparator()) {
-
-            } else if (action->menu()) {
-
-            } else {
-                if (action->text() == "Logging")
-                {
-                    logger = action;
-                    logging_state = logger->isChecked();
-                }
-            }
-        }
-    }
-
-    if (logging_state)
-    {
-        qDebug() << "Start datalog";
-        if (!ecu_init_complete)
-        {
-            if (connect_to_ecu())
-            {
-                QMessageBox::information(this, tr("ECU connection"), "Unable to connect to ECU");
-                if (logger)
-                    logger->setChecked(false);
-                return;
-            }
-        }
-        logging_counter = 0;
-        logging_state = true;
-        log_ssm_values();
-        logparams_poll_timer->start();
-    }
-    else
-    {
-        qDebug() << "Stop datalog";
-        if (datalog_file_open){
-            datalog_file_open = false;
-            datalog_file.close();
-        }
-
-        logging_state = false;
-        log_params_request_started = false;
-        log_ssm_values();
-        delay(200);
-        logparams_poll_timer->stop();
-
-        //disconnect_from_ecu();
-        // A ROM selected while logging could not change the connection.
-        // Apply its protocol after logger shutdown, not during the stop request.
-        QTimer::singleShot(0, this, [this] {
-            if (protocol_change_blocked() || workspaceClosing) return;
-            const int index = selected_document();
-            if (index >= 0) update_protocol_info(index);
-        });
-    }
-}
-
-void MainWindow::toggle_log_to_file()
-{
-    QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
-    foreach (QMenu *menu, menus) {
-        foreach (QAction *action, menu->actions()) {
-            if (action->isSeparator()) {
-
-            } else if (action->menu()) {
-
-            } else {
-                if (action->text() == "Log to file")
-                    write_datalog_to_file = action->isChecked();
-            }
-        }
-    }
-
-    if (!write_datalog_to_file){
-        if (datalog_file_open){
-            datalog_file_open = false;
-            datalog_file.close();
-        }
-    }
-}
-
 void MainWindow::toggle_haltech_ic7_display()
 {
+    if (warn_logger_busy()) return;
     QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
     foreach (QMenu *menu, menus) {
         foreach (QAction *action, menu->actions()) {
@@ -834,6 +670,7 @@ void MainWindow::toggle_haltech_ic7_display()
 
 void MainWindow::toggle_simulate_obd()
 {
+    if (warn_logger_busy()) return;
     QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
     foreach (QMenu *menu, menus) {
         foreach (QAction *action, menu->actions()) {
@@ -853,6 +690,7 @@ void MainWindow::toggle_simulate_obd()
 
 void MainWindow::toggle_can_listener()
 {
+    if (warn_logger_busy()) return;
     QList<QMenu*> menus = ui->menubar->findChildren<QMenu*>();
     foreach (QMenu *menu, menus) {
         foreach (QAction *action, menu->actions()) {
@@ -872,6 +710,9 @@ void MainWindow::toggle_can_listener()
 
 void MainWindow::show_dtc_window()
 {
+    if (warn_logger_busy()) return;
+    if (ecu_operation_active || terminal_active || ecu_connection_active || interface_operation_active) return;
+    QScopedValueRollback<bool> owning(ecu_connection_active, true);
     const int index = serial_port_list->currentIndex();
     if (index < 0 || index >= serial_ports.size())
     {
@@ -948,6 +789,7 @@ void MainWindow::show_preferences_window()
     const auto oldRomRaiderFiles = configValues->romraider_definition_files;
     Settings settings(configValues);
     settings.exec();
+    refresh_logger_source();
     if (oldEcuFlashDir != configValues->ecuflash_definition_files_directory)
         fileActions->create_ecuflash_def_id_list(configValues);
     if (oldRomRaiderFiles != configValues->romraider_definition_files)
@@ -969,6 +811,9 @@ void MainWindow::show_preferences_window()
 
 void MainWindow::show_subaru_biu_window()
 {
+    if (warn_logger_busy()) return;
+    if (ecu_operation_active || terminal_active || ecu_connection_active || interface_operation_active) return;
+    QScopedValueRollback<bool> owning(ecu_connection_active, true);
     logging_poll_timer->stop();
 
     serial->reset_connection();
@@ -995,6 +840,7 @@ void MainWindow::show_subaru_biu_window()
 
 void MainWindow::show_terminal_window()
 {
+    if (warn_logger_busy()) return;
     const int index = serial_port_list->currentIndex();
     if (index < 0 || index >= serial_ports.size())
     {
@@ -1041,7 +887,6 @@ void MainWindow::show_terminal_window()
     logging_poll_timer->stop();
     logparams_poll_timer->stop();
     vbatt_timer->stop();
-    set_realtime_state(false);
     logging_state = false;
     log_params_request_started = false;
     if (datalog_file_open)
