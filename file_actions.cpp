@@ -3,6 +3,7 @@
 #include <QTemporaryFile>
 
 #include <cstring>
+#include "rom_checksum_profile.h"
 
 FileActions::FileActions(QWidget *parent)
     : QWidget(parent)
@@ -844,6 +845,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                         //emit LOG_D("Add new vehicle", true, true);
                         configValues->flash_protocol_id.append(QString::number(id));//car_model.attribute("id","No id"));
                         configValues->flash_protocol_alias.append(" ");
+                        configValues->flash_protocol_original_alias.append(" ");
                         configValues->flash_protocol_make.append(" ");
                         configValues->flash_protocol_model.append(" ");
                         configValues->flash_protocol_version.append(" ");
@@ -901,7 +903,11 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                                 {
                                     if (flash_protocol_protocol_name.at(i) == configValues->flash_protocol_protocol_name.at(index))
                                     {
-                                        configValues->flash_protocol_alias.replace(index, flash_protocol_alias.at(i));
+                                        configValues->flash_protocol_original_alias.replace(index, flash_protocol_alias.at(i));
+                                        // Hitachi's EcuFlash family alias requires MCU and image size,
+                                        // not the first matching vehicle. Defer only these methods.
+                                        configValues->flash_protocol_alias.replace(index, QString::fromStdString(
+                                            rom_checksum_profile::definitionAliases(flash_protocol_alias.at(i).toStdString())));
                                         configValues->flash_protocol_ecu.replace(index, flash_protocol_ecu.at(i));
                                         configValues->flash_protocol_mcu.replace(index, flash_protocol_mcu.at(i));
                                         configValues->flash_protocol_mode.replace(index, flash_protocol_mode.at(i));
@@ -1982,6 +1988,85 @@ static QString rom_raw_value_text(const QByteArray &rom, uint32_t address, int s
     return QString::number(raw);
 }
 
+// Shared by the legacy parsers and any replacement definition resolver.
+// No global selected-protocol values participate in this inspection.
+static void inspect_hitachi_checksum_profile(FileActions::EcuCalDefStructure &cal,
+                                             const FileActions::ConfigValuesStructure &cfg)
+{
+    using namespace rom_checksum_profile;
+    const QString originalMethod = cal.RomInfo.value(FileActions::FlashMethod);
+    cal.definitionFlashMethod.clear();
+    cal.definitionChecksumModule.clear();
+    cal.checksumProfileProtocol.clear();
+    cal.checksumProfileAlgorithm.clear();
+    cal.checksumProfileAtOpen.clear();
+    if (!knownMethod(originalMethod.trimmed().toStdString()))
+        return;
+    if (!cal.use_ecuflash_definition && !cal.use_romraider_definition) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (no linked definition)");
+        return;
+    }
+    cal.definitionFlashMethod = originalMethod.trimmed();
+    cal.definitionChecksumModule = cal.RomInfo.value(FileActions::ChecksumModule).trimmed();
+
+    // Restore the existing transport alias resolution for the deferred family.
+    // EcuFlash historically takes the first match; RomRaider takes the last.
+    // This contribution deliberately does not change automatic transport
+    // selection or write admission. The checksum profile uses the raw XML.
+    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i) {
+        if (cfg.flash_protocol_original_alias.value(i).split(',').contains(originalMethod)) {
+            cal.RomInfo.replace(FileActions::FlashMethod, cfg.flash_protocol_protocol_name.at(i));
+            if (!cal.use_romraider_definition)
+                break;
+        }
+    }
+    const auto size = std::size_t(cal.FullRomData.size());
+    const auto *bytes = cal.FullRomData.constData();
+    if (cal.RomId.isEmpty() || cal.RomId != cal.RomInfo.value(FileActions::XmlId) ||
+        !matchesIdentity(bytes, size,
+                         cal.RomInfo.value(FileActions::InternalIdAddress).trimmed().toStdString(),
+                         cal.RomInfo.value(FileActions::InternalIdString).trimmed().toStdString())) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (ROM identity mismatch)");
+        return;
+    }
+    const auto *p = resolve(cal.RomInfo.value(FileActions::Make).trimmed().toLower().toStdString(),
+                            cal.definitionFlashMethod.toStdString(),
+                            cal.RomInfo.value(FileActions::MemModel).trimmed().toStdString(),
+                            cal.definitionChecksumModule.toStdString(), size);
+    if (!p) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (conflicting XML method, MCU, checksum module or ROM size)");
+        return;
+    }
+    cal.checksumProfileProtocol = QString::fromLatin1(p->protocol);
+    cal.checksumProfileAlgorithm = QObject::tr("BE16 sum [0x%1, 0x%2), target 0x5AA5")
+        .arg(qulonglong(p->start), 0, 16).arg(qulonglong(p->size), 0, 16);
+    const auto result = inspect(*p, bytes, size);
+    if (result.state == State::InvalidLayout) {
+        cal.checksumProfileAtOpen = QObject::tr("Unavailable (invalid ROM markers)");
+        return;
+    }
+    cal.checksumProfileAtOpen = QObject::tr("%1 (0x%2)")
+        .arg(result.state == State::Pass ? QObject::tr("PASS") : QObject::tr("FAIL"))
+        .arg(result.sum, 4, 16, QLatin1Char('0'));
+
+    std::vector<ProtocolEntry> entries;
+    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i)
+        entries.push_back({cfg.flash_protocol_protocol_name.at(i).toStdString(),
+                           cfg.flash_protocol_make.value(i).trimmed().toLower().toStdString(),
+                           cfg.flash_protocol_mcu.value(i).trimmed().toStdString(),
+                           cfg.flash_protocol_checksum.value(i).trimmed().toStdString()});
+    const auto status = registration(*p, entries);
+    if (status == Registration::OfflineOnly) {
+        cal.checksumProfileAtOpen += QObject::tr("; offline only (no factory Hitachi SH7059 transport)");
+    } else if (status == Registration::Missing) {
+        cal.checksumProfileAtOpen += QObject::tr("; protocol not registered");
+    } else if (status == Registration::Conflict) {
+        cal.checksumProfileAtOpen += QObject::tr("; protocol metadata conflict");
+    }
+    if (cal.RomInfo.value(FileActions::FlashMethod) != cal.checksumProfileProtocol)
+        cal.checksumProfileAtOpen += QObject::tr("; legacy flash method differs (not a write check)");
+}
+
 FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString filename)
 {
     ConfigValuesStructure *configValues = &ConfigValuesStruct;
@@ -2132,6 +2217,10 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
             ecuCalDef->RomInfo.replace(DefFile, " ");
         }
     }
+
+    inspect_hitachi_checksum_profile(*ecuCalDef, *configValues);
+    if (!ecuCalDef->checksumProfileAtOpen.isEmpty())
+        emit LOG_I(tr("Hitachi checksum on open: %1").arg(ecuCalDef->checksumProfileAtOpen), true, true);
 
     QString checksum_module = ecuCalDef->RomInfo.at(FlashMethod);
     checksum_module.remove(0, 3);

@@ -76,6 +76,19 @@ QTreeWidget *CalibrationTreeWidget::buildCalibrationDataTree(QTreeWidget *dataTr
             item->setText(0, ecuCalDef->RomInfoStrings.at(i) + ": " + ecuCalDef->RomInfo.at(i));
             calDataTree->topLevelItem(0)->addChild(item);
         }
+        if (!ecuCalDef->checksumProfileAtOpen.isEmpty()) {
+            const auto addInfo = [topLevelDataTreeItem](const QString &label, const QString &value) {
+                if (value.isEmpty())
+                    return;
+                QTreeWidgetItem *item = new QTreeWidgetItem(topLevelDataTreeItem);
+                item->setText(0, label + ": " + value);
+            };
+            addInfo(QObject::tr("XML flash method"), ecuCalDef->definitionFlashMethod);
+            addInfo(QObject::tr("XML checksum module"), ecuCalDef->definitionChecksumModule);
+            addInfo(QObject::tr("Checksum profile protocol (expected)"), ecuCalDef->checksumProfileProtocol);
+            addInfo(QObject::tr("Checksum algorithm"), ecuCalDef->checksumProfileAlgorithm);
+            addInfo(QObject::tr("Checksum on open (not live)"), ecuCalDef->checksumProfileAtOpen);
+        }
     }
 
     for (int j = 0; j < ecuCalDef->NameList.count(); j++)
