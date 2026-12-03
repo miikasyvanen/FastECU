@@ -4,6 +4,7 @@
 
 #include "serial_port_actions_direct.h"
 #include <QDir>
+#include <QElapsedTimer>
 #include <QThread>
 #include <QEventLoop>
 #include <QEvent>
@@ -873,7 +874,7 @@ QByteArray SerialPortActionsDirect::read_serial_obd_data(uint16_t timeout)
     {
         if (use_openport2_adapter)
         {
-            received = read_j2534_data(timeout);
+            received = read_past_response_pending(read_j2534_data(timeout), timeout);
             return received;
         }
 
@@ -910,6 +911,28 @@ QByteArray SerialPortActionsDirect::read_serial_obd_data(uint16_t timeout)
     return received;
 }
 
+/*
+ * A "response pending" (7F <sid> 78 after the 4-byte CAN id) is never the answer: the unit is still working (a CVN over the whole ROM, an erase).
+ * Taken as the answer, it shifts every later answer by one: a 2008 Tribeca SH7058 answered the CVN request (09 06) with 7F 09 78 and the CVN
+ * 1.4 s later, and the SH7058 CAN connect then took the CVN as the answer to 10 03 and failed at the seed request (user report, 2026-12-03).
+ * So on an ISO15765 connection the next frame is waited for: up to 5 s (UDS P2*) for each, 10 s in all.
+ */
+QByteArray SerialPortActionsDirect::read_past_response_pending(QByteArray received, unsigned long timeout)
+{
+    if (!is_iso15765_connection || is_can_connection)
+        return received;
+    QElapsedTimer timer;
+    timer.start();
+    while (received.length() > 6 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(6) == 0x78)
+    {
+        const qint64 left = 10000 - timer.elapsed();
+        if (left <= 0)
+            break;
+        received = read_j2534_data((unsigned long)qMin<qint64>(left, qMax<qint64>((qint64)timeout, 5000)));
+    }
+    return received;
+}
+
 QByteArray SerialPortActionsDirect::read_serial_data(uint16_t timeout)
 {
     QByteArray received;
@@ -920,7 +943,7 @@ QByteArray SerialPortActionsDirect::read_serial_data(uint16_t timeout)
     {
         if (use_openport2_adapter)
         {
-            received = read_j2534_data(timeout);
+            received = read_past_response_pending(read_j2534_data(timeout), timeout);
             return received;
         }
 

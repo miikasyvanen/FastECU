@@ -1,4 +1,5 @@
 #include <modules/ecu/flash_ecu_subaru_denso_sh705x_densocan.h>
+#include <QElapsedTimer>
 #include "serial_port_actions.h"
 #include "../read_page_check.h"
 
@@ -230,7 +231,9 @@ int FlashEcuSubaruDensoSH705xDensoCan::connect_bootloader()
     }
 
     serial->clear_rx_buffer();
-    received = serial->read_serial_data(10);
+    // Drain until 30 ms of silence: the bootloader can answer many of the enter frames, and a queued answer must not be taken as the answer to the
+    // check or a later command (a 2008 Tribeca SH7058 got a stale 7A 96 as the answer to the kernel address and the checksum; user report 2026-12-03).
+    drain_rx();
     QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
 
     emit LOG_I("Check if connected to bootloader", true, true);
@@ -249,7 +252,8 @@ int FlashEcuSubaruDensoSH705xDensoCan::connect_bootloader()
     output.append((uint8_t)0x00);
     serial->write_serial_data_echo_check(output);
     
-    received = serial->read_serial_data(serial_read_long_timeout);
+    received = read_bootloader_answer(0x96, serial_read_long_timeout);
+    drain_rx();
     if (received.length() > 5)
     {
         if ((uint8_t)received.at(4) != 0x7A || (uint8_t)received.at(5) != 0x96)
@@ -336,7 +340,7 @@ int FlashEcuSubaruDensoSH705xDensoCan::upload_kernel(QString kernel, uint32_t ke
     output.append((uint8_t)0x00);
     received = serial->write_serial_data_echo_check(output);
     
-    received = serial->read_serial_data(serial_read_long_timeout);
+    received = read_bootloader_answer(0x9C, serial_read_long_timeout);
     if (received.length() > 5)
     {
         if ((uint8_t)received.at(4) != 0x7A || (uint8_t)received.at(5) != 0x9C)
@@ -430,7 +434,7 @@ int FlashEcuSubaruDensoSH705xDensoCan::upload_kernel(QString kernel, uint32_t ke
     
     emit LOG_D("Verifying kernel checksum, please wait...", true, true);
     delay(200);
-    received = serial->read_serial_data(serial_read_long_timeout);
+    received = read_bootloader_answer(0xB1, serial_read_long_timeout);
     if (received.length() > 5)
     {
         if ((uint8_t)received.at(4) != 0x7A || (uint8_t)received.at(5) != 0xB1)
@@ -466,7 +470,7 @@ int FlashEcuSubaruDensoSH705xDensoCan::upload_kernel(QString kernel, uint32_t ke
     output.append((uint8_t)0x00);
     received = serial->write_serial_data_echo_check(output);
     
-    received = serial->read_serial_data(serial_read_long_timeout);
+    received = read_bootloader_answer(0x9C, serial_read_long_timeout);
     if (received.length() > 5)
     {
         if ((uint8_t)received.at(4) != 0x7A || (uint8_t)received.at(5) != 0x9C)
@@ -1613,6 +1617,39 @@ void FlashEcuSubaruDensoSH705xDensoCan::set_progressbar_value(int value)
     if (valueChanged)
         emit external_logger(value);
     QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+}
+
+
+/*
+ * Reads and drops frames until quiet_ms pass without one (at most max_frames): after the 1000 enter frames the bootloader may have answered many of
+ * them, and whatever is still queued must not be read as the answer to the next command.
+ */
+void FlashEcuSubaruDensoSH705xDensoCan::drain_rx(int quiet_ms, int max_frames)
+{
+    for (int i = 0; i < max_frames; i++)
+        if (serial->read_serial_data(quiet_ms).isEmpty())
+            return;
+}
+
+/*
+ * Reads until the bootloader's answer to `command` (7A <command>) comes, up to timeout_ms; other frames (a late answer to an earlier command, e.g.
+ * an extra 7A 96) are skipped. When none comes, the last other frame is returned so the caller can report what did come.
+ */
+QByteArray FlashEcuSubaruDensoSH705xDensoCan::read_bootloader_answer(uint8_t command, int timeout_ms)
+{
+    QElapsedTimer timer;
+    timer.start();
+    QByteArray other;
+    while (timer.elapsed() < timeout_ms)
+    {
+        QByteArray frame = serial->read_serial_data((uint16_t)qMax<qint64>(1, timeout_ms - timer.elapsed()));
+        if (frame.isEmpty())
+            break;
+        if (frame.length() > 5 && (uint8_t)frame.at(4) == 0x7A && (uint8_t)frame.at(5) == command)
+            return frame;
+        other = frame;
+    }
+    return other;
 }
 
 void FlashEcuSubaruDensoSH705xDensoCan::delay(int timeout)

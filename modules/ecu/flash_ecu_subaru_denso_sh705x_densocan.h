@@ -113,6 +113,8 @@ private:
     QString parse_message_to_hex(QByteArray received);
     void set_progressbar_value(int value);
     void delay(int timeout);
+    void drain_rx(int quiet_ms = 30, int max_frames = 2000);
+    QByteArray read_bootloader_answer(uint8_t command, int timeout_ms);
 
     SerialPortActions *serial;
     Ui::EcuOperationsWindow *ui;

@@ -268,6 +268,7 @@ private:
     QByteArray append_iso14230_header(QByteArray output);
     int write_j2534_data(QByteArray output);
     QByteArray read_j2534_data(unsigned long timeout);
+    QByteArray read_past_response_pending(QByteArray received, unsigned long timeout);
     bool responsive_j2534_reads = false;
     bool j2534_read_active = false;
     QString parse_message_to_hex(QByteArray received);
