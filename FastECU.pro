@@ -114,6 +114,8 @@ SOURCES += \
     file_defs_romraider.cpp \
     get_key_operations_subaru.cpp \
     hexedit/hexedit.cpp \
+    hexedit/rom_inspector.cpp \
+    hexedit/rom_inspector_defs.cpp \
     hexedit/optionsdialog.cpp \
     hexedit/qhexedit/chunks.cpp \
     hexedit/qhexedit/commands.cpp \
@@ -185,6 +187,10 @@ SOURCES += \
     verticallabel.cpp
 
 HEADERS += \
+    appearance.h \
+    user_paths.h \
+    window_geometry_core.h \
+    window_fit.h \
     calibration_maps.h \
     calibration_treewidget.h \
     cipher.h \
@@ -195,12 +201,21 @@ HEADERS += \
     definition_file_convert.h \
     definition_resolver.h \
     definition_normalized.h \
+    resource_catalog.h \
     dtc_operations.h \
     error_codes.h \
     file_actions.h \
     rom_checksum_profile.h \
     get_key_operations_subaru.h \
     hexedit/hexedit.h \
+    hexedit/rom_inspector.h \
+    hexedit/rom_inspector_defs.h \
+    hexedit/rom_inspector_core.h \
+    hexedit/table_inspector_export.h \
+    hexedit/hex_colors.h \
+    hexedit/rom_definition_signature.h \
+    rom_compare.h \
+    wrx02_layout.h \
     hexedit/optionsdialog.h \
     hexedit/qhexedit/chunks.h \
     hexedit/qhexedit/commands.h \

@@ -35,7 +35,8 @@ public:
     void insert(qint64 pos, const QByteArray &ba);
     void removeAt(qint64 pos, qint64 len=1);
     void overwrite(qint64 pos, char c);
-    void overwrite(qint64 pos, int len, const QByteArray &ba);
+    void overwrite(qint64 pos, qint64 len, const QByteArray &ba);
+    qint64 commandPosition(int index) const;
 
 private:
     Chunks * _chunks;

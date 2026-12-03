@@ -116,7 +116,8 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    MainWindow(QString peerAddress = "", QString peerPassword = "", QWidget *parent = nullptr);
+    MainWindow(QString peerAddress = "", QString peerPassword = "", QWidget *parent = nullptr,
+               const QString &portableDirectory = QString(), bool externalResources = false);
     ~MainWindow();
 
     void delay(int n);
@@ -346,6 +347,12 @@ private:
     void SetComboBoxItemEnabled(QComboBox * comboBox, int index, bool enabled);
     void set_flash_arrow_state();
     void update_protocol_info(int rom_number);
+    bool protocol_change_blocked() const;
+    bool document_write_protocol_allowed() const;
+    void apply_protocol_row(int row, bool manual);
+    void refresh_protocol_controls();
+    void refresh_protocol_status();
+    quint64 manualProtocolDocumentId = 0;
     QStringList create_flash_transports_list();
     QStringList create_log_transports_list();
     //QString check_kernel(QString flash_method);
@@ -356,6 +363,7 @@ private:
     // menuactions.c
     void inc_dec_value(QString action);
     void set_value();
+    void set_selected_value(bool absolute);
     void interpolate_value(QString action);
     void copy_value();
     void paste_value();
@@ -393,7 +401,7 @@ private:
     void toggle_can_listener();
     int simulate_obd();
     void show_dtc_window();
-    void show_hex_editor();
+    void show_hex_editor(bool compare = false, bool rawCopy = false);
     void show_subaru_biu_window();
     void show_terminal_window();
     void show_subaru_get_key_window();
@@ -428,9 +436,7 @@ private slots:
 
     // mainwindow.c
     void select_protocol();
-    void select_protocol_finished(int result);
     void select_vehicle();
-    void select_vehicle_finished(int result);
     void log_transport_changed();
     void flash_transport_changed();
     void check_serial_ports();

@@ -7,6 +7,8 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <array>
+#include <sstream>
 using namespace definition_resolver;
 static unsigned checks=0;
 static void check(bool result){++checks;assert(result);}
@@ -124,6 +126,39 @@ static void ecuflash(){
     check(!span(0,4,1,std::numeric_limits<Offset>::max(),1,256,spanResult));
     check(!span(0,1,1,1,65537,131072,spanResult));check(!span(-1,1,1,1,1,256,spanResult));
 }
+static void singletonsAndDirectAxis(){
+    std::map<std::string,Node> nodes;
+    parse(nodes,R"XML(<rom><romid><xmlid>SCALAR</xmlid></romid>
+      <scaling name="S" storagetype="uint16" endian="big" toexpr="x*2" frexpr="x/2"/>
+      <table name="Singleton" type="2D" address="20" scaling="S"><table name="Axis" type="Static X Axis" elements="1"><data>Limit</data></table></table>
+      <table name="Dynamic" type="2D" address="22" scaling="S"><table name="Axis" type="X Axis" elements="1" address="40" scaling="S"/></table>
+      <table name="Direct" type="2D" address="24" scaling="S"><data>A</data><data>B</data></table>
+      <table name="Mixed" type="2D" address="28" scaling="S"><data>A</data><table name="Axis" type="X Axis" address="40" scaling="S" elements="1"/></table>
+      <table name="NoInverse" type="1D" address="2a"><scaling storagetype="uint16" toexpr="x*2"/></table>
+    </rom>)XML");
+    Node r;std::string reason;check(resolve("SCALAR",false,lookup(nodes),r,reason));
+    for(const char *name:{"Singleton","Dynamic"}){
+        auto n=named(r,"table",name);const auto main=normalize(n,r,false,256);
+        Table rich;check(normalizeTable(n,r,false,256,rich,reason,true));
+        check(main.type=="1D"&&main.columns==1&&main.rows==1&&!main.x.present&&rich.type=="2D"&&rich.x.present);
+        check(rom_inspector::sameLayout(main.data.layout,rich.data.layout)&&main.data.layout.count==1&&main.data.layout.width==2);
+        // Offline storage edit uses exactly the scalar data address, not the axis.
+        const auto v=rom_inspector::encodeScaled(main.data.scales[0].from,main.data.scales[0].to,100.,2,false,false,false);
+        check(bool(v)&&(*v).size()==2&&(*v)[0]==0&&(*v)[1]==50);
+        std::vector<unsigned char> original(256,0xff),bytes=original;
+        std::copy((*v).begin(),(*v).end(),bytes.begin()+main.data.layout.first);
+        for(std::size_t i=0;i<bytes.size();++i)if(Offset(i)<main.data.layout.first||Offset(i)>=main.data.layout.end())check(bytes[i]==original[i]);
+        if(name==std::string("Dynamic")){n.children[0].attributes["address"]="ff";check(rejects(n,r,false,256));}
+        else{n.children[0].children.clear();check(rejects(n,r,false,256));}
+    }
+    auto direct=named(r,"table","Direct");const auto t=normalize(direct,r,false,256);
+    check(t.type=="2D"&&t.columns==2&&t.x.fixed==std::vector<std::string>({"A","B"}));
+    direct.children[1].text="";check(rejects(direct,r,false,256));
+    check(rejects(named(r,"table","Mixed"),r,false,256));
+    check(rejects(named(r,"table","NoInverse"),r,false,256));
+    Table rich;check(normalizeTable(named(r,"table","NoInverse"),r,false,256,rich,reason,true));
+    check(rich.data.scales[0].to.empty());
+}
 static void romraider(){
     std::map<std::string,Node> nodes;
     parse(nodes,R"XML(<roms>
@@ -158,11 +193,17 @@ static void romraider(){
 static void metric(const char *base,const char *xmlA,const char *binA,const char *xmlB,const char *binB){
     std::map<std::string,Node> nodes;for(const char* path:{base,xmlA,xmlB})parse(nodes,read(path));
     std::size_t count[2]={0,0};int side=0;std::map<std::string,Table> first;
+    std::array<std::string,2> images;std::array<std::map<std::string,Table>,2> extended;
     for(const auto &pair:{std::make_pair(std::string("LF76400Q"),binA),std::make_pair(std::string("LF76500Q"),binB)}){
-        const auto bytes=read(pair.second);Node r;std::string error;check(resolve(pair.first,false,lookup(nodes),r,error));
+        const auto bytes=read(pair.second);images[side]=bytes;Node r;std::string error;check(resolve(pair.first,false,lookup(nodes),r,error));
         const auto *meta=r.child("romid");check(meta&&matchesIdentity(bytes,meta->childText("internalidaddress"),meta->childText("internalidstring")));
         check(bytes.size()==0x200000);std::map<std::string,unsigned> rejected;
         for(const auto &n:r.children)if(n.tag=="table"){
+            Table rich;std::string richReason;
+            if(normalizeTable(n,r,false,bytes.size(),rich,richReason,true)){
+                for(const auto *part:{&rich.data,&rich.x,&rich.y})if(part->present&&part->fixed.empty())check(part->layout.first>=0&&part->layout.end()<=Offset(bytes.size()));
+                check(extended[side].emplace(rich.name,rich).second);
+            }
             Table t;std::string why;if(!normalizeTable(n,r,false,bytes.size(),t,why)){++rejected[why];continue;}
             ++count[side];for(const auto *s:{&t.data,&t.x,&t.y})if(s->present&&s->fixed.empty())check(s->layout.first>=0&&s->layout.first+(s->layout.count-1)*s->layout.step+s->layout.width<=Offset(bytes.size()));
             if(side==0)check(first.emplace(t.name,t).second);else{
@@ -174,9 +215,43 @@ static void metric(const char *base,const char *xmlA,const char *binA,const char
         std::cout<<pair.first<<": "<<count[side]<<" tables\n";for(const auto &entry:rejected)std::cout<<"  excluded "<<entry.second<<": "<<entry.first<<'\n';++side;
     }
     check(count[0]==count[1]&&count[0]>1000);
+    check(extended[0].size()==extended[1].size()&&extended[0].size()>=count[0]);
+    const auto readBlock=[&](int side,Offset pos,Offset n){return images[side].substr(std::size_t(pos),std::size_t(n));};
+    const Offset aSize=images[0].size(),bSize=images[1].size();
+    std::vector<rom_inspector::DifferenceRange> ranges;
+    for(Offset pos=0;pos<std::max(aSize,bSize);pos+=rom_inspector::blockSize){
+        const auto n=std::min(rom_inspector::blockSize,std::max(aSize,bSize)-pos);
+        check(rom_inspector::uncoveredDifferenceBlock(readBlock,aSize,bSize,pos,n,{},ranges).ok);
+    }
+    std::size_t expected=0,actual=0;for(Offset p=0;p<aSize;++p)if(images[0][p]!=images[1][p])++expected;
+    std::string report;const auto write=[&](const std::string &text){report+=text;return true;};
+    for(const auto &range:ranges){actual+=range.end-range.first;check(rom_inspector::writeDifferenceRange(readBlock,aSize,bSize,range,[](Offset p){return p;},[](int,Offset p){return p;},write));}
+    check(actual==expected);
+    std::istringstream lines(report);std::string line;
+    for(Offset p=0;p<aSize;++p){if(images[0][p]==images[1][p])continue;check(bool(std::getline(lines,line)));
+        std::istringstream row(line);std::string addr,offA,offB,valueA,valueB,extra;
+        check(bool(row>>addr>>offA>>offB>>valueA>>valueB)&&!(row>>extra));
+        check(std::stoll(addr,nullptr,16)==p&&std::stoll(offA,nullptr,16)==p&&std::stoll(offB,nullptr,16)==p);
+        check(std::stoi(valueA,nullptr,16)==static_cast<unsigned char>(images[0][p])&&std::stoi(valueB,nullptr,16)==static_cast<unsigned char>(images[1][p]));
+    }
+    check(!std::getline(lines,line));
+    std::size_t checkedSeries=0,changedSeries=0;
+    for(const auto &entry:extended[0]){
+        const auto it=extended[1].find(entry.first);check(it!=extended[1].end());
+        const auto &a=entry.second,&b=it->second;
+        const definition_resolver::Series *pa[]={&a.data,&a.x,&a.y},*pb[]={&b.data,&b.x,&b.y};
+        for(int i=0;i<3;++i){const auto &x=pa[i]->layout,&y=pb[i]->layout;if(!x.count||!rom_inspector::sameLayout(x,y))continue;
+            bool changed=false;for(Offset rel=0;rel<x.end()-x.first;){const auto result=rom_inspector::seriesDifferenceBlock(readBlock,x,y,rel);check(result.ok);changed|=result.count!=0;}
+            bool reference=false;for(Offset j=0;j<x.count;++j)for(Offset k=0;k<x.width;++k){const auto px=x.address(j)+k,py=y.address(j)+k;reference|=bool((static_cast<unsigned char>(images[0][px])^static_cast<unsigned char>(images[1][py]))&x.maskByte(x.cellMask(j),k));}
+            check(changed==reference);++checkedSeries;changedSeries+=changed;
+        }
+    }
+    std::cout<<"Inspector tables: "<<extended[0].size()<<" / "<<extended[1].size()<<"; geometry-matched stored series: "<<checkedSeries<<"; changed: "<<changedSeries<<"\n";
+    std::cout<<"Raw comparison: "<<actual<<" different bytes, "<<ranges.size()<<" ranges; exact TXT byte rows verified\n";
 }
 int main(int argc,char **argv){
-    identities();fallbackOrder();ecuflash();romraider();std::cout<<"Synthetic checks: "<<checks<<" PASS\n";
+    identities();fallbackOrder();ecuflash();singletonsAndDirectAxis();romraider();std::cout<<"Synthetic checks: "<<checks<<" PASS\n";
     if(argc==6)metric(argv[1],argv[2],argv[3],argv[4],argv[5]);else check(argc==1);
     std::cout<<"Total checks: "<<checks<<" PASS\n";
+    return 0;
 }

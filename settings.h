@@ -32,12 +32,9 @@ public:
 private slots:
 
 private:
-    void closeEvent(QCloseEvent *bar);
-
     Ui::Settings *ui;
 
     FileActions::ConfigValuesStructure *configValues;
-    FileActions *fileActions;
 
     QLineEdit *ecuflash_def_dir_lineedit;
     QLineEdit *romraider_logger_file_lineedit;

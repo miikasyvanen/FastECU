@@ -46,6 +46,8 @@
 
 #include <kernelmemorymodels.h>
 #include "rom_document_history.h"
+#include "definition_normalized.h"
+#include "user_paths.h"
 
 #ifdef WIN32
     #include <windows.h>
@@ -77,21 +79,18 @@ public:
         QString window_width = "default";
         QString window_height = "default";
         QString toolbar_iconsize = "32";
+        QString theme = "system";
+        QString table_palette = "default";
 
-#if defined Q_OS_UNIX
-        QString app_base_config_directory = QDir::homePath() + "/.config/FastECU/";
-#elif defined Q_OS_WIN32
-        QString app_base_config_directory = QDir::homePath() + "/AppData/Local/FastECU/";
-#endif
+        QString app_base_config_directory = user_paths::defaultRoot();
         QString base_config_directory = app_base_config_directory;
-        QString calibration_files_base_directory = base_config_directory + software_version + "/calibrations/";
-        QString config_files_base_directory = base_config_directory + software_version + "/config/";
-        QString definition_files_base_directory = base_config_directory + software_version + "/definitions/";
-        QString kernel_files_base_directory = base_config_directory + software_version + "/kernels/";
-        QString datalog_files_base_directory = base_config_directory + software_version + "/datalogs/";
-        QString syslog_files_base_directory = base_config_directory + software_version + "/syslogs/";
+        QString calibration_files_base_directory = base_config_directory + "calibrations/";
+        QString config_files_base_directory = base_config_directory + "config/";
+        QString definition_files_base_directory = base_config_directory + "definitions/";
+        QString kernel_files_base_directory = base_config_directory + "kernels/";
+        QString datalog_files_base_directory = base_config_directory + "datalogs/";
+        QString syslog_files_base_directory = base_config_directory + "syslogs/";
 
-        QString version_config_directory;
         QString calibration_files_directory;
         QString config_files_directory;
         QString definition_files_directory;
@@ -99,6 +98,12 @@ public:
         QString datalog_files_directory;
         QString syslog_files_directory;
 
+        QString config_source_file;
+        QString config_moved_from;
+        bool portable_profile = false;
+        bool external_resources = false;
+        bool config_initial_setup = false;
+        bool config_write_allowed = true;
         QString config_file = "fastecu.cfg";
         QString menu_file = "menu.cfg";
         QString logger_file = "logger.cfg";
@@ -332,12 +337,26 @@ public:
         QString FlashMethod;
         QString McuType;
 
-        // The raw XML method/module and the result for the bytes at open time.
+        // The raw XML method/module and checksum status of the current ROM bytes.
+        QString checksumDocumentMethod; // raw linked method, independent of transport selection
         QString definitionFlashMethod;
         QString definitionChecksumModule;
         QString checksumProfileProtocol;
         QString checksumProfileAlgorithm;
-        QString checksumProfileAtOpen;
+        QString checksumProfileStatus;
+        // Inspector maps come from the same inherited definition as the main editor.
+        // Rich layouts are not inserted into the legacy parallel QStringLists.
+        std::vector<definition_resolver::Table> inspectorTables;
+        qint64 definitionIdentityAddress = -1;
+        QByteArray definitionIdentityBytes;
+        QString inspectorXmlMethod, inspectorXmlModule;
+        int inspectorRejected = 0;
+        QStringList inspectorDiagnostics;
+        quint64 definitionRevision = 0;
+        bool inspectorIdentityValid(const QByteArray &bytes) const {
+            return definitionIdentityAddress >= 0 && !definitionIdentityBytes.isEmpty() &&
+                bytes.mid(definitionIdentityAddress, definitionIdentityBytes.size()) == definitionIdentityBytes;
+        }
 
         QStringList StorageTypeList;
         QStringList EndianList;
@@ -466,6 +485,8 @@ public:
      ***************************************************/
     ConfigValuesStructure *set_base_dirs(ConfigValuesStructure *configValues);
     ConfigValuesStructure *check_config_dirs(ConfigValuesStructure *configValues);
+    bool install_logger_config(ConfigValuesStructure *configValues);
+    void configure_ecuflash_on_first_run(ConfigValuesStructure *configValues);
     bool copy_directory_files(const QString &source_dir, const QString &target_dir, bool cover_file_if_exist);
 
     /****************************
@@ -547,6 +568,17 @@ public:
      * checksums
      **************************/
     EcuCalDefStructure *checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel = false);
+    // Local Save/Save As: resolve from this document, never the active transport.
+    bool checksum_document(EcuCalDefStructure &output);
+    void refresh_document_checksum(EcuCalDefStructure &cal);
+    int document_protocol_index(const EcuCalDefStructure &cal) const;
+    bool document_manual_protocol_allowed(const EcuCalDefStructure &cal, int row) const;
+
+private:
+    EcuCalDefStructure *checksum_correction_for_protocol(EcuCalDefStructure *ecuCalDef,
+        const QString &flashMethod, const QString &make, const QString &policy,
+        const QString &mcu, bool abortOnCancel);
+public:
 
     /*************************************
      * Parse expression strings for used
@@ -568,9 +600,6 @@ public:
      *************************************************/
     static QString parse_dtc_message(uint16_t dtc);
 
-private:
-    QDir copyConfigFromDirectory;
-    QDir copyKernelsFromDirectory;
 
 signals:
     void LOG_E(QString message, bool timestamp, bool linefeed);
@@ -581,4 +610,8 @@ signals:
 
 };
 
+namespace rom_inspector {
+struct Definitions;
+Definitions fromCalibration(const FileActions::EcuCalDefStructure &cal);
+}
 #endif // FILE_ACTIONS_H

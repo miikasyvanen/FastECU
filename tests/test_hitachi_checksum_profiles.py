@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline C++11/UBSan tests of read-only profiles and the production adapter.
+"""Offline C++11/UBSan tests of profiles, correction, and production document protocol adapter.
 Optional: --templates read-templates.zip --fixture definition.xml image.bin
 No real ROM or external XML is bundled. No Qt GUI or ECU is exercised.
 """
@@ -18,32 +18,35 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--templates', type=Path)
 parser.add_argument('--fixture', nargs=2, type=Path, action='append', default=[])
 args = parser.parse_args()
-profiles = [('SH7059', 'sub_ecu_hitachi_sh7059_can', 'SH7059_HITACHI', 0x180000, 0x8000),
+profiles = [('SH7059', 'sub_ecu_hitachi_sh7059_can', 'SH7059', 0x180000, 0x8000),
             ('SH72543R', 'sub_ecu_hitachi_sh72543r_can', 'SH72543R', 0x200000, 0x6000),
             ('SH72544R', 'sub_ecu_hitachi_sh72544r_can_2_5mb', 'SH72544R', 0x280000, 0x6000)]
 root = ET.parse(ROOT / 'config/protocols.cfg').getroot()
 protocols = {p.get('name'): p for p in root.findall('./protocols/protocol')}
 vehicles = root.findall('./car_models/car_model')
 for model, protocol, mcu, size, start in profiles:
-    if model == 'SH7059':
-        # There must not be a claim of factory transport support in this PR.
-        assert protocol not in protocols
-        continue
     assert protocols[protocol].findtext('mcu') == mcu
     assert protocols[protocol].findtext('checksum') == 'yes'
     assert any(v.findtext('protocol') == protocol for v in vehicles)
+    assert protocols[protocol].findtext('test_write') == 'yes'
 
 source = (ROOT / 'file_actions.cpp').read_text()
-start = source.index('static void inspect_hitachi_checksum_profile(')
-adapter = source[start:source.index('\n}', start) + 2]
+start = source.index('static const rom_checksum_profile::Profile *document_hitachi_profile(')
+adapter = source[start:source.index('FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(', start)]
+start = source.index('static bool confirm_uncorrected_save(')
+adapter += source[start:source.index('FileActions::EcuCalDefStructure *FileActions::checksum_correction_for_protocol(', start)]
 # Exercise the exact function rather than reimplementing its decisions in Python.
 assert 'inspect_hitachi_checksum_profile(*ecuCalDef, *configValues);' in source
-assert source.index('inspect_hitachi_checksum_profile(*ecuCalDef, *configValues);') < source.index('QString checksum_module = ecuCalDef->RomInfo.at(FlashMethod);', source.index('FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file('))
+assert source.index('inspect_hitachi_checksum_profile(*ecuCalDef, *configValues);') < source.index('const int row = document_protocol_index(*ecuCalDef);')
 assert 'rom_checksum_profile::definitionAliases(flash_protocol_alias.at(i).toStdString())' in source
-assert 'Checksum on open (not live)' in (ROOT / 'calibration_treewidget.cpp').read_text()
-assert 'checksumProfileAtOpen' in (ROOT / 'file_actions.h').read_text()
+assert 'Checksum (current ROM bytes)' in (ROOT / 'calibration_treewidget.cpp').read_text()
+assert 'checksumProfileStatus' in (ROOT / 'file_actions.h').read_text()
 assert 'rom_checksum_profile.h' in (ROOT / 'FastECU.pro').read_text()
-assert 'checksum_correction(' not in adapter and 'FullRomData.' in adapter
+opening = source[source.index('FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file('):source.index('static bool rom_range_may_overlap(')]
+assert 'configValues->flash_protocol_selected_id =' not in opening
+assert 'configValues->flash_protocol_selected_mcu =' not in opening
+assert 'checksum_correction_for_protocol(&output, method,' in adapter
+assert 'FullRomData.' in adapter
 
 CPP = r'''
 #include "rom_checksum_profile.h"
@@ -92,8 +95,14 @@ static void core(){
             check((resolve("subaru",generic,p.memmodel,q.protocol,p.size)==&p)==(&p==&q));
             check((resolve("subaru",generic,p.memmodel,"",q.size)==&p)==(&p==&q));
         }
-        if(p.algorithm!=Algorithm::Hitachi7059){bool geometry=false;for(const auto &d:flashdevices)if(d.name&&std::string(d.name)==p.mcu&&d.romsize==p.size)geometry=true;check(geometry);}
+        {bool geometry=false;for(const auto &d:flashdevices)if(d.name&&std::string(d.name)==p.mcu&&d.romsize==p.size)geometry=true;check(geometry);}
         auto a=image(p);const auto before=a;
+        check(correct(p,&a[0],a.size())==Correction::Unchanged&&a==before);
+        a[p.start+0x100]^=1;const auto modified=a;
+        const auto correction=correct(p,&a[0],a.size());
+        check(correction==Correction::Corrected);check(independent(a,p.start)==0x5AA5);check(a.substr(0,p.size-2)==modified.substr(0,p.size-2));check(correct(p,&a[0],a.size())==Correction::Unchanged);
+        a=before;a[p.start]^=1;const auto invalid=a;
+        check(correct(p,&a[0],a.size())==Correction::InvalidLayout&&a==invalid);a=before;
         check(verify(p,a).state==State::Pass);check(verify(p,a).sum==0x5AA5);check(a==before);
         check(matchesIdentity(a.data(),a.size(),"2f675","TEST1234"));check(matchesIdentity(a.data(),a.size(),"0X2F675","TEST1234"));
         for(const auto &bad:{"", "-1", "+2f675", "2f675z", "0x", "ffffffffffffffffffffffffffff", " 2f675", "280000"})check(!matchesIdentity(a.data(),a.size(),bad,"TEST1234"));
@@ -104,15 +113,20 @@ static void core(){
         std::vector<std::size_t> markers={p.start,p.size-14};
         if(p.algorithm==Algorithm::Hitachi7059)markers.insert(markers.end(),{0x400,0x8010,0x404,0x8014});else markers.insert(markers.end(),{0x6C,0x6010});
         for(auto pos:markers){a[pos]^=1;check(verify(p,a).state==State::InvalidLayout);a=before;}
-        if(p.algorithm==Algorithm::Hitachi7059){a[0x19040]=0;check(verify(p,a).state==State::InvalidLayout);a=before;}
+        if(p.algorithm==Algorithm::Hitachi7059){
+            a[0x19040]=0;check(verify(p,a).state==State::InvalidLayout);a=before;
+            a.replace(0x19040,8,8,'\0');a.replace(0x18FC4,8,"TEST1234");
+            check(correct(p,&a[0],a.size())==Correction::Corrected||verify(p,a).state==State::Pass);
+            check(verify(p,a).state==State::Pass);a=before;
+            check(resolve("subaru",generic,"SH7059_HITACHI",generic,p.size)==&p);
+        }
         a.resize(p.size-1);check(verify(p,a).state==State::InvalidLayout);a=before;
         check(inspect(p,nullptr,p.size).state==State::InvalidLayout);
         check(inspect(p,a.data(),0).state==State::InvalidLayout);
         const ProtocolEntry correct{p.protocol,"subaru",p.mcu,"yes"};
-        const auto expected=p.algorithm==Algorithm::Hitachi7059?Registration::OfflineOnly:Registration::Available;
-        check(registration(p,{correct})==expected);check(registration(p,{correct,correct})==expected);
-        check(registration(p,{})==(p.algorithm==Algorithm::Hitachi7059?Registration::OfflineOnly:Registration::Missing));
-        if(p.algorithm!=Algorithm::Hitachi7059){
+        check(registration(p,{correct})==Registration::Available);check(registration(p,{correct,correct})==Registration::Available);
+        check(registration(p,{})==Registration::Missing);
+        {
             for(const auto &bad:{ProtocolEntry{p.protocol,"mitsubishi",p.mcu,"yes"},ProtocolEntry{p.protocol,"subaru","wrong","yes"},ProtocolEntry{p.protocol,"subaru",p.mcu,"no"}})check(registration(p,{correct,bad})==Registration::Conflict);
             check(registration(p,{{p.protocol,"subaru",p.mcu,"prewrite"}})==Registration::Available);
         }
@@ -145,23 +159,40 @@ struct QStringList:std::vector<QString>{
     void replace(int i,const QString &s){at(std::size_t(i))=s;}
 };
 QStringList QString::split(char c)const{QStringList out;std::size_t start=0;for(;;){auto end=find(c,start);out.push_back(substr(start,end==npos?end:end-start));if(end==npos)return out;start=end+1;}}
-struct QByteArray{std::string bytes;std::size_t size()const{return bytes.size();}const char*constData()const{return bytes.data();}};
+struct QByteArray{std::string bytes;std::size_t size()const{return bytes.size();}const char*constData()const{return bytes.data();}char*data(){return bytes.empty()?nullptr:&bytes[0];}};
 struct QObject{static QString tr(const char *s){return s;}};
-struct FileActions{
+struct QWidget:QObject{};
+struct QMessageBox{enum {Save=1,Cancel=2};static int answer,questions,warnings;static int question(QWidget*,QString,QString,int,int){++questions;return answer;}static void warning(QWidget*,QString,QString){++warnings;}};
+int QMessageBox::answer=QMessageBox::Cancel;int QMessageBox::questions=0;int QMessageBox::warnings=0;
+#define emit
+struct FileActions:QWidget{
     enum {XmlId,InternalIdAddress,InternalIdString,EcuId,Make,Market,Model,SubModel,Transmission,Year,FlashMethod,MemModel,ChecksumModule,RomBase,FileSize,DefFile};
     struct EcuCalDefStructure{
         QStringList RomInfo=QStringList(16," ");
-        QString RomId,definitionFlashMethod,definitionChecksumModule,checksumProfileProtocol,checksumProfileAlgorithm,checksumProfileAtOpen;
+        QString RomId,definitionFlashMethod,definitionChecksumModule,checksumDocumentMethod,inspectorXmlMethod,inspectorXmlModule,checksumProfileProtocol,checksumProfileAlgorithm,checksumProfileStatus,McuType;
         QByteArray FullRomData;
-        bool use_ecuflash_definition=true,use_romraider_definition=false;
+        bool use_ecuflash_definition=true,use_romraider_definition=false,identity=true;
+        bool inspectorIdentityValid(const QByteArray&)const{return identity;}
     };
-    struct ConfigValuesStructure{QStringList flash_protocol_protocol_name,flash_protocol_original_alias,flash_protocol_make,flash_protocol_mcu,flash_protocol_checksum;};
+    struct ConfigValuesStructure{
+        QStringList flash_protocol_protocol_name,flash_protocol_original_alias,flash_protocol_make,flash_protocol_mcu,flash_protocol_checksum,flash_protocol_id,flash_protocol_read,flash_protocol_write,flash_protocol_test_write,flash_protocol_flash_transport,flash_protocol_log_transport,flash_protocol_log_protocol,flash_protocol_kernel,flash_protocol_kernel_addr;
+        QString flash_protocol_selected_id,flash_protocol_selected_protocol_name,flash_protocol_selected_mcu,flash_protocol_selected_make,flash_protocol_selected_checksum;
+    } ConfigValuesStruct;
+    int legacyCalls=0,logs=0;QString legacyMethod,legacyMcu;
+    void LOG_I(QString,bool,bool){++logs;}
+    int document_protocol_index(const EcuCalDefStructure&)const;
+    bool document_manual_protocol_allowed(const EcuCalDefStructure&,int)const;
+    void refresh_document_checksum(EcuCalDefStructure&);
+    bool checksum_document(EcuCalDefStructure&);
+    EcuCalDefStructure*checksum_correction(EcuCalDefStructure*,bool=false);
+    EcuCalDefStructure*checksum_correction_for_protocol(EcuCalDefStructure*cal,const QString&method,const QString&,const QString&,const QString&mcu,bool){++legacyCalls;legacyMethod=method;legacyMcu=mcu;return cal;}
 };
 '''
 CPP += '\n' + adapter + '\n'
 CPP += r'''
 using Cal=FileActions::EcuCalDefStructure;using Cfg=FileActions::ConfigValuesStructure;
 static void entry(Cfg &cfg,const std::string &name,const std::string &alias,const std::string &make,const std::string &mcu,const std::string &policy){
+    cfg.flash_protocol_id.push_back(std::to_string(cfg.flash_protocol_protocol_name.size()));
     cfg.flash_protocol_protocol_name.push_back(name);cfg.flash_protocol_original_alias.push_back(alias);cfg.flash_protocol_make.push_back(make);cfg.flash_protocol_mcu.push_back(mcu);cfg.flash_protocol_checksum.push_back(policy);
 }
 static Cfg catalog(){Cfg c;
@@ -180,52 +211,74 @@ static void adapterTests(){unsigned prev=count;
         inspect_hitachi_checksum_profile(cal,cfg);
         check(cal.definitionFlashMethod=="subaruhitachi");check(cal.definitionChecksumModule=="subaruhitachi");
         check(cal.checksumProfileProtocol==p.protocol);check(contains(cal.checksumProfileAlgorithm,"target 0x5AA5"));
-        check(contains(cal.checksumProfileAtOpen,"PASS (0x5aa5)"));check(cal.FullRomData.bytes==before);
-        check(cal.RomInfo[FileActions::FlashMethod]==profiles[1].protocol); // preserve the upstream alias mapping
+        check(contains(cal.checksumProfileStatus,"PASS (0x5aa5)"));check(cal.FullRomData.bytes==before);
+        check(cal.checksumDocumentMethod=="subaruhitachi");
         check(cal.RomInfo[FileActions::ChecksumModule]=="subaruhitachi");
-        check(contains(cal.checksumProfileAtOpen,"legacy flash method differs")==(&p!=&profiles[1]));
-        check(contains(cal.checksumProfileAtOpen,"offline only")==(&p==&profiles[0]));
-        cal=document(p);cal.RomInfo[FileActions::FlashMethod]=p.protocol;inspect_hitachi_checksum_profile(cal,cfg);check(cal.RomInfo[FileActions::FlashMethod]==p.protocol);check(!contains(cal.checksumProfileAtOpen,"legacy flash method differs"));
-        cal=document(p);cal.RomId="OTHER123";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileAtOpen,"identity mismatch"));check(cal.checksumProfileProtocol.empty());
-        cal=document(p);cal.RomInfo[FileActions::MemModel]="SH7058";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileAtOpen,"conflicting XML"));
-        cal=document(p);cal.RomInfo[FileActions::ChecksumModule]="no";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileAtOpen,"conflicting XML"));
-        cal=document(p);cal.FullRomData.bytes[p.start]^=1;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileAtOpen,"invalid ROM markers"));
-        cal=document(p);cal.FullRomData.bytes[p.start+0x100]^=1;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileAtOpen,"FAIL (0x"));
-        cal=document(p);cal.use_ecuflash_definition=false;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileAtOpen,"no linked definition"));check(cal.RomInfo[FileActions::FlashMethod]=="subaruhitachi");
-        cal=document(p);cal.RomInfo[FileActions::FlashMethod]="subarucand";cal.checksumProfileAtOpen="stale";inspect_hitachi_checksum_profile(cal,cfg);check(cal.checksumProfileAtOpen.empty());check(cal.RomInfo[FileActions::FlashMethod]=="subarucand");
-        cal=document(p);inspect_hitachi_checksum_profile(cal,{});check(contains(cal.checksumProfileAtOpen,p.algorithm==Algorithm::Hitachi7059?"offline only":"protocol not registered"));
-        if(p.algorithm!=Algorithm::Hitachi7059){auto bad=cfg;entry(bad,p.protocol,"", "Subaru",p.mcu,"no");cal=document(p);inspect_hitachi_checksum_profile(cal,bad);check(contains(cal.checksumProfileAtOpen,"protocol metadata conflict"));}
+        const int row=resolve_document_protocol(cal,cfg);
+        check(row>=0);
+        if(row>=0)check(cfg.flash_protocol_protocol_name.value(row)==p.protocol&&cfg.flash_protocol_mcu.value(row)==p.mcu);
+        check(!contains(cal.checksumProfileStatus,"protocol not registered"));
+        cal=document(p);cal.RomInfo[FileActions::FlashMethod]=p.protocol;inspect_hitachi_checksum_profile(cal,cfg);check(cal.checksumDocumentMethod==p.protocol);
+        check(resolve_document_protocol(cal,cfg)==row);
+        // Both XML formats must choose the same profile, not first/last alias.
+        cal=document(p);cal.use_ecuflash_definition=false;cal.use_romraider_definition=true;inspect_hitachi_checksum_profile(cal,cfg);check(resolve_document_protocol(cal,cfg)==row);
+        // Current status follows changes, undo-equivalent byte restore and correction.
+        cal.FullRomData.bytes[p.start+0x100]^=1;refresh_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"FAIL (0x"));check(resolve_document_protocol(cal,cfg)==row);
+        cal.FullRomData.bytes=before;refresh_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"PASS (0x5aa5)"));
+        cal=document(p);cal.RomId="OTHER123";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"identity mismatch"));check(cal.checksumProfileProtocol.empty());check(resolve_document_protocol(cal,cfg)<0);
+        cal=document(p);cal.RomInfo[FileActions::MemModel]="SH7058";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"conflicting XML"));
+        cal=document(p);cal.RomInfo[FileActions::ChecksumModule]="no";inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"conflicting XML"));
+        cal=document(p);cal.FullRomData.bytes[p.start]^=1;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"invalid ROM markers"));check(resolve_document_protocol(cal,cfg)<0);
+        cal=document(p);cal.FullRomData.bytes[p.start+0x100]^=1;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"FAIL (0x"));
+        cal=document(p);cal.use_ecuflash_definition=false;inspect_hitachi_checksum_profile(cal,cfg);check(contains(cal.checksumProfileStatus,"no linked definition"));check(cal.RomInfo[FileActions::FlashMethod]=="subaruhitachi");
+        cal=document(p);cal.RomInfo[FileActions::FlashMethod]="subarucand";cal.checksumProfileStatus="stale";inspect_hitachi_checksum_profile(cal,cfg);check(cal.checksumProfileStatus.empty());check(cal.RomInfo[FileActions::FlashMethod]=="subarucand");
+        cal=document(p);inspect_hitachi_checksum_profile(cal,{});check(contains(cal.checksumProfileStatus,"protocol not registered"));check(resolve_document_protocol(cal,{})<0);
+        {auto bad=cfg;entry(bad,p.protocol,"", "Subaru",p.mcu,"no");cal=document(p);inspect_hitachi_checksum_profile(cal,bad);check(contains(cal.checksumProfileStatus,"protocol metadata conflict"));check(resolve_document_protocol(cal,bad)<0);}
     }
-    // Exhaust the actual configured aliases and both legacy lookup orders.
-    std::vector<std::string> methods={"", "No alias", "unrelated"};
-    for(int i=0;i<cfg.flash_protocol_protocol_name.size();++i){
-        methods.push_back(cfg.flash_protocol_protocol_name.at(i));
-        for(const auto &alias:cfg.flash_protocol_original_alias.at(i).split(','))
-            methods.push_back(alias);
-    }
-    for(const auto &p:profiles)methods.push_back(p.protocol);
-    methods.push_back("subaruhitachi");
-    std::sort(methods.begin(),methods.end());methods.erase(std::unique(methods.begin(),methods.end()),methods.end());
-    const auto legacy=[&](const std::string &method,bool rr,bool deferred){
-        std::string selected=method;
-        for(int i=0;i<cfg.flash_protocol_protocol_name.size();++i){
-            const auto aliases=cfg.flash_protocol_original_alias.at(i);
-            if(QString(deferred?definitionAliases(aliases):std::string(aliases)).split(',').contains(method)){
-                selected=cfg.flash_protocol_protocol_name.at(i);if(!rr)break;
-            }
-        }
-        return selected;
-    };
-    for(const auto &method:methods)for(bool rr:{false,true}){
-        const auto expected=legacy(method,rr,false);
-        Cal cal;cal.RomInfo[FileActions::FlashMethod]=legacy(method,rr,true);
-        cal.use_romraider_definition=rr;cal.use_ecuflash_definition=!rr;
-        inspect_hitachi_checksum_profile(cal,cfg);
-        check(cal.RomInfo[FileActions::FlashMethod]==expected);
-    }
-    auto duplicate=cfg;entry(duplicate,profiles[2].protocol,"subaruhitachi","Subaru",profiles[2].mcu,"yes");
-    auto cal=document(profiles[2]);inspect_hitachi_checksum_profile(cal,duplicate);check(cal.RomInfo[FileActions::FlashMethod]==profiles[1].protocol);
-    cal=document(profiles[2]);cal.use_ecuflash_definition=false;cal.use_romraider_definition=true;inspect_hitachi_checksum_profile(cal,duplicate);check(cal.RomInfo[FileActions::FlashMethod]==profiles[2].protocol);check(!contains(cal.checksumProfileAtOpen,"legacy flash method differs"));
+    // Catalog resolution and legacy dispatch must not borrow the selected transport.
+    FileActions fa;fa.ConfigValuesStruct=cfg;
+    auto &config=fa.ConfigValuesStruct;
+    auto a=document(profiles[1]),b=document(profiles[2]);
+    inspect_hitachi_checksum_profile(a,config);inspect_hitachi_checksum_profile(b,config);
+    const int rowA=fa.document_protocol_index(a),rowB=fa.document_protocol_index(b);
+    check(rowA>=0&&rowB>=0&&rowA!=rowB);
+    config.flash_protocol_selected_id=config.flash_protocol_id.value(rowB);
+    config.flash_protocol_selected_protocol_name=profiles[2].protocol;config.flash_protocol_selected_mcu=profiles[2].mcu;
+    a.FullRomData.bytes[profiles[1].start+0x100]^=1;const auto aBefore=a.FullRomData.bytes,bBefore=b.FullRomData.bytes;
+    check(fa.checksum_document(a));check(independent(a.FullRomData.bytes,profiles[1].start)==checksumTarget);check(a.FullRomData.bytes.substr(0,aBefore.size()-2)==aBefore.substr(0,aBefore.size()-2));check(b.FullRomData.bytes==bBefore);check(config.flash_protocol_selected_protocol_name==profiles[2].protocol);
+    a.FullRomData.bytes[profiles[1].start+0x100]^=1;const auto edited=a.FullRomData.bytes;
+    check(!fa.checksum_correction(&a));check(a.FullRomData.bytes==edited);
+    config.flash_protocol_selected_protocol_name=profiles[1].protocol;config.flash_protocol_selected_mcu=profiles[1].mcu;
+    check(fa.checksum_correction(&a)==&a);check(independent(a.FullRomData.bytes,profiles[1].start)==checksumTarget);
+    auto invalid=document(profiles[2]);inspect_hitachi_checksum_profile(invalid,config);invalid.FullRomData.bytes[0x6000]^=1;const auto badBytes=invalid.FullRomData.bytes;
+    QMessageBox::answer=QMessageBox::Cancel;check(!fa.checksum_document(invalid)&&invalid.FullRomData.bytes==badBytes);
+    QMessageBox::answer=QMessageBox::Save;check(fa.checksum_document(invalid)&&invalid.FullRomData.bytes==badBytes);
+    auto sh7059=document(profiles[0]);inspect_hitachi_checksum_profile(sh7059,config);
+    const int row7059=fa.document_protocol_index(sh7059);check(row7059>=0&&row7059!=rowA&&row7059!=rowB);
+    check(!fa.document_manual_protocol_allowed(sh7059,rowA));
+    check(fa.checksum_document(sh7059));sh7059.FullRomData.bytes[0x8100]^=1;const auto edited7059=sh7059.FullRomData.bytes;
+    check(!fa.checksum_correction(&sh7059)&&sh7059.FullRomData.bytes==edited7059);
+    check(fa.checksum_document(sh7059));check(independent(sh7059.FullRomData.bytes,profiles[0].start)==checksumTarget);
+    check(sh7059.FullRomData.bytes.substr(0,edited7059.size()-2)==edited7059.substr(0,edited7059.size()-2));
+    sh7059.FullRomData.bytes[0x8100]^=1;
+    config.flash_protocol_selected_protocol_name=profiles[0].protocol;config.flash_protocol_selected_mcu=profiles[0].mcu;
+    check(fa.checksum_correction(&sh7059)==&sh7059);check(independent(sh7059.FullRomData.bytes,profiles[0].start)==checksumTarget);
+    QMessageBox::answer=QMessageBox::Cancel;
+    auto unknown=Cal{};unknown.use_ecuflash_definition=false;inspect_hitachi_checksum_profile(unknown,config);check(fa.document_protocol_index(unknown)<0);check(!fa.checksum_document(unknown));check(fa.document_manual_protocol_allowed(unknown,rowA));
+    // Synthetic legacy catalog: duplicate identical vehicle rows, exact names,
+    // a size-disambiguated alias, and a same-size ambiguous transport alias.
+    Cfg dummy;entry(dummy,"legacyA","family","Subaru","SH7058","yes");entry(dummy,"legacyA","family","Subaru","SH7058","yes");entry(dummy,"legacyB","family","Subaru","SH7059d","yes");
+    auto legacy=Cal{};legacy.RomInfo[FileActions::Make]="Subaru";legacy.RomInfo[FileActions::FlashMethod]="legacyA";legacy.FullRomData.bytes.resize(0x100000);
+    inspect_hitachi_checksum_profile(legacy,dummy);check(resolve_document_protocol(legacy,dummy)==0);dummy.flash_protocol_selected_id="1";check(resolve_document_protocol(legacy,dummy)==1);
+    legacy.inspectorXmlMethod="family";legacy.RomInfo[FileActions::MemModel]="SH7059d";legacy.FullRomData.bytes.resize(0x180000);inspect_hitachi_checksum_profile(legacy,dummy);check(resolve_document_protocol(legacy,dummy)==2);
+    fa.ConfigValuesStruct=dummy;fa.ConfigValuesStruct.flash_protocol_selected_protocol_name="legacyA";check(fa.checksum_document(legacy));check(fa.legacyMethod=="legacyB"&&fa.legacyMcu=="SH7059d");
+    legacy.RomInfo[FileActions::MemModel]=" ";check(resolve_document_protocol(legacy,dummy)==2);
+    entry(dummy,"legacyC","family","Subaru","SH7059d","yes");check(resolve_document_protocol(legacy,dummy)<0);
+    fa.ConfigValuesStruct=dummy;check(!fa.checksum_document(legacy));check(fa.document_manual_protocol_allowed(legacy,2));
+    legacy.identity=false;check(resolve_document_protocol(legacy,dummy)<0);check(!fa.document_manual_protocol_allowed(legacy,2));
+    legacy.identity=true;legacy.inspectorXmlMethod="legacyA";legacy.FullRomData.bytes.resize(0x100000);inspect_hitachi_checksum_profile(legacy,dummy);dummy.flash_protocol_checksum[1]="no";check(resolve_document_protocol(legacy,dummy)<0);
+    fa.ConfigValuesStruct=dummy;check(!fa.document_manual_protocol_allowed(legacy,0));
+
     std::cout<<"PASS: "<<count-prev<<" assertions of production adapter using Qt doubles\n";
 }
 int main(int argc,char **argv){
@@ -239,9 +292,9 @@ int main(int argc,char **argv){
         inspect_hitachi_checksum_profile(cal,catalog());
         const auto *p=resolve(cal.RomInfo[FileActions::Make].toLower(),argv[i+5],argv[i+6],argv[i+7],before.size());check(p);
         check(cal.checksumProfileProtocol==p->protocol);check(verify(*p,before).sum==std::stoul(argv[i+8],nullptr,16));
-        check(contains(cal.checksumProfileAtOpen,verify(*p,before).state==State::Pass?"PASS (0x":"FAIL (0x"));check(cal.FullRomData.bytes==before);
+        check(contains(cal.checksumProfileStatus,verify(*p,before).state==State::Pass?"PASS (0x":"FAIL (0x"));check(cal.FullRomData.bytes==before);
         cal.FullRomData.bytes[p->start+0x100]^=1;check(verify(*p,cal.FullRomData.bytes).sum!=verify(*p,before).sum);
-        std::cout<<cal.RomId<<": "<<cal.checksumProfileAtOpen<<"\n";
+        std::cout<<cal.RomId<<": "<<cal.checksumProfileStatus<<"\n";
     }
     std::cout<<"PASS: "<<count<<" total C++ assertions\n";
 }

@@ -1,0 +1,10 @@
+QT += core
+QT -= gui
+CONFIG += console c++11
+CONFIG -= app_bundle
+TEMPLATE = app
+TARGET = user_paths_test
+INCLUDEPATH += ..
+SOURCES += user_paths_test.cpp
+HEADERS += ../user_paths.h
+RESOURCES += ../config.qrc ../kernels.qrc

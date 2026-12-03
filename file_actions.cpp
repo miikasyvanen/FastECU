@@ -1,9 +1,12 @@
 //#include "file_actions.h"
+#include "appearance.h"
 #include "error_codes.h"
 #include <QTemporaryFile>
+#include <QSaveFile>
 
 #include <cstring>
 #include "rom_checksum_profile.h"
+#include "resource_catalog.h"
 
 FileActions::FileActions(QWidget *parent)
     : QWidget(parent)
@@ -13,189 +16,95 @@ FileActions::FileActions(QWidget *parent)
 
 FileActions::ConfigValuesStructure *FileActions::set_base_dirs(ConfigValuesStructure *configValues)
 {
-    QDir currentPath(QDir::currentPath());
-    QStringList isDevPath = currentPath.absolutePath().split("build");
-    bool isDevFile = false;
-
-    QString AppFilePath = QApplication::applicationFilePath();
-#if defined Q_OS_UNIX
-    QString AppRootPath = AppFilePath.split("usr").at(0);
-    if (AppRootPath.contains("FastECU"))
-        AppRootPath = "/config";
-#elif defined Q_OS_WIN32
-    QString AppRootPath = currentPath.absolutePath();
-#endif
-    QString filename;
-    QDirIterator it(AppRootPath, QStringList() << "*.*", QDir::Files, QDirIterator::Subdirectories);
-
-    if(QFileInfo::exists("./build.txt"))
-    {
-        isDevFile = true;
-    }
-
-    if (isDevPath.length() > 1 || isDevFile)
-    {
-        emit LOG_D("App is started on dev path, base path set to:" + currentPath.absolutePath(), true, true);//isDevPath.at(0);
-        configValues->base_config_directory = currentPath.absolutePath();
-        configValues->version_config_directory = currentPath.absolutePath();
-        configValues->calibration_files_directory = configValues->base_config_directory + "/calibrations/";
-        configValues->config_files_directory = configValues->base_config_directory + "/config/";
-        configValues->definition_files_directory = configValues->base_config_directory + "/definitions/";
-        configValues->kernel_files_directory = configValues->base_config_directory + "/kernels/";
-        configValues->datalog_files_directory = configValues->base_config_directory + "/datalogs/";
-        configValues->syslog_files_directory = configValues->base_config_directory + "/syslogs/";
-        configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
-        configValues->menu_file = configValues->config_files_directory + "menu.cfg";
-        configValues->protocols_file = configValues->config_files_directory + "protocols.cfg";
-        configValues->logger_file = configValues->config_files_directory + "logger.cfg";
-        copyConfigFromDirectory.setPath(isDevPath.at(0) + "/" + configValues->config_files_directory);
-        copyKernelsFromDirectory.setPath(isDevPath.at(0) + "/" + configValues->kernel_files_directory);
-    }
-    else
-    {
-        configValues->version_config_directory = configValues->base_config_directory + "/" + configValues->software_version + "/";
-        configValues->calibration_files_directory = configValues->base_config_directory + configValues->software_version + "/calibrations/";
-        configValues->config_files_directory = configValues->base_config_directory + configValues->software_version + "/config/";
-        configValues->definition_files_directory = configValues->base_config_directory + configValues->software_version + "/definitions/";
-        configValues->kernel_files_directory = configValues->base_config_directory + configValues->software_version + "/kernels/";
-        configValues->datalog_files_directory = configValues->base_config_directory + configValues->software_version + "/datalogs/";
-        configValues->syslog_files_directory = configValues->base_config_directory + configValues->software_version + "/syslogs/";
-        configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
-        configValues->menu_file = configValues->config_files_directory + "menu.cfg";
-        configValues->protocols_file = configValues->config_files_directory + "protocols.cfg";
-        configValues->logger_file = configValues->config_files_directory + "logger.cfg";
-        copyConfigFromDirectory.setPath(AppRootPath + "./config");
-        copyKernelsFromDirectory.setPath(AppRootPath + "./kernels");
-    }
-
+    configValues->base_config_directory = user_paths::directoryPath(configValues->app_base_config_directory, QDir::homePath());
+    const QString base = configValues->base_config_directory;
+    configValues->calibration_files_directory = configValues->calibration_files_base_directory = base + "calibrations/";
+    configValues->config_files_directory = configValues->config_files_base_directory = base + "config/";
+    configValues->definition_files_directory = configValues->definition_files_base_directory = base + "definitions/";
+    configValues->kernel_files_directory = configValues->kernel_files_base_directory = base + "kernels/";
+    configValues->datalog_files_directory = configValues->datalog_files_base_directory = base + "datalogs/";
+    configValues->syslog_files_directory = configValues->syslog_files_base_directory = base + "syslogs/";
+    configValues->config_file = configValues->config_files_directory + "fastecu.cfg";
+    configValues->menu_file = user_paths::configResource(configValues->config_files_directory,"menu.cfg",configValues->external_resources);
+    configValues->protocols_file = user_paths::configResource(configValues->config_files_directory,"protocols.cfg",configValues->external_resources);
+    configValues->logger_file = configValues->config_files_directory + "logger.cfg";
     return configValues;
 }
 
 FileActions::ConfigValuesStructure *FileActions::check_config_dirs(ConfigValuesStructure *configValues)
 {
-    QDir currentPath(QDir::currentPath());
-    QStringList isDevPath = currentPath.absolutePath().split("build");
-    //bool isDevFile = false;
-
-    QString AppFilePath = QApplication::applicationFilePath();
-#if defined Q_OS_UNIX
-    QString AppRootPath = AppFilePath.split("usr").at(0);
-    if (AppRootPath.contains("FastECU"))
-        AppRootPath = "/config";
-#elif defined Q_OS_WIN32
-    QString AppRootPath = currentPath.absolutePath();
-#endif
-    //QString filename;
-    QDirIterator it(AppRootPath, QStringList() << "*.*", QDir::Files, QDirIterator::Subdirectories);
-
-    emit LOG_D("App path: " + AppFilePath, true, true);
-    emit LOG_D("App root path: " + AppRootPath, true, true);
-    emit LOG_D("APP DIRECTORY: " + currentPath.absolutePath(), true, true);
-    if(QFileInfo::exists("./build.txt"))
+    const QStringList directories = {configValues->calibration_files_directory,
+        configValues->config_files_directory, configValues->definition_files_directory,
+        configValues->kernel_files_directory, configValues->datalog_files_directory,
+        configValues->syslog_files_directory};
+    for (const QString &directory : directories)
     {
-        //isDevFile = true;
-        emit LOG_D("build.txt found", true, true);
-    }
-
-    emit LOG_D(copyConfigFromDirectory.absolutePath(), true, true);
-    emit LOG_D(copyKernelsFromDirectory.absolutePath(), true, true);
-
-    QStringList directories_sorted;
-    QString latest_config_dir;
-
-    // Check if fastecu directory exists in users home config folder
-    emit LOG_D("Config base dir " + configValues->base_config_directory, true, true);
-    if (!QDir(configValues->base_config_directory).exists()){
-        QDir().mkdir(configValues->base_config_directory);
-    }
-
-    if (isDevPath.length() < 2)
-    {
-        // Check if fastecu earlier version directories exists in fastecu config folder
-        QDir configDir(configValues->base_config_directory);
-        QFileInfoList configDirList = configDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time);
-        for (int i = 0; i < configDirList.length(); i++){
-            emit LOG_D("Sorted dir by date: " + configDirList.at(i).absoluteFilePath() + " " + configDirList.at(i).lastModified().toString(), true, true);
-        }
-        // Copy latest version directory path
-        if (configDirList.length())
-            latest_config_dir = configDirList.at(0).absoluteFilePath();
-        //else
-        //    latest_config_dir = configDirList.at(configDirList.length() - 1).absoluteFilePath();
-
-        // Check if current fastecu version directory exists in users home config folder
-        if (!QDir(configValues->version_config_directory).exists()){
-            QDir().mkdir(configValues->version_config_directory);
-        }
-    }
-    emit LOG_D("Cal dir: " + configValues->calibration_files_directory, true, true);
-    // Check if fastecu calibration files directory exists
-    if (!QDir(configValues->calibration_files_directory).exists()){
-        QDir().mkdir(configValues->calibration_files_directory);
-    }
-
-    // Check if fastecu config files directory exists
-    if (!QDir(configValues->config_files_directory).exists()){
-        QDir().mkdir(configValues->config_files_directory);
-        // Copy fastecu.cfg from latest previous config
-        LOG_D("Copy " + latest_config_dir + "/config/fastecu.cfg --> " + configValues->config_files_directory + "fastecu.cfg", true, true);
-        QFile configFile(latest_config_dir + "/config/fastecu.cfg");
-        configFile.copy(configValues->config_files_directory + "fastecu.cfg");
-    }
-    QDirIterator configs(":/config/", QDirIterator::Subdirectories);
-    while (configs.hasNext()) {
-        emit LOG_D("Check file: " + configs.next(), true, true);
-        if(!QFileInfo::exists(configValues->config_files_directory + configs.fileName()))
+        if (!QDir().mkpath(directory))
         {
-            emit LOG_D("File: " + configs.fileName() + " doesn't exists, copy file...", true, true);
-            QFile::copy(":/config/" + configs.fileName(), configValues->config_files_directory + configs.fileName());
-            QFile file(configValues->config_files_directory + configs.fileName());
-            file.setPermissions(QFile::ReadUser | QFile::WriteUser);
+            QMessageBox::critical(this, tr("FastECU directories"), tr("Cannot create directory: %1").arg(directory));
+            return nullptr;
         }
     }
-    // Check if fastecu definition files directory exists
-    if (!QDir(configValues->definition_files_directory).exists()){
-        QDir().mkdir(configValues->definition_files_directory);
-    }
+    // Do not copy a template over existing settings. Read the migration source
+    // directly and write the new file atomically after validation/normalization.
+    configValues->config_initial_setup = !user_paths::present(configValues->config_file);
+    const auto source = user_paths::configSource(configValues->config_file,
+        configValues->base_config_directory, configValues->software_version,
+        configValues->portable_profile?QStringList():user_paths::legacyRoots(),
+        configValues->portable_profile?user_paths::ProfileSource():user_paths::portableProfile(QCoreApplication::applicationDirPath()));
+    configValues->config_source_file = source.file;
+    configValues->config_moved_from = source.movedFrom;
+    emit LOG_D("Config base dir: " + configValues->base_config_directory, true, true);
+    emit LOG_D("Config source: " + source.file, true, true);
 
-    // Check if fastecu kernel files directory exists
-    if (!QDir(configValues->kernel_files_directory).exists()){
-        QDir().mkdir(configValues->kernel_files_directory);
-    }
-    QDirIterator kernels(":/kernels/", QDirIterator::Subdirectories);
-    while (kernels.hasNext()) {
-        emit LOG_D("Check file: " + kernels.next(), true, true);
-        if(!QFileInfo::exists(configValues->kernel_files_directory + kernels.fileName()))
-        {
-            emit LOG_D("File: " + kernels.fileName() + " doesn't exists, copy file...", true, true);
-            QFile::copy(":/kernels/" + kernels.fileName(), configValues->kernel_files_directory + kernels.fileName());
-            QFile file(configValues->kernel_files_directory + kernels.fileName());
-            file.setPermissions(QFile::ReadUser | QFile::WriteUser);
-        }
-    }
-
-    // Check if fastecu datalog files directory exists
-    if (!QDir(configValues->datalog_files_directory).exists()){
-        QDir().mkdir(configValues->datalog_files_directory);
-    }
-
-    // Check if fastecu syslog files directory exists
+    // Keep the existing system-log retention policy in the new location only.
     QDir syslog_dir(configValues->syslog_files_directory);
-    if (!QDir(configValues->syslog_files_directory).exists()){
-        QDir().mkdir(configValues->syslog_files_directory);
-    }
-    if (QDir(configValues->syslog_files_directory).exists())
+    const QFileInfoList logs = syslog_dir.entryInfoList(QStringList() << "log_fastecu_*.txt", QDir::Files, QDir::Time);
+    for (int i = 20; i < logs.length(); ++i)
+        syslog_dir.remove(logs.at(i).fileName());
+    return configValues;
+}
+
+bool FileActions::install_logger_config(ConfigValuesStructure *configValues)
+{
+    // Unlike the protocol catalog, logger.cfg contains mutable per-ECU choices.
+    // Migrate it from the same profile as fastecu.cfg, not an unrelated version.
+    if (!user_paths::present(configValues->logger_file))
     {
-        qDebug() << "Check syslog file count";
-        QFileInfoList syslog_dir_list = syslog_dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
-        qDebug() << "Syslog files count:" << syslog_dir_list.length();
-        for (int i = 20; i < syslog_dir_list.length(); i++){
-            qDebug() << "Sorted dir by date:" << syslog_dir_list.at(i).absoluteFilePath() << syslog_dir_list.at(i).lastModified();
-            syslog_dir.remove(syslog_dir_list.at(i).absoluteFilePath());
+        const QString previous = configValues->config_source_file.startsWith(":/") ? QString()
+            : QDir(QFileInfo(configValues->config_source_file).absolutePath()).filePath("logger.cfg");
+        const QString loggerSource = !previous.isEmpty() && user_paths::present(previous)
+            ? previous : QStringLiteral(":/config/logger.cfg");
+        if (!QFile::copy(loggerSource, configValues->logger_file))
+        {
+            QMessageBox::critical(this, tr("FastECU directories"), tr("Cannot install logger settings: %1").arg(configValues->logger_file));
+            return false;
+        }
+        if (!QFile::setPermissions(configValues->logger_file, QFile::ReadUser | QFile::WriteUser))
+        {
+            QFile::remove(configValues->logger_file);
+            QMessageBox::critical(this, tr("FastECU directories"), tr("Cannot make logger settings writable: %1").arg(configValues->logger_file));
+            return false;
         }
     }
+    return true;
+}
 
-    return configValues;
+static void normalizeConfigPaths(FileActions::ConfigValuesStructure *configValues,
+                                 const QString &sourceBase, const QString &movedFrom = QString())
+{
+    const QString targetBase = configValues->base_config_directory;
+    configValues->calibration_files_directory = user_paths::dataDirectory(configValues->calibration_files_directory, sourceBase, targetBase, "calibrations", movedFrom);
+    configValues->datalog_files_directory = user_paths::dataDirectory(configValues->datalog_files_directory, sourceBase, targetBase, "datalogs", movedFrom);
+    configValues->ecuflash_definition_files_directory = user_paths::directoryPath(
+        user_paths::importedPath(configValues->ecuflash_definition_files_directory, sourceBase, movedFrom), sourceBase);
+    configValues->romraider_logger_definition_file = user_paths::importedPath(configValues->romraider_logger_definition_file, sourceBase, movedFrom);
+    for (QString &file : configValues->romraider_definition_files)
+        file = user_paths::importedPath(file, sourceBase, movedFrom);
+    for (QString &file : configValues->calibration_files)
+        file = user_paths::importedPath(file, sourceBase, movedFrom);
+    configValues->romraider_definition_files.removeAll(QString());
+    configValues->calibration_files.removeAll(QString());
 }
 
 bool FileActions::copy_directory_files(const QString &source_dir, const QString &target_dir, bool cover_file_if_exist)
@@ -233,21 +142,41 @@ bool FileActions::copy_directory_files(const QString &source_dir, const QString 
     return true;
 }
 
+void FileActions::configure_ecuflash_on_first_run(ConfigValuesStructure *configValues)
+{
+    if (!configValues->portable_profile && configValues->config_initial_setup && configValues->ecuflash_definition_files_directory.isEmpty())
+    {
+        const QString detected = user_paths::installedEcuFlash();
+        if (!detected.isEmpty())
+        {
+            configValues->ecuflash_definition_files_directory = detected;
+            configValues->use_ecuflash_definitions = "enabled";
+            if (configValues->use_romraider_definitions != "enabled" || configValues->romraider_definition_files.isEmpty())
+                configValues->primary_definition_base = "ecuflash";
+            emit LOG_I("Detected EcuFlash definitions: " + detected, true, true);
+        }
+    }
+}
+
 FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesStructure *configValues)
 {
-    //ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
+    const QString source = configValues->config_source_file.isEmpty() ? configValues->config_file : configValues->config_source_file;
+    QFile file(source);
     QDomDocument xmlBOM;
-    QFile file(configValues->config_file);
-    emit LOG_D("Looking config file from: " + configValues->config_file, true, true);
-    if (!file.open(QIODevice::ReadOnly ))
+    if (!file.open(QIODevice::ReadOnly) || !xmlBOM.setContent(&file) ||
+        xmlBOM.documentElement().tagName() != "config" ||
+        xmlBOM.documentElement().attribute("name") != "FastECU" ||
+        xmlBOM.documentElement().firstChildElement().tagName() != "software_settings" ||
+        !file.seek(0))
     {
-        QMessageBox::warning(this, tr("Config file"), "Unable to open application config file '" + file.fileName() + "' for reading");
-        return configValues;
+        configValues->config_write_allowed = false;
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot read valid settings from %1. The original file will not be overwritten.").arg(source));
+        return nullptr;
     }
-
-    QXmlStreamReader reader;
-    reader.setDevice(&file);
+    QXmlStreamReader reader(&file);
+    bool canonicalDatalog = false;
+    configValues->calibration_files.clear();
+    configValues->romraider_definition_files.clear();
 
     if (reader.readNextStartElement())
     {
@@ -291,6 +220,24 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                                     reader.skipCurrentElement();
                             }
                             emit LOG_D("Serial port: " + configValues->serial_port, true, true);
+                        }
+                        else if (reader.name() == QStringLiteral("setting") &&
+                                 (reader.attributes().value("name") == QStringLiteral("theme") ||
+                                  reader.attributes().value("name") == QStringLiteral("table_palette")))
+                        {
+                            const bool theme = reader.attributes().value("name") == QStringLiteral("theme");
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name() == QStringLiteral("value"))
+                                {
+                                    const QString value = reader.attributes().value("data").toString();
+                                    if (theme)
+                                        configValues->theme = appearance::themeName(value);
+                                    else
+                                        configValues->table_palette = appearance::tablePaletteName(value);
+                                }
+                                reader.skipCurrentElement();
+                            }
                         }
                         else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "serial_port")
                         {
@@ -398,18 +345,7 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                             {
                                 if (reader.name().toUtf8() == "value")
                                 {
-                                    QString cal_dir = reader.attributes().value("data").toString();
-                                    // A relative path (the shipped default is "calibrations/") would be
-                                    // resolved against the process working directory; resolve it against
-                                    // the FastECU config directory instead.
-                                    if (cal_dir.length() && QDir::isRelativePath(cal_dir))
-                                    {
-                                        cal_dir = QDir(configValues->version_config_directory).absoluteFilePath(cal_dir);
-                                        if (!cal_dir.endsWith("/"))
-                                            cal_dir.append("/");
-                                    }
-                                    if (cal_dir.length())
-                                        configValues->calibration_files_directory = cal_dir;
+                                    configValues->calibration_files_directory = reader.attributes().value("data").toString();
                                     reader.skipCurrentElement();
                                 }
                                 else
@@ -505,19 +441,18 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                             emit LOG_D("Kernel files directory: " + configValues->kernel_files_directory;
                         }
 */
-                        else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "datalog_files_directory")
+                        else if (reader.name() == QStringLiteral("setting") &&
+                                 (reader.attributes().value("name") == QStringLiteral("datalog_files_directory") ||
+                                  reader.attributes().value("name") == QStringLiteral("logfiles_directory")))
                         {
-                            while(reader.readNextStartElement())
+                            const bool canonical = reader.attributes().value("name") == QStringLiteral("datalog_files_directory");
+                            while (reader.readNextStartElement())
                             {
-                                if (reader.name().toUtf8() == "value")
-                                {
+                                if (reader.name() == QStringLiteral("value") && (canonical || !canonicalDatalog))
                                     configValues->datalog_files_directory = reader.attributes().value("data").toString();
-                                    reader.skipCurrentElement();
-                                }
-                                else
-                                    reader.skipCurrentElement();
+                                reader.skipCurrentElement();
                             }
-                            emit LOG_D("Logfiles firectory: " + configValues->datalog_files_directory, true, true);
+                            canonicalDatalog = canonicalDatalog || canonical;
                         }
                         else
                             reader.skipCurrentElement();
@@ -526,34 +461,40 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
             }
         }
     }
+    if (reader.hasError())
+    {
+        configValues->config_write_allowed = false;
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot read valid settings from %1. The original file will not be overwritten.").arg(source));
+        return nullptr;
+    }
     file.close();
-
-    save_config_file(configValues);
-
+    // Relative paths from old settings refer to the profile they came from.
+    const QString sourceBase = user_paths::sourceRoot(source, configValues->base_config_directory);
+    normalizeConfigPaths(configValues, sourceBase, configValues->config_moved_from);
+    configure_ecuflash_on_first_run(configValues);
+    if (!install_logger_config(configValues) || !save_config_file(configValues))
+        return nullptr;
+    configValues->config_source_file = configValues->config_file;
+    configValues->config_moved_from.clear();
+    configValues->config_initial_setup = false;
     return configValues;
 }
 
 FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::ConfigValuesStructure *configValues)
 {
-    //ConfigValuesStructure *configValues = &ConfigValuesStruct;
-
-    QFile file(configValues->config_file);
-    if (!file.open(QIODevice::ReadWrite)) {
-        QMessageBox::warning(this, tr("Config file"), "Unable to open config file '" + file.fileName() + "' for writing");
-        return 0;
+    if (!configValues->config_write_allowed)
+    {
+        emit LOG_W("Settings not saved: original configuration could not be read safely", true, true);
+        return nullptr;
     }
-
-    if (!configValues->calibration_files_directory.endsWith("/") && !configValues->calibration_files_directory.endsWith("\\") && configValues->calibration_files_directory.length())
-        configValues->calibration_files_directory.append("/");
-    if (!configValues->ecuflash_definition_files_directory.endsWith("/") && !configValues->ecuflash_definition_files_directory.endsWith("\\") && configValues->ecuflash_definition_files_directory.length())
-        configValues->ecuflash_definition_files_directory.append("/");
-    if (!configValues->datalog_files_directory.endsWith("/") && !configValues->datalog_files_directory.endsWith("\\") && configValues->datalog_files_directory.length())
-        configValues->datalog_files_directory.append("/");
-    if (!configValues->syslog_files_directory.endsWith("/") && !configValues->syslog_files_directory.endsWith("\\") && configValues->syslog_files_directory.length())
-        configValues->syslog_files_directory.append("/");
-
+    normalizeConfigPaths(configValues, configValues->base_config_directory);
+    QSaveFile file(configValues->config_file);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot write settings to %1: %2").arg(configValues->config_file, file.errorString()));
+        return nullptr;
+    }
     QXmlStreamWriter stream(&file);
-    file.resize(0);
     stream.setAutoFormatting(true);
     stream.writeStartDocument();
     stream.writeStartElement("config");
@@ -575,6 +516,20 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeAttribute("name", "toolbar_iconsize");
     stream.writeStartElement("value");
     stream.writeAttribute("data", configValues->toolbar_iconsize);
+    stream.writeEndElement();
+    stream.writeEndElement();
+
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "theme");
+    stream.writeStartElement("value");
+    stream.writeAttribute("data", configValues->theme);
+    stream.writeEndElement();
+    stream.writeEndElement();
+
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "table_palette");
+    stream.writeStartElement("value");
+    stream.writeAttribute("data", configValues->table_palette);
     stream.writeEndElement();
     stream.writeEndElement();
 
@@ -683,7 +638,7 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
 */
     stream.writeStartElement("setting");
-    stream.writeAttribute("name", "logfiles_directory");
+    stream.writeAttribute("name", "datalog_files_directory");
     stream.writeStartElement("value");
     stream.writeAttribute("data", configValues->datalog_files_directory);
     stream.writeEndElement();
@@ -693,9 +648,40 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
     stream.writeEndDocument();
 
-    file.close();
+    if (stream.hasError() || !file.commit())
+    {
+        QMessageBox::warning(this, tr("Config file"), tr("Cannot save settings to %1: %2").arg(configValues->config_file, file.errorString()));
+        return nullptr;
+    }
+    return configValues;
+}
 
-    return 0;
+static definition_resolver::Node catalogNode(const QDomElement &element)
+{
+    definition_resolver::Node n;n.tag=element.tagName().toStdString();
+    const auto attributes=element.attributes();
+    for(int i=0;i<attributes.count();++i){const auto a=attributes.item(i);n.attributes[a.nodeName().toStdString()]=a.nodeValue().toStdString();}
+    QString text;
+    for(auto child=element.firstChild();!child.isNull();child=child.nextSibling()){
+        if(child.isElement())n.children.push_back(catalogNode(child.toElement()));
+        else if(child.isText()||child.isCDATASection())text+=child.nodeValue();
+    }
+    // Do not trim field values: the legacy parser consumes the original text.
+    n.text=text.toStdString();return n;
+}
+
+static bool validateExternalCatalog(const QDomDocument &document,const QString &filename,const QString &resource,bool menu,QString &error)
+{
+    if(filename==resource)return true;
+    QFile stock(resource);QDomDocument bundled;
+    if(!stock.open(QIODevice::ReadOnly)||!bundled.setContent(&stock)){
+        error=QObject::tr("Cannot read the bundled catalog.");return false;
+    }
+    std::string reason;
+    const auto external=catalogNode(document.documentElement()),reference=catalogNode(bundled.documentElement());
+    const bool ok=menu?resource_catalog::validateMenu(external,reference,reason):resource_catalog::validateProtocols(external,reference,reason);
+    if(!ok)error=QString::fromStdString(reason);
+    return ok;
 }
 
 FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions::ConfigValuesStructure *configValues)
@@ -728,18 +714,23 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
     QStringList flash_protocol_protocol_name;
 
     QFile file(filename);
-    if(!file.open(QFile::ReadWrite | QFile::Text)) {
+    if(!file.open(QFile::ReadOnly | QFile::Text)) {
         QMessageBox::warning(this, tr("Protocols file"), "Unable to open protocols file '" + file.fileName() + "' for reading");
         return NULL;
     }
-    xmlBOM.setContent(&file);
+    const bool parsed=static_cast<bool>(xmlBOM.setContent(&file));
     file.close();
+    QString catalogError;
+    if(!parsed||!validateExternalCatalog(xmlBOM,filename,QStringLiteral(":/config/protocols.cfg"),false,catalogError)){
+        QMessageBox::critical(this,tr("Protocols file"),tr("Invalid protocol catalog %1: %2").arg(filename,catalogError));return nullptr;
+    }
+    if(!filename.startsWith(":/"))emit LOG_W(tr("External protocol catalog: %1").arg(filename),true,true);
 
     QDomElement root = xmlBOM.documentElement();
 
     if (root.tagName() == "config")// && root.attribute("name"," ") == configValues->software_version)
     {
-        QDomElement root_child = root.firstChild().toElement();
+        QDomElement root_child = root.firstChildElement();
         while (!root_child.isNull())
         {
             if (root_child.tagName() == "protocols")
@@ -747,7 +738,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                 //emit LOG_D("Protocols", true, true);
                 int index = 0;
 
-                QDomElement protocol = root_child.firstChild().toElement();
+                QDomElement protocol = root_child.firstChildElement();
                 while (!protocol.isNull())
                 {
                     if (protocol.tagName() == "protocol")
@@ -780,7 +771,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                         flash_protocol_protocol_name.append(" ");
                         flash_protocol_protocol_name.replace(index, protocol.attribute("name","No name"));
 
-                        QDomElement protocol_data = protocol.firstChild().toElement();
+                        QDomElement protocol_data = protocol.firstChildElement();
                         while (!protocol_data.isNull())
                         {
                             if (protocol_data.tagName() == "ecu")
@@ -824,20 +815,20 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                             //if (protocol_data.tagName() == "protocol_name")
                                 //flash_protocol_protocol_name.replace(index, protocol_data.text());
 
-                            protocol_data = protocol_data.nextSibling().toElement();
+                            protocol_data = protocol_data.nextSiblingElement();
 
                         }
                         //emit LOG_D("Flash protocol name: " + flash_protocol_name.at(index) + " and family: " + flash_protocol_protocol_name.at(index), true, true);
                         index++;
                     }
-                    protocol = protocol.nextSibling().toElement();
+                    protocol = protocol.nextSiblingElement();
                 }
             }
             if (root_child.tagName() == "car_models")
             {
                 int index = 0;
                 int id = 0;
-                QDomElement car_model = root_child.firstChild().toElement();
+                QDomElement car_model = root_child.firstChildElement();
                 while (!car_model.isNull())
                 {
                     if (car_model.tagName() == "car_model")
@@ -876,7 +867,7 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                         configValues->flash_protocol_protocol_name.append(" ");
 
                         id++;
-                        QDomElement car_model_data = car_model.firstChild().toElement();
+                        QDomElement car_model_data = car_model.firstChildElement();
                         while (!car_model_data.isNull())
                         {
                             //emit LOG_D(flash_protocol_data.tagName(), true, true);
@@ -933,15 +924,15 @@ FileActions::ConfigValuesStructure *FileActions::read_protocols_file(FileActions
                             //if (car_model_data.tagName() == "description")
                                 //configValues->flash_protocol_description.replace(index, car_model_data.text());
 
-                            car_model_data = car_model_data.nextSibling().toElement();
+                            car_model_data = car_model_data.nextSiblingElement();
                         }
                         //emit LOG_D("Flash protocol ID: " + configValues->flash_protocol_id.at(index) + " make: " + configValues->flash_protocol_make.at(index) + " model: " + configValues->flash_protocol_model.at(index) + " flash method: " + configValues->flash_protocol_protocol_name.at(index), true, true);
                         index++;
                     }
-                    car_model = car_model.nextSibling().toElement();
+                    car_model = car_model.nextSiblingElement();
                 }
             }
-            root_child = root_child.nextSibling().toElement();
+            root_child = root_child.nextSiblingElement();
         }
     }
 
@@ -959,11 +950,18 @@ FileActions::LogValuesStructure *FileActions::read_logger_conf(FileActions::LogV
     emit LOG_D("Looking for ECU ID: " + ecu_id + " in logger def file: " + configValues->logger_file, true, true);
 
     QFile file(filename);
-    if(!file.open(QFile::ReadWrite | QFile::Text)) {
+    if (!file.open(QFile::ReadOnly | QFile::Text)) {
         QMessageBox::warning(this, tr("Logger file"), "Unable to open logger config file '" + file.fileName() + "' for reading");
         return NULL;
     }
-    xmlBOM.setContent(&file);
+    if (!xmlBOM.setContent(&file) || xmlBOM.documentElement().tagName() != "config" ||
+        xmlBOM.documentElement().firstChildElement().tagName() != "logger")
+    {
+        QMessageBox::warning(this, tr("Logger file"), tr("Invalid logger settings in %1. The file will not be overwritten.").arg(filename));
+        return nullptr;
+    }
+    file.close();
+    bool changed = modify;
 
     if (!modify)
     {
@@ -1143,21 +1141,19 @@ FileActions::LogValuesStructure *FileActions::read_logger_conf(FileActions::LogV
                 parameter.setAttribute("id", logValues->lower_panel_switch_id.at(i));
                 parameter.setAttribute("name", "");
             }
-            //emit LOG_D("Saving log parameters", true, true);
-            file.resize(0);
-            QTextStream output(&file);
-            xmlBOM.save(output, 4);
-            file.close();
+            changed = true;
         }
     }
-    if (modify)
+    if (changed)
     {
-        file.resize(0);
-        QTextStream output(&file);
-        xmlBOM.save(output, 4);
-        //output << xmlBOM.toString();
+        QSaveFile output(filename);
+        const QByteArray data = xmlBOM.toByteArray(4);
+        if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() || !output.commit())
+        {
+            QMessageBox::warning(this, tr("Logger file"), tr("Cannot save logger settings to %1: %2").arg(filename, output.errorString()));
+            return nullptr;
+        }
     }
-    file.close();
 
     return logValues;
 }
@@ -1441,11 +1437,17 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
     {
         // Error while loading file
         QMessageBox::warning(this, tr("Ecu menu file"), "Unable to open menu config file '" + file.fileName() + "' for reading");
-        return mapper;
+        delete mapper;return nullptr;
     }
-    // Set data into the QDomDocument before processing
-    xmlBOM.setContent(&file);
+    // Validate before creating actions; never silently load a different menu.
+    const bool parsed=static_cast<bool>(xmlBOM.setContent(&file));
     file.close();
+    QString catalogError;
+    if(!parsed||!validateExternalCatalog(xmlBOM,configValues->menu_file,QStringLiteral(":/config/menu.cfg"),true,catalogError)){
+        QMessageBox::critical(this,tr("Ecu menu file"),tr("Invalid menu catalog %1: %2").arg(configValues->menu_file,catalogError));
+        delete mapper;return nullptr;
+    }
+    if(!configValues->menu_file.startsWith(":/"))emit LOG_W(tr("External menu catalog: %1").arg(configValues->menu_file),true,true);
 
     // Extract the root markup
     QDomElement root = xmlBOM.documentElement();
@@ -1454,13 +1456,13 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
     QString Type = root.tagName();
     QString Name = root.attribute("name","No name");
 
-    QDomElement TagType = root.firstChild().toElement();
+    QDomElement TagType = root.firstChildElement();
 
     while (!TagType.isNull())
     {
         if (TagType.tagName() == "ecu_menu_definitions")
         {
-            QDomElement Component = TagType.firstChild().toElement();
+            QDomElement Component = TagType.firstChildElement();
             while(!Component.isNull())
             {
                 // Check if the child tag name is categories
@@ -1470,7 +1472,7 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
                     mainWindowMenu = menubar->addMenu(menuName);
                     //emit LOG_D("Menu:  " + menuName;
 
-                    QDomElement menu_item = Component.firstChild().toElement();
+                    QDomElement menu_item = Component.firstChildElement();
                     while(!menu_item.isNull())
                     {
                         // Check if the child tag name is table
@@ -1478,7 +1480,7 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
                         {
                             QString subMenuName = menu_item.attribute("name","No name");
                             subMenu = mainWindowMenu->addMenu(subMenuName);
-                            QDomElement sub_menu_item = menu_item.firstChild().toElement();
+                            QDomElement sub_menu_item = menu_item.firstChildElement();
                             while(!sub_menu_item.isNull())
                             {
                                 if (sub_menu_item.tagName() == "menuitem")
@@ -1519,7 +1521,7 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
 
                                 }
 
-                                sub_menu_item = sub_menu_item.nextSibling().toElement();
+                                sub_menu_item = sub_menu_item.nextSiblingElement();
                             }
                         }
                         if (menu_item.tagName() == "menuitem")
@@ -1558,24 +1560,24 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
 
                             }
                         }
-                        menu_item = menu_item.nextSibling().toElement();
+                        menu_item = menu_item.nextSiblingElement();
                     }
                     if (toolBarIconSet)
                         toolBar->addSeparator();
                     toolBarIconSet = false;
                 }
-                Component = Component.nextSibling().toElement();
+                Component = Component.nextSiblingElement();
             }
         }
 /*
         if (TagType.tagName() == "popup_menu_definitions")
         {
-            QDomElement Component = TagType.firstChild().toElement();
+            QDomElement Component = TagType.firstChildElement();
             while(!Component.isNull())
             {
                 if (Component.tagName() == "menu")
                 {
-                    QDomElement Child = Component.firstChild().toElement();
+                    QDomElement Child = Component.firstChildElement();
                     while(!Child.isNull())
                     {
                         if (Child.tagName() == "menuitem")
@@ -1588,20 +1590,30 @@ QSignalMapper *FileActions::read_menu_file(QMenuBar *menubar, QToolBar *toolBar)
                             popupMenuItemIcon.append(Child.attribute("icon","No icon"));
                             popupMenuItemTooltip.append(Child.attribute("tooltip","No tooltip"));
                         }
-                        Child = Child.nextSibling().toElement();
+                        Child = Child.nextSiblingElement();
                     }
                     if (toolBarIconSet)
                         ui->mainToolBar->addSeparator();
                     toolBarIconSet = false;
                 }
-                Component = Component.nextSibling().toElement();
+                Component = Component.nextSiblingElement();
             }
         }
 */
-        TagType = TagType.nextSibling().toElement();
+        TagType = TagType.nextSiblingElement();
     }
-    //connect(mapper, SIGNAL(mapped(QString)), this, SLOT(menuActionTriggered(QString)));
-
+    // Add the comparison action if it is absent from the bundled menu.
+    if (!findChild<QAction *>(QStringLiteral("compare_rom"))) {
+        for (auto *entry : menubar->actions()) {
+            if (!entry->menu() || entry->text().remove('&') != QStringLiteral("File")) continue;
+            auto *action = new QAction(tr("Compare ROM"), this);
+            action->setObjectName(QStringLiteral("compare_rom"));
+            entry->menu()->addAction(action);
+            mapper->setMapping(action, action->objectName());
+            connect(action, SIGNAL(triggered(bool)), mapper, SLOT(map()));
+            break;
+        }
+    }
     return mapper;
 }
 
@@ -1988,64 +2000,54 @@ static QString rom_raw_value_text(const QByteArray &rom, uint32_t address, int s
     return QString::number(raw);
 }
 
-// Shared by the legacy parsers and any replacement definition resolver.
-// No global selected-protocol values participate in this inspection.
-static void inspect_hitachi_checksum_profile(FileActions::EcuCalDefStructure &cal,
-                                             const FileActions::ConfigValuesStructure &cfg)
+// Resolve against the retained XML metadata and the current bytes. The legacy
+// display/transport alias and selected protocol are not checksum authority.
+static const rom_checksum_profile::Profile *document_hitachi_profile(
+    const FileActions::EcuCalDefStructure &cal, QString &reason)
 {
     using namespace rom_checksum_profile;
-    const QString originalMethod = cal.RomInfo.value(FileActions::FlashMethod);
-    cal.definitionFlashMethod.clear();
-    cal.definitionChecksumModule.clear();
-    cal.checksumProfileProtocol.clear();
-    cal.checksumProfileAlgorithm.clear();
-    cal.checksumProfileAtOpen.clear();
-    if (!knownMethod(originalMethod.trimmed().toStdString()))
-        return;
+    if (!knownMethod(cal.definitionFlashMethod.toStdString()))
+        return nullptr;
     if (!cal.use_ecuflash_definition && !cal.use_romraider_definition) {
-        cal.checksumProfileAtOpen = QObject::tr("Unavailable (no linked definition)");
-        return;
-    }
-    cal.definitionFlashMethod = originalMethod.trimmed();
-    cal.definitionChecksumModule = cal.RomInfo.value(FileActions::ChecksumModule).trimmed();
-
-    // Restore the existing transport alias resolution for the deferred family.
-    // EcuFlash historically takes the first match; RomRaider takes the last.
-    // This contribution deliberately does not change automatic transport
-    // selection or write admission. The checksum profile uses the raw XML.
-    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i) {
-        if (cfg.flash_protocol_original_alias.value(i).split(',').contains(originalMethod)) {
-            cal.RomInfo.replace(FileActions::FlashMethod, cfg.flash_protocol_protocol_name.at(i));
-            if (!cal.use_romraider_definition)
-                break;
-        }
+        reason = QObject::tr("Unavailable (no linked definition)");
+        return nullptr;
     }
     const auto size = std::size_t(cal.FullRomData.size());
-    const auto *bytes = cal.FullRomData.constData();
     if (cal.RomId.isEmpty() || cal.RomId != cal.RomInfo.value(FileActions::XmlId) ||
-        !matchesIdentity(bytes, size,
+        !matchesIdentity(cal.FullRomData.constData(), size,
                          cal.RomInfo.value(FileActions::InternalIdAddress).trimmed().toStdString(),
                          cal.RomInfo.value(FileActions::InternalIdString).trimmed().toStdString())) {
-        cal.checksumProfileAtOpen = QObject::tr("Unavailable (ROM identity mismatch)");
-        return;
+        reason = QObject::tr("Unavailable (ROM identity mismatch)");
+        return nullptr;
     }
     const auto *p = resolve(cal.RomInfo.value(FileActions::Make).trimmed().toLower().toStdString(),
                             cal.definitionFlashMethod.toStdString(),
                             cal.RomInfo.value(FileActions::MemModel).trimmed().toStdString(),
                             cal.definitionChecksumModule.toStdString(), size);
-    if (!p) {
-        cal.checksumProfileAtOpen = QObject::tr("Unavailable (conflicting XML method, MCU, checksum module or ROM size)");
+    if (!p)
+        reason = QObject::tr("Unavailable (conflicting XML method, MCU, checksum module or ROM size)");
+    return p;
+}
+
+static void refresh_hitachi_checksum_profile(FileActions::EcuCalDefStructure &cal,
+                                             const FileActions::ConfigValuesStructure &cfg)
+{
+    using namespace rom_checksum_profile;
+    cal.checksumProfileProtocol.clear();
+    cal.checksumProfileAlgorithm.clear();
+    cal.checksumProfileStatus.clear();
+    const auto *p = document_hitachi_profile(cal, cal.checksumProfileStatus);
+    if (!p)
         return;
-    }
     cal.checksumProfileProtocol = QString::fromLatin1(p->protocol);
     cal.checksumProfileAlgorithm = QObject::tr("BE16 sum [0x%1, 0x%2), target 0x5AA5")
         .arg(qulonglong(p->start), 0, 16).arg(qulonglong(p->size), 0, 16);
-    const auto result = inspect(*p, bytes, size);
+    const auto result = inspect(*p, cal.FullRomData.constData(), std::size_t(cal.FullRomData.size()));
     if (result.state == State::InvalidLayout) {
-        cal.checksumProfileAtOpen = QObject::tr("Unavailable (invalid ROM markers)");
+        cal.checksumProfileStatus = QObject::tr("Unavailable (invalid ROM markers)");
         return;
     }
-    cal.checksumProfileAtOpen = QObject::tr("%1 (0x%2)")
+    cal.checksumProfileStatus = QObject::tr("%1 (0x%2)")
         .arg(result.state == State::Pass ? QObject::tr("PASS") : QObject::tr("FAIL"))
         .arg(result.sum, 4, 16, QLatin1Char('0'));
 
@@ -2056,20 +2058,167 @@ static void inspect_hitachi_checksum_profile(FileActions::EcuCalDefStructure &ca
                            cfg.flash_protocol_mcu.value(i).trimmed().toStdString(),
                            cfg.flash_protocol_checksum.value(i).trimmed().toStdString()});
     const auto status = registration(*p, entries);
-    if (status == Registration::OfflineOnly) {
-        cal.checksumProfileAtOpen += QObject::tr("; offline only (no factory Hitachi SH7059 transport)");
-    } else if (status == Registration::Missing) {
-        cal.checksumProfileAtOpen += QObject::tr("; protocol not registered");
+    if (status == Registration::Missing) {
+        cal.checksumProfileStatus += QObject::tr("; protocol not registered");
     } else if (status == Registration::Conflict) {
-        cal.checksumProfileAtOpen += QObject::tr("; protocol metadata conflict");
+        cal.checksumProfileStatus += QObject::tr("; protocol metadata conflict");
     }
-    if (cal.RomInfo.value(FileActions::FlashMethod) != cal.checksumProfileProtocol)
-        cal.checksumProfileAtOpen += QObject::tr("; legacy flash method differs (not a write check)");
+}
+
+// Capture linked XML before the display fields are rewritten. The known
+// Hitachi family alias is resolved by MCU, actual size and ROM identity, not
+// the first or last vehicle row that happens to contain that alias.
+static void inspect_hitachi_checksum_profile(FileActions::EcuCalDefStructure &cal,
+                                             const FileActions::ConfigValuesStructure &cfg)
+{
+    const QString method = cal.inspectorXmlMethod.isEmpty()
+        ? cal.RomInfo.value(FileActions::FlashMethod).trimmed() : cal.inspectorXmlMethod;
+    cal.checksumDocumentMethod.clear();
+    cal.definitionFlashMethod.clear();
+    cal.definitionChecksumModule.clear();
+    if (rom_checksum_profile::knownMethod(method.toStdString())) {
+        cal.definitionFlashMethod = method;
+        cal.definitionChecksumModule = cal.inspectorXmlMethod.isEmpty()
+            ? cal.RomInfo.value(FileActions::ChecksumModule).trimmed() : cal.inspectorXmlModule;
+    }
+    if (cal.use_ecuflash_definition || cal.use_romraider_definition)
+        cal.checksumDocumentMethod = method;
+    refresh_hitachi_checksum_profile(cal, cfg);
+}
+
+// Match a protocol name before considering XML aliases. Preserve the existing
+// definition's legacy map layout, but never let an ambiguous alias silently
+// select a transport or checksum routine. A duplicate vehicle row for the
+// same protocol is fine only if its operation metadata is identical.
+static bool document_protocol_matches(const FileActions::EcuCalDefStructure &cal,
+    const FileActions::ConfigValuesStructure &cfg, int i)
+{
+    const auto &method = cal.checksumDocumentMethod;
+    if (method.isEmpty() || method == "No alias" || i < 0 || i >= cfg.flash_protocol_protocol_name.size()) return false;
+    const auto name = cfg.flash_protocol_protocol_name.at(i);
+    if (cfg.flash_protocol_protocol_name.contains(method)) return name == method;
+    return cfg.flash_protocol_original_alias.value(i).split(',').contains(method);
+}
+
+static bool same_protocol_contract(const FileActions::ConfigValuesStructure &cfg, int a, int b)
+{
+    return cfg.flash_protocol_protocol_name.value(a) == cfg.flash_protocol_protocol_name.value(b) &&
+        cfg.flash_protocol_make.value(a) == cfg.flash_protocol_make.value(b) &&
+        cfg.flash_protocol_mcu.value(a) == cfg.flash_protocol_mcu.value(b) &&
+        cfg.flash_protocol_checksum.value(a) == cfg.flash_protocol_checksum.value(b) &&
+        cfg.flash_protocol_read.value(a) == cfg.flash_protocol_read.value(b) &&
+        cfg.flash_protocol_write.value(a) == cfg.flash_protocol_write.value(b) &&
+        cfg.flash_protocol_test_write.value(a) == cfg.flash_protocol_test_write.value(b) &&
+        cfg.flash_protocol_flash_transport.value(a) == cfg.flash_protocol_flash_transport.value(b) &&
+        cfg.flash_protocol_log_transport.value(a) == cfg.flash_protocol_log_transport.value(b) &&
+        cfg.flash_protocol_log_protocol.value(a) == cfg.flash_protocol_log_protocol.value(b) &&
+        cfg.flash_protocol_kernel.value(a) == cfg.flash_protocol_kernel.value(b) &&
+        cfg.flash_protocol_kernel_addr.value(a) == cfg.flash_protocol_kernel_addr.value(b);
+}
+
+static int resolve_document_protocol(const FileActions::EcuCalDefStructure &cal,
+    const FileActions::ConfigValuesStructure &cfg)
+{
+    using namespace rom_checksum_profile;
+    if (!cal.use_ecuflash_definition && !cal.use_romraider_definition) return -1;
+    const bool hitachi = knownMethod(cal.definitionFlashMethod.toStdString());
+    const Profile *p = nullptr;
+    if (hitachi) {
+        QString reason;
+        p = document_hitachi_profile(cal, reason);
+        if (!p ||
+            !validLayout(*p, cal.FullRomData.constData(), std::size_t(cal.FullRomData.size())))
+            return -1;
+    } else if (!cal.inspectorIdentityValid(cal.FullRomData)) {
+        return -1;
+    }
+    // Legacy aliases with different MCUs can be disambiguated by an exact
+    // XML memory model or (if still necessary) a unique known image size.
+    std::vector<int> candidates;
+    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i) {
+        if (p) {
+            if (cfg.flash_protocol_protocol_name.at(i) != p->protocol) continue;
+            if (cfg.flash_protocol_make.value(i).trimmed().toLower() != "subaru" ||
+                cfg.flash_protocol_mcu.value(i) != p->mcu ||
+                (cfg.flash_protocol_checksum.value(i) != "yes" && cfg.flash_protocol_checksum.value(i) != "prewrite"))
+                return -1;
+        } else {
+            if (!document_protocol_matches(cal, cfg, i)) continue;
+            const auto make = cal.RomInfo.value(FileActions::Make).trimmed().toLower();
+            if (!make.isEmpty() && make != cfg.flash_protocol_make.value(i).trimmed().toLower()) continue;
+        }
+        if (cfg.flash_protocol_make.value(i).trimmed().isEmpty() ||
+            cfg.flash_protocol_mcu.value(i).trimmed().isEmpty() ||
+            cfg.flash_protocol_checksum.value(i).trimmed().isEmpty()) return -1;
+        candidates.push_back(i);
+    }
+    if (candidates.empty()) return -1;
+    const auto consistent = [&cfg](const std::vector<int> &rows) {
+        for (const int row : rows)
+            if (!same_protocol_contract(cfg, rows.front(), row)) return false;
+        return true;
+    };
+    if (!p && !consistent(candidates)) {
+        // Conflicting rows of one exact protocol must not be hidden by filters.
+        for (const int a : candidates)
+            for (const int b : candidates)
+                if (cfg.flash_protocol_protocol_name.value(a) == cfg.flash_protocol_protocol_name.value(b) &&
+                    !same_protocol_contract(cfg, a, b)) return -1;
+        const auto mcu = cal.RomInfo.value(FileActions::MemModel).trimmed();
+        std::vector<int> matching;
+        for (const int row : candidates)
+            if (cfg.flash_protocol_mcu.value(row) == mcu) matching.push_back(row);
+        if (!matching.empty()) candidates.swap(matching);
+        if (!consistent(candidates)) {
+            matching.clear();
+            for (const int row : candidates)
+                for (const auto &device : flashdevices) {
+                    if (!device.name) break;
+                    if (cfg.flash_protocol_mcu.value(row) == device.name &&
+                        std::size_t(cal.FullRomData.size()) == device.romsize) matching.push_back(row);
+                }
+            if (!matching.empty()) candidates.swap(matching);
+        }
+    }
+    if (!consistent(candidates)) return -1;
+    // Prefer the current vehicle row of the same protocol; otherwise use the
+    // first equivalent row, never the last unrelated alias match.
+    for (const int row : candidates)
+        if (cfg.flash_protocol_id.value(row) == cfg.flash_protocol_selected_id) return row;
+    return candidates.front();
+}
+
+int FileActions::document_protocol_index(const EcuCalDefStructure &cal) const
+{
+    return resolve_document_protocol(cal, ConfigValuesStruct);
+}
+
+bool FileActions::document_manual_protocol_allowed(const EcuCalDefStructure &cal, int row) const
+{
+    // An explicit manual choice remains possible for an unknown file or an
+    // ambiguous legacy alias, but cannot override a contradictory Hitachi profile.
+    if (rom_checksum_profile::knownMethod(cal.definitionFlashMethod.toStdString())) return false;
+    if (!cal.use_ecuflash_definition && !cal.use_romraider_definition) return true;
+    if (!cal.inspectorIdentityValid(cal.FullRomData) || !document_protocol_matches(cal, ConfigValuesStruct, row)) return false;
+    const auto &cfg = ConfigValuesStruct;
+    const auto make = cal.RomInfo.value(FileActions::Make).trimmed().toLower();
+    if (!make.isEmpty() && make != cfg.flash_protocol_make.value(row).trimmed().toLower()) return false;
+    // A conflicting duplicate row is a bad catalog, not a manual alternative.
+    for (int i = 0; i < cfg.flash_protocol_protocol_name.size(); ++i)
+        if (cfg.flash_protocol_protocol_name.value(i) == cfg.flash_protocol_protocol_name.value(row) &&
+            !same_protocol_contract(cfg, i, row)) return false;
+    return true;
+}
+
+void FileActions::refresh_document_checksum(EcuCalDefStructure &cal)
+{
+    refresh_hitachi_checksum_profile(cal, ConfigValuesStruct);
 }
 
 FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString filename)
 {
     ConfigValuesStructure *configValues = &ConfigValuesStruct;
+    const bool readback = !ecuCalDef->FullRomData.isEmpty();
 
     QString file_name_str;
     QString selected_id;
@@ -2164,16 +2313,16 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
 
     if (!ecuCalDef->use_romraider_definition && !ecuCalDef->use_ecuflash_definition)
     {
-        QDialog *definitionDialog = new QDialog(this);
-        QVBoxLayout *vBoxLayout = new QVBoxLayout(definitionDialog);
+        QDialog definitionDialog(this);
+        QVBoxLayout *vBoxLayout = new QVBoxLayout(&definitionDialog);
         QLabel *label = new QLabel("Unable to find definition for selected ROM file!\n\nSelect option:");
         QRadioButton *createNewRadioButton = new QRadioButton("Create new definition file template");
         QRadioButton *useExistingRadioButton = new QRadioButton("Use existing definition file as base");
         QRadioButton *continueWithoutRadioButton = new QRadioButton("Continue without definition file");
 
         QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-        connect(buttonBox, &QDialogButtonBox::accepted, definitionDialog, &QDialog::accept);
-        connect(buttonBox, &QDialogButtonBox::rejected, definitionDialog, &QDialog::reject);
+        connect(buttonBox, &QDialogButtonBox::accepted, &definitionDialog, &QDialog::accept);
+        connect(buttonBox, &QDialogButtonBox::rejected, &definitionDialog, &QDialog::reject);
 
         vBoxLayout->addWidget(label);
         vBoxLayout->addWidget(createNewRadioButton);
@@ -2184,19 +2333,20 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
         //useExistingRadioButton->setChecked(true);
         continueWithoutRadioButton->setChecked(true);
 
-        int result = definitionDialog->exec();
-        if(result == QDialog::Accepted)
-        {
-            if(createNewRadioButton->isChecked()){
-                emit LOG_D(createNewRadioButton->text(), true, true);
-                create_new_definition_for_rom(ecuCalDef);
-            }
-            else if(useExistingRadioButton->isChecked()){
-                emit LOG_D(useExistingRadioButton->text(), true, true);
-                use_existing_definition_for_rom(ecuCalDef);
-            }
+        const bool accepted = definitionDialog.exec() == QDialog::Accepted;
+        // A cancelled disk-file open must not register a ROM. Preserve the
+        // existing in-memory readback path, including if its backup failed.
+        if (!accepted && !readback)
+            return nullptr;
+        if(accepted && createNewRadioButton->isChecked()){
+            emit LOG_D(createNewRadioButton->text(), true, true);
+            create_new_definition_for_rom(ecuCalDef);
         }
-        if(continueWithoutRadioButton->isChecked() || result == QDialog::Rejected)
+        else if(accepted && useExistingRadioButton->isChecked()){
+            emit LOG_D(useExistingRadioButton->text(), true, true);
+            use_existing_definition_for_rom(ecuCalDef);
+        }
+        else if(!accepted || continueWithoutRadioButton->isChecked())
         {
             emit LOG_D(continueWithoutRadioButton->text(), true, true);
 
@@ -2206,7 +2356,7 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
             ecuCalDef->RomInfo.replace(InternalIdAddress, selected_id_addr);
             ecuCalDef->RomInfo.replace(InternalIdString, selected_id);
             ecuCalDef->RomInfo.replace(EcuId, selected_id);
-            ecuCalDef->RomInfo.replace(Make, configValues->flash_protocol_selected_make);
+            if (readback) ecuCalDef->RomInfo.replace(Make, configValues->flash_protocol_selected_make);
             //ecuCalDef->RomInfo.replace(Model, configValues->flash_protocol_selected_model);
             //ecuCalDef->RomInfo.replace(SubModel, submodel);
             //ecuCalDef->RomInfo.replace(Transmission, transmission);
@@ -2219,33 +2369,31 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     }
 
     inspect_hitachi_checksum_profile(*ecuCalDef, *configValues);
-    if (!ecuCalDef->checksumProfileAtOpen.isEmpty())
-        emit LOG_I(tr("Hitachi checksum on open: %1").arg(ecuCalDef->checksumProfileAtOpen), true, true);
+    if (!ecuCalDef->checksumProfileStatus.isEmpty())
+        emit LOG_I(tr("Hitachi checksum on open: %1").arg(ecuCalDef->checksumProfileStatus), true, true);
 
-    QString checksum_module = ecuCalDef->RomInfo.at(FlashMethod);
-    checksum_module.remove(0, 3);
-    checksum_module.insert(0, "checksum");
-    for (int i = 0; i < configValues->flash_protocol_id.length(); i++)
-    {
-        if (configValues->flash_protocol_protocol_name.at(i) == ecuCalDef->RomInfo.at(FlashMethod))
-        {
-            configValues->flash_protocol_selected_id = configValues->flash_protocol_id.at(i);
-            configValues->flash_protocol_selected_make = configValues->flash_protocol_make.at(i);
-            configValues->flash_protocol_selected_model = configValues->flash_protocol_model.at(i);
-            configValues->flash_protocol_selected_version = configValues->flash_protocol_version.at(i);
-            configValues->flash_protocol_selected_protocol_name = configValues->flash_protocol_protocol_name.at(i);
-            configValues->flash_protocol_selected_description = configValues->flash_protocol_description.at(i);
-            configValues->flash_protocol_selected_log_protocol = configValues->flash_protocol_log_protocol.at(i);
-            configValues->flash_protocol_selected_mcu = configValues->flash_protocol_mcu.at(i);
-            configValues->flash_protocol_selected_checksum = configValues->flash_protocol_checksum.at(i);
-        }
+    // Loading a file must not mutate the active ECU/transport selection.
+    // The main window applies the resolved document protocol on selection.
+    const int row = document_protocol_index(*ecuCalDef);
+    if (row >= 0) {
+        const auto method = configValues->flash_protocol_protocol_name.at(row);
+        ecuCalDef->RomInfo.replace(FlashMethod, method);
+        ecuCalDef->McuType = configValues->flash_protocol_mcu.at(row);
+        const auto policy = configValues->flash_protocol_checksum.at(row);
+        if (policy == "yes")
+            ecuCalDef->RomInfo.replace(ChecksumModule, "checksum" + method.mid(3));
+        else if (policy == "n/a")
+            ecuCalDef->RomInfo.replace(ChecksumModule, "Not implemented yet");
+        else if (policy == "no")
+            ecuCalDef->RomInfo.replace(ChecksumModule, "No checksums");
+    } else if (!ecuCalDef->definitionFlashMethod.isEmpty()) {
+        // Keep the unresolved raw method visible; an offline checksum profile
+        // is not a registered transport.
+        ecuCalDef->RomInfo.replace(FlashMethod, ecuCalDef->definitionFlashMethod);
+        if (!readback) ecuCalDef->McuType.clear();
+    } else if (!readback) {
+        ecuCalDef->McuType.clear();
     }
-    if (configValues->flash_protocol_selected_checksum == "yes")
-        ecuCalDef->RomInfo.replace(ChecksumModule, checksum_module);
-    if (configValues->flash_protocol_selected_checksum == "n/a")
-        ecuCalDef->RomInfo.replace(ChecksumModule, "Not implemented yet");
-    if (configValues->flash_protocol_selected_checksum == "no")
-        ecuCalDef->RomInfo.replace(ChecksumModule, "No checksums");
 
 /*
     if (ecuCalDef == NULL)
@@ -2258,7 +2406,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     if (!file_name_str.length())
         file_name_str = "default.bin";
 
-    ecuCalDef->McuType = configValues->flash_protocol_selected_mcu;
     ecuCalDef->OemEcuFile = true;
     ecuCalDef->FileName = file_name_str;
     ecuCalDef->FullFileName = filename;
@@ -2478,19 +2625,109 @@ FileActions::EcuCalDefStructure *FileActions::save_subaru_rom_file(FileActions::
     return 0;
 }
 
-FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel)
+// A document can be saved without correction for research, but only with
+// explicit consent when the checksum cannot be established. Never borrow
+// the active transport for a missing or contradictory definition.
+static bool confirm_uncorrected_save(QWidget *parent, const QString &reason)
 {
-    ConfigValuesStructure *configValues = &ConfigValuesStruct;
+    return QMessageBox::question(parent, QObject::tr("Checksum selection"),
+        reason + QObject::tr("\nSave without checksum correction?"),
+        QMessageBox::Save | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Save;
+}
 
+bool FileActions::checksum_document(EcuCalDefStructure &output)
+{
+    using namespace rom_checksum_profile;
+    if (!output.use_ecuflash_definition && !output.use_romraider_definition)
+        return confirm_uncorrected_save(this, tr("No linked ROM definition."));
+
+    if (knownMethod(output.definitionFlashMethod.toStdString())) {
+        QString reason;
+        const auto *p = document_hitachi_profile(output, reason);
+        if (!p)
+            return confirm_uncorrected_save(this, reason);
+        switch (correct(*p, output.FullRomData.data(), std::size_t(output.FullRomData.size()))) {
+        case Correction::Unchanged:
+            return true;
+        case Correction::Corrected:
+            emit LOG_I(tr("Hitachi ROM checksum corrected and verified (0x5AA5)."), true, true);
+            return true;
+        case Correction::InvalidLayout:
+            return confirm_uncorrected_save(this, tr("Invalid ROM checksum markers."));
+        case Correction::Unsupported:
+            return confirm_uncorrected_save(this, tr("Checksum correction is not supported for this profile."));
+        case Correction::VerificationFailed:
+            QMessageBox::warning(this, tr("Checksum correction"), tr("Checksum correction could not be verified. Save canceled."));
+            return false;
+        }
+        return false;
+    }
+
+    const int row = document_protocol_index(output);
+    if (row < 0)
+        return confirm_uncorrected_save(this, tr("No unambiguous checksum protocol for this ROM."));
+    const auto &cfg = ConfigValuesStruct;
+    const auto method = cfg.flash_protocol_protocol_name.at(row);
+    const auto policy = cfg.flash_protocol_checksum.at(row);
+    const auto mcu = cfg.flash_protocol_mcu.at(row);
+    if (knownMethod(method.toStdString()))
+        return confirm_uncorrected_save(this, tr("No validated Hitachi checksum profile for this ROM."));
+    if (policy == "no")
+        return true;
+    if (policy == "yes") {
+        uint32_t expectedSize = 0;
+        for (int i = 0; flashdevices[i].name; ++i)
+            if (mcu == flashdevices[i].name) {
+                expectedSize = flashdevices[i].romsize;
+                break;
+            }
+        if (!expectedSize || std::size_t(output.FullRomData.size()) != expectedSize)
+            return confirm_uncorrected_save(this, tr("ROM size does not match its checksum protocol."));
+    }
+    return checksum_correction_for_protocol(&output, method, cfg.flash_protocol_make.at(row),
+                                            policy, mcu, true) != nullptr;
+}
+
+// The existing programming path still owns transport selection. A linked
+// Hitachi image must use the same validated profile as local Save/Save As;
+// an invalid layout or failed correction must never reach the flash driver.
+FileActions::EcuCalDefStructure *FileActions::checksum_correction(EcuCalDefStructure *ecuCalDef, bool abortOnCancel)
+{
+    using namespace rom_checksum_profile;
+    if (knownMethod(ecuCalDef->definitionFlashMethod.toStdString()) ||
+        knownMethod(ConfigValuesStruct.flash_protocol_selected_protocol_name.toStdString())) {
+        QString reason;
+        const auto *p = document_hitachi_profile(*ecuCalDef, reason);
+        if (!p ||
+            ConfigValuesStruct.flash_protocol_selected_protocol_name != p->protocol ||
+            ConfigValuesStruct.flash_protocol_selected_mcu != p->mcu) {
+            QMessageBox::warning(this, tr("Checksum correction"), tr("No matching validated Hitachi ROM profile. Write canceled."));
+            return nullptr;
+        }
+        const auto result = correct(*p, ecuCalDef->FullRomData.data(), std::size_t(ecuCalDef->FullRomData.size()));
+        if (result == Correction::Corrected)
+            emit LOG_I(tr("Hitachi ROM checksum corrected and verified (0x5AA5)."), true, true);
+        if (result == Correction::Unchanged || result == Correction::Corrected)
+            return ecuCalDef;
+        QMessageBox::warning(this, tr("Checksum correction"), tr("Hitachi ROM checksum could not be verified. Write canceled."));
+        return nullptr;
+    }
+    const auto &cfg = ConfigValuesStruct;
+    return checksum_correction_for_protocol(ecuCalDef, cfg.flash_protocol_selected_protocol_name,
+        cfg.flash_protocol_selected_make, cfg.flash_protocol_selected_checksum,
+        ecuCalDef->McuType, abortOnCancel);
+}
+
+FileActions::EcuCalDefStructure *FileActions::checksum_correction_for_protocol(
+    EcuCalDefStructure *ecuCalDef, const QString &flashMethod, const QString &make,
+    const QString &policy, const QString &mcu, bool abortOnCancel)
+{
     bool chksumModuleAvailable = false;
+    emit LOG_D("Protocol: " + flashMethod, true, true);
+    emit LOG_D("Make: " + make, true, true);
+    emit LOG_D("Checksum: " + policy, true, true);
 
-    QString flashMethod = configValues->flash_protocol_selected_protocol_name;// ecuCalDef->RomInfo[FlashMethod];
-
-    emit LOG_D("Protocol: " + configValues->flash_protocol_selected_protocol_name, true, true);
-    emit LOG_D("Make: " + configValues->flash_protocol_selected_make, true, true);
-    emit LOG_D("Checksum: " + configValues->flash_protocol_selected_checksum, true, true);
-
-    QString mcu_type_string = ecuCalDef->McuType;
+    const QString &mcu_type_string = mcu;
     int mcu_type_index = 0;
     uint32_t fullRomSize = ecuCalDef->FullRomData.length();
 
@@ -2500,7 +2737,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
             break;
         mcu_type_index++;
     }
-    emit LOG_D("ecuCalDef->McuType: " + ecuCalDef->McuType + " " + configValues->flash_protocol_selected_mcu, true, true);
+    emit LOG_D("ecuCalDef->McuType: " + ecuCalDef->McuType + " " + mcu, true, true);
     emit LOG_D("Size: 0x" + QString::number(fullRomSize, 16) + " -> 0x" + QString::number(flashdevices[mcu_type_index].romsize, 16), true, true);
 
     if (!ecuCalDef->use_romraider_definition && !ecuCalDef->use_ecuflash_definition)
@@ -2520,9 +2757,9 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
             return nullptr;
     }
 
-    if (configValues->flash_protocol_selected_checksum == "yes")
+    if (policy == "yes")
     {
-        if (configValues->flash_protocol_selected_make == "Subaru")
+        if (make == "Subaru")
         {
             emit LOG_D("ROM memory model is " + ecuCalDef->RomInfo[MemModel], true, true);
             emit LOG_D("Checksum module: " + flashMethod, true, true);
@@ -2656,7 +2893,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
             }
             else if (flashMethod.startsWith("sub_ecu_hitachi_sh7059"))
             {
-                // Hitachi SH7059 (1.5 MB): the same routine, summing from 0x8000 (taken from the image size).
+                // Hitachi SH7059 (1.5 MB): upstream checksum routine selects the range by image size.
                 chksumModuleAvailable = true;
                 ecuCalDef->FullRomData = ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(ecuCalDef->FullRomData);
             }
@@ -2695,7 +2932,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
                 chksumModuleAvailable = false;
         }
     }
-    if (!chksumModuleAvailable && configValues->flash_protocol_selected_checksum != "no")
+    if (!chksumModuleAvailable && policy != "no")
     {
         QMessageBox msgBox;
         msgBox.setIcon(QMessageBox::Warning);

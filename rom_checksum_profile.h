@@ -10,9 +10,9 @@
 
 namespace rom_checksum_profile {
 
-// Read-only geometry. These profiles must not authorize an ECU operation.
+// Offline checksum geometry. These profiles must not authorize an ECU operation.
 // SH7254x uses the same range and target as the existing checksum module.
-// SH7059 is an offline profile until its factory transport is contributed.
+// Upstream supplies the SH7059 transport; these checks remain document-only.
 enum class Algorithm { Hitachi7059, Hitachi7254 };
 struct Profile {
     const char *memmodel;
@@ -23,7 +23,7 @@ struct Profile {
     Algorithm algorithm;
 };
 constexpr Profile profiles[] = {
-    {"SH7059", "sub_ecu_hitachi_sh7059_can", "SH7059_HITACHI", 0x180000, 0x8000, Algorithm::Hitachi7059},
+    {"SH7059", "sub_ecu_hitachi_sh7059_can", "SH7059", 0x180000, 0x8000, Algorithm::Hitachi7059},
     {"SH72543R", "sub_ecu_hitachi_sh72543r_can", "SH72543R", 0x200000, 0x6000, Algorithm::Hitachi7254},
     {"SH72544R", "sub_ecu_hitachi_sh72544r_can_2_5mb", "SH72544R", 0x280000, 0x6000, Algorithm::Hitachi7254},
 };
@@ -73,7 +73,9 @@ inline const Profile *resolve(const std::string &make, const std::string &method
     for (const auto &p : profiles) {
         if (method != "subaruhitachi" && method != p.protocol)
             continue;
-        if (memmodel != p.memmodel && memmodel != p.mcu)
+        // Accept the former experimental XML name, not a different catalog MCU.
+        if (memmodel != p.memmodel && memmodel != p.mcu &&
+            !(p.algorithm == Algorithm::Hitachi7059 && memmodel == "SH7059_HITACHI"))
             continue;
         if (!module.empty() && module != "subaruhitachi" && module != p.protocol)
             continue;
@@ -122,32 +124,78 @@ inline std::uint16_t word(const char *data, std::size_t pos)
                          static_cast<unsigned char>(data[pos + 1]));
 }
 
+// Shared arithmetic, called only after the caller validates the range.
+inline std::uint16_t sumWords(const char *data, std::size_t start, std::size_t end)
+{
+    std::uint16_t sum = 0;
+    for (std::size_t i = start; i < end; i += 2)
+        sum = std::uint16_t(sum + word(data, i));
+    return sum;
+}
+
+inline std::uint16_t balancedWord(std::uint16_t old, std::uint16_t sum)
+{
+    return std::uint16_t(old + checksumTarget - sum);
+}
+
 enum class State { Pass, Fail, InvalidLayout };
 struct Result {
     State state;
     std::uint16_t sum;
 };
 
-inline Result inspect(const Profile &p, const char *data, std::size_t size)
+inline bool validLayout(const Profile &p, const char *data, std::size_t size)
 {
     // Reject malformed/foreign geometry before accessing any fixed offsets.
     if (!data || size != p.size ||
+        (p.algorithm != Algorithm::Hitachi7059 && p.algorithm != Algorithm::Hitachi7254) ||
         (p.algorithm == Algorithm::Hitachi7059 && (size != 0x180000 || p.start != 0x8000)) ||
         (p.algorithm == Algorithm::Hitachi7254 && ((size != 0x200000 && size != 0x280000) || p.start != 0x6000)))
-        return {State::InvalidLayout, 0};
+        return false;
     if (word(data, p.start) != 0x5555 || word(data, size - 0xE) != 0xAAAA)
-        return {State::InvalidLayout, 0};
+        return false;
     if (p.algorithm == Algorithm::Hitachi7059) {
-        if (!asciiCalId(data + 0x19040) || word(data, 0x400) != word(data, 0x8010) ||
+        // The LF6A200A ROM and the upstream AF5G family catalog use different CAL ID offsets.
+        if ((!asciiCalId(data + 0x19040) && !asciiCalId(data + 0x18FC4)) ||
+            word(data, 0x400) != word(data, 0x8010) ||
             std::memcmp(data + 0x404, data + 0x8014, 11) != 0)
-            return {State::InvalidLayout, 0};
+            return false;
     } else if (word(data, 0x6C) != word(data, 0x6010)) {
-        return {State::InvalidLayout, 0};
+        return false;
     }
-    std::uint16_t sum = 0;
-    for (std::size_t i = p.start; i < size; i += 2)
-        sum = std::uint16_t(sum + word(data, i));
+    return true;
+}
+
+inline Result inspect(const Profile &p, const char *data, std::size_t size)
+{
+    if (!validLayout(p, data, size))
+        return {State::InvalidLayout, 0};
+    const auto sum = sumWords(data, p.start, size);
     return {sum == checksumTarget ? State::Pass : State::Fail, sum};
+}
+
+enum class Correction { Unchanged, Corrected, InvalidLayout, Unsupported, VerificationFailed };
+
+// Upstream uses the same final balance word for all three Hitachi sizes.
+// A failed correction must leave the buffer unchanged.
+inline Correction correct(const Profile &p, char *data, std::size_t size)
+{
+    const auto before = inspect(p, data, size);
+    if (before.state == State::InvalidLayout)
+        return Correction::InvalidLayout;
+    if (before.state == State::Pass)
+        return Correction::Unchanged;
+    const auto pos = size - 2;
+    const auto old = word(data, pos);
+    const auto balance = balancedWord(old, before.sum);
+    const char high = data[pos], low = data[pos + 1];
+    data[pos] = char(balance >> 8);
+    data[pos + 1] = char(balance & 0xFF);
+    if (inspect(p, data, size).state == State::Pass)
+        return Correction::Corrected;
+    data[pos] = high;
+    data[pos + 1] = low;
+    return Correction::VerificationFailed;
 }
 
 struct ProtocolEntry {
@@ -157,10 +205,7 @@ enum class Registration { Available, Missing, Conflict, OfflineOnly };
 
 inline Registration registration(const Profile &p, const std::vector<ProtocolEntry> &entries)
 {
-    // The current upstream does not contain a Hitachi SH7059 dispatcher.
-    // A user-added config row alone cannot enable that transport.
-    if (p.algorithm == Algorithm::Hitachi7059)
-        return Registration::OfflineOnly;
+    // Match the exact upstream protocol and memory model, never a Denso alias.
     bool found = false;
     for (const auto &e : entries) {
         if (e.protocol != p.protocol)

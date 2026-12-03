@@ -37,6 +37,7 @@ public:
 
     // Getting data out of Chunks
     QByteArray data(qint64 pos=0, qint64 count=-1, QByteArray *highlighted=0);
+    bool readOriginal(qint64 pos, qint64 count, QByteArray &bytes);
     bool write(QIODevice &iODevice, qint64 pos=0, qint64 count=-1);
 
     // Set and get highlighting infos

@@ -10,35 +10,31 @@
 
 // ***************************************** Constructors and file settings
 
-Chunks::Chunks(QObject *parent): QObject(parent)
+Chunks::Chunks(QObject *parent): QObject(parent), _ioDevice(nullptr), _pos(0), _size(0)
 {
     QBuffer *buf = new QBuffer(this);
     setIODevice(*buf);
 }
 
-Chunks::Chunks(QIODevice &ioDevice, QObject *parent): QObject(parent)
+Chunks::Chunks(QIODevice &ioDevice, QObject *parent): Chunks(parent)
 {
     setIODevice(ioDevice);
 }
 
 bool Chunks::setIODevice(QIODevice &ioDevice)
 {
+    if (!ioDevice.open(QIODevice::ReadOnly))
+        return false;
+    const bool sequential = ioDevice.isSequential();
+    const qint64 size = ioDevice.size();
+    ioDevice.close();
+    if (size < 0 || sequential)
+        return false;
     _ioDevice = &ioDevice;
-    bool ok = _ioDevice->open(QIODevice::ReadOnly);
-    if (ok)   // Try to open IODevice
-    {
-        _size = _ioDevice->size();
-        _ioDevice->close();
-    }
-    else                                        // Fallback is an empty buffer
-    {
-        QBuffer *buf = new QBuffer(this);
-        _ioDevice = buf;
-        _size = 0;
-    }
+    _size = size;
     _chunks.clear();
     _pos = 0;
-    return ok;
+    return true;
 }
 
 
@@ -56,16 +52,12 @@ QByteArray Chunks::data(qint64 pos, qint64 maxSize, QByteArray *highlighted)
     if (highlighted)
         highlighted->clear();
 
-    if (pos >= _size)
+    if (pos < 0 || pos >= _size || maxSize == 0 || maxSize < -1)
         return buffer;
 
-    if (maxSize < 0)
-        maxSize = _size;
-    else
-        if ((pos + maxSize) > _size)
-            maxSize = _size - pos;
-
-    _ioDevice->open(QIODevice::ReadOnly);
+    maxSize = maxSize == -1 ? _size - pos : qMin(maxSize, _size - pos);
+    if (!_ioDevice || !_ioDevice->open(QIODevice::ReadOnly))
+        return buffer;
 
     while (maxSize > 0)
     {
@@ -117,8 +109,14 @@ QByteArray Chunks::data(qint64 pos, qint64 maxSize, QByteArray *highlighted)
                 byteCount = chunk.absPos - pos;
 
             maxSize -= byteCount;
-            _ioDevice->seek(pos + ioDelta);
-            readBuffer = _ioDevice->read(byteCount);
+            if (_ioDevice->seek(pos + ioDelta))
+                readBuffer = _ioDevice->read(byteCount);
+            if (readBuffer.size() != byteCount) {
+                _ioDevice->close();
+                if (highlighted)
+                    highlighted->clear();
+                return QByteArray();
+            }
             buffer += readBuffer;
             if (highlighted)
                 *highlighted += QByteArray(readBuffer.size(), NORMAL);
@@ -129,20 +127,41 @@ QByteArray Chunks::data(qint64 pos, qint64 maxSize, QByteArray *highlighted)
     return buffer;
 }
 
+// Read the same file offsets from the last loaded/saved image. Short reads
+// are failures; a genuine tail beyond the original image is not a failure.
+bool Chunks::readOriginal(qint64 pos, qint64 count, QByteArray &bytes)
+{
+    bytes.clear();
+    if (pos < 0 || count < 0 || !_ioDevice || !_ioDevice->open(QIODevice::ReadOnly))
+        return false;
+    const qint64 length = qMin(count, qMax<qint64>(0, _ioDevice->size() - pos));
+    const bool ok = length == 0 || (_ioDevice->seek(pos) && (bytes = _ioDevice->read(length)).size() == length);
+    _ioDevice->close();
+    return ok;
+}
+
 bool Chunks::write(QIODevice &iODevice, qint64 pos, qint64 count)
 {
+    if (pos < 0 || pos > _size || count < -1 || &iODevice == _ioDevice)
+        return false;
     if (count == -1)
-        count = _size;
-    bool ok = iODevice.open(QIODevice::WriteOnly);
-    if (ok)
+        count = _size - pos;
+    if (count > _size - pos)
+        return false;
+    const bool openedHere = !iODevice.isOpen();
+    if (openedHere && !iODevice.open(QIODevice::WriteOnly))
+        return false;
+    bool ok = iODevice.isWritable();
+    while (ok && count > 0)
     {
-        for (qint64 idx=pos; idx < count; idx += BUFFER_SIZE)
-        {
-            QByteArray ba = data(idx, BUFFER_SIZE);
-            iODevice.write(ba);
-        }
-        iODevice.close();
+        const qint64 length = qMin<qint64>(count, BUFFER_SIZE);
+        const QByteArray ba = data(pos, length);
+        ok = ba.size() == length && iODevice.write(ba) == length;
+        pos += length;
+        count -= length;
     }
+    if (openedHere)
+        iODevice.close();
     return ok;
 }
 
@@ -162,7 +181,7 @@ bool Chunks::dataChanged(qint64 pos)
 {
     QByteArray highlighted;
     data(pos, 1, &highlighted);
-    return bool(highlighted.at(0));
+    return !highlighted.isEmpty() && bool(highlighted.at(0));
 }
 
 
@@ -209,7 +228,9 @@ bool Chunks::insert(qint64 pos, char b)
     if ((pos < 0) || (pos > _size))
         return false;
     int chunkIdx;
-    if (pos == _size)
+    if (_size == 0)
+        chunkIdx = _chunks.isEmpty() ? getChunkIndex(0) : _chunks.size() - 1;
+    else if (pos == _size)
         chunkIdx = getChunkIndex(pos-1);
     else
         chunkIdx = getChunkIndex(pos);

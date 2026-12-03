@@ -75,7 +75,7 @@ struct FileActions{
         QString FullFileName,FileName,McuType;QStringList RomInfo,TypeList,AddressList,StartPosList,IntervalList,StorageTypeList,XSizeList,YSizeList,SelectionsValueList,XScaleTypeList,XScaleAddressList,XScaleStartPosList,XScaleIntervalList,XScaleStorageTypeList,YScaleAddressList,YScaleStartPosList,YScaleIntervalList,YScaleStorageTypeList;
     };
     int calls=0,mode=0;
-    EcuCalDefStructure* checksum_correction(EcuCalDefStructure *cal,bool strict){assert(strict);++calls;if(mode==1)return nullptr;if(mode==2)cal->FullRomData="wrong-size";else if(mode==3)cal->FullRomData.s[0]='C';return cal;}
+    bool checksum_document(EcuCalDefStructure &cal){++calls;if(mode==1)return false;if(mode==2)cal.FullRomData="wrong-size";else if(mode==3)cal.FullRomData.s[0]='C';return true;}
 };
 struct Config {QString calibration_files_directory="/",flash_protocol_selected_protocol_name="method",flash_protocol_selected_mcu="mcu";};
 struct MainWindow{
@@ -110,7 +110,9 @@ int main(){
     QSaveFile::fail=0;check(w.save_document(0,true));check(a.FullFileName=="/new.bin"&&a.FileName=="new.bin"&&a.FullRomData=="CX34"&&!a.documentHistory.modified()&&QSaveFile::files["/new.bin"]=="CX34");
     check(w.document_history(0,false)==0&&a.FullRomData=="1X34"&&a.documentHistory.modified());check(w.document_history(0,true)==0&&!a.documentHistory.modified());
     c.FullFileName="/a.bin";QFileDialog::next="/alias.bin";int calls=w.fa.calls;check(!w.save_document(0,true)&&w.fa.calls==calls);
-    a.McuType="other";QMessageBox::choice=QMessageBox::Cancel;check(!w.save_document(0,false)&&w.fa.calls==calls);QMessageBox::choice=QMessageBox::Save;check(w.save_document(0,false)&&w.fa.calls==calls);
+    // Global transport changes cannot influence a local Save; dispatch belongs to the document.
+    a.McuType="other";w.cfg.flash_protocol_selected_mcu="unrelated";w.cfg.flash_protocol_selected_protocol_name="unrelated";w.fa.mode=0;QMessageBox::choice=QMessageBox::Cancel;check(w.save_document(0,false)&&w.fa.calls==calls+1);
+    w.select_document(0);w.fa.mode=1;QMessageBox::choice=QMessageBox::Save;check(!w.confirm_document_close(1)&&w.selection==0);w.fa.mode=0;
     c.FullFileName="";QMessageBox::choice=QMessageBox::Cancel;check(!w.confirm_document_close(1));QMessageBox::choice=QMessageBox::Discard;check(w.confirm_document_close(1)&&c.documentHistory.modified());
     QMessageBox::choice=QMessageBox::Save;QFileDialog::next="";check(!w.confirm_document_close(1)&&c.FullFileName.isEmpty());
     w.fa.mode=0;QFileDialog::next="/read.BIN";check(w.confirm_document_close(1)&&c.FullFileName=="/read.BIN"&&!c.documentHistory.modified());

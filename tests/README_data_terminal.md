@@ -140,17 +140,3 @@ handover, 9 facade, 14 remote compatibility).
   logger/diagnostic/remote regressions. Confirm local GUI handover guards do not
   interfere with legacy programming paths. Do not exercise erase or write
   merely to test connection ownership.
-
-## Integration with the preceding contributions
-
-This contribution is based directly on upstream master, not on the other open
-PRs. The local three-way merge with #171 and #173 is clean. #170 and #172 have
-textual overlap in shared lifecycle/transport guards; rebase after they land.
-Keep both sets of guards, the bridge's active-read protection in reset/close,
-and ROM Workspace's unsaved-document confirmation in closeEvent. Do not select
-one entire file over the other. The local combined tree of #170–#173 and this
-change required nine conflict resolutions across four files. The resolved local
-copy passed the five terminal tests and all preceding synthetic/offline suites
-(bridge, responsive receive, MXE layout, definitions, ROM history/workspace,
-and checksum profiles). This was not a native application build. The combined
-tree is not included in this branch.

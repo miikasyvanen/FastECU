@@ -7,12 +7,16 @@ are refreshed from the authoritative bytes after a transaction or undo/redo.
 The range check may conservatively refresh more maps than strictly necessary.
 Legacy WRX02 still uses its existing normalized/padded buffer and full refresh.
 
-Save/Save As runs the existing checksum dispatch on a copy, checks the output
+Save/Save As resolves checksum from the document's own linked definition,
+not the selected connection. It runs correction on a copy, checks the output
 size, and uses QSaveFile. The live document and saved baseline change only
-following successful commit. A known protocol/MCU mismatch requires explicit
-consent to save without checksum correction. This is not a new checksum
-validation algorithm. The legacy checksum dialogs and write/test-write path
-are not redesigned. New ECU readbacks have unique raw backup files and remain
+following successful commit. Unresolved/unsupported profiles require explicit
+consent for an uncorrected save. Hitachi SH72543R/SH72544R correction is verified
+before commit; other existing modules retain their arithmetic. Current Hitachi
+status is refreshed after edits and history operations. Selecting an active ROM
+also resolves its registered protocol independently, subject to connection-state
+and compatibility checks. See README_hitachi_checksum_profiles.md for R17's
+scope and limitations. New ECU readbacks have unique raw backup files and remain
 unsaved documents until explicitly saved. The old detached HEX window remains a
 snapshot, not a second linked editor; it now asks for an output filename.
 Uncommitted inline cell edits and unsupported legacy multi/non-blob selectors
@@ -47,7 +51,7 @@ algorithm. Static assertions additionally check the edit/refresh wiring.
   and blob choices; verify the bytes and overlapping data/axis maps, then undo
   and redo. Test selection/scroll restoration and static axes.
 - Verify Save, Save As, canceled dialogs, failed disk writes, duplicate paths,
-  protocol mismatch prompts, checksum cancellation, and saved-state indicators.
+  unresolved-profile prompts, checksum cancellation, and saved-state indicators.
 - Test Save/Discard/Cancel on document and application close. Verify all dialogs
   remain bound to the correct document while processing Qt events.
 - Check the readback backup naming and unsaved lifecycle using a controlled

@@ -1,6 +1,7 @@
 #ifndef FASTECU_DEFINITION_NORMALIZED_H
 #define FASTECU_DEFINITION_NORMALIZED_H
 #include "definition_resolver.h"
+#include "hexedit/rom_inspector_core.h"
 #include <cstdint>
 #include <limits>
 #include <cctype>
@@ -11,7 +12,7 @@ namespace definition_resolver {
 using Offset=std::int64_t;
 // The existing editor uses linear cells and a uint16_t cell index. Validate
 // the complete footprint, not just the first byte, before exposing a table.
-struct Span { Offset first=0, step=0, width=0, count=0; };
+using Span = rom_inspector::Span;
 inline bool span(Offset base, Offset width, Offset start, Offset interval, Offset count, Offset size, Span &out) {
     if (size<0 || size>std::numeric_limits<std::uint32_t>::max() || base<0 || base>size || width<=0 || start<1 || interval<1 || count<1 || count>65536 ||
         start-1>(size-base)/width || interval>std::numeric_limits<Offset>::max()/width ||
@@ -51,6 +52,18 @@ inline bool linearGeometry(const Node &n,std::string &reason) {
         return false;
     }
     return true;
+}
+inline bool geometry(const Node &n,Offset columns,Offset rows,bool surface,Offset &padding,bool &swap,bool &flipX,bool &flipY,std::uint32_t &mask,std::string &reason){
+    const auto skip=fallback(n.attr("skipCells"),n.attr("skipcells"));
+    padding=skip.empty()?0:integer(skip,10); // RomRaider skipCells is DECIMAL, in cells, not bytes
+    if(padding<0||!boolean(n.attr("swapxy"),swap)||!boolean(n.attr("flipx"),flipX)||!boolean(n.attr("flipy"),flipY)){
+        reason="invalid skipCells/swapxy/flip geometry";return false;
+    }
+    if(!surface&&(padding||swap||flipX||flipY)){reason="unsupported non-3D layout transform";return false;}
+    const auto m=maskText(n);
+    const auto raw=m.empty()?0:integer(m,16);
+    if(raw<0||raw>std::numeric_limits<std::uint32_t>::max()||columns<1||rows<1){reason="invalid mask or dimensions";return false;}
+    mask=static_cast<std::uint32_t>(raw);return true;
 }
 struct Scale {
     std::string label,unit,storage,endian,from,to,format,minimum,maximum,fine,coarse;
@@ -96,12 +109,17 @@ inline Scale scaling(const Node &series,const Node &n,bool rr){
     }
     return s;
 }
-inline bool series(const Node &n,const Node &rom,bool rr,Offset count,Offset size,Series &out,std::string &reason){
+inline bool series(const Node &n,const Node &rom,bool rr,Offset count,Offset size,Series &out,std::string &reason,bool extended=false,Offset columns=0,Offset rows=1,bool surface=false){
     if(!n.conflict.empty()){reason=n.conflict;return false;}
     out.present=true;out.type=n.attr("type");out.name=n.attr("name");out.count=count;out.logparam=n.attr("logparam");
     if(count<1||count>65536){reason="invalid dimensions";return false;}
-    if(!linearGeometry(n,reason))return false;
+    Offset padding=0;bool swap=false,flipX=false,flipY=false;std::uint32_t mask=0;
+    if(extended){
+        if(!geometry(n,columns?columns:count,rows,surface,padding,swap,flipX,flipY,mask,reason))return false;
+        if(!rr&&(padding||swap||flipX||flipY||mask)){reason="special layout not verified for EcuFlash";return false;}
+    }else if(!linearGeometry(n,reason))return false;
     if(out.type.find("Static")==0){
+        if(mask){reason="mask on static axis";return false;}
         for(const auto &v:n.children)if(v.tag=="data")out.fixed.push_back(v.text);
         if(Offset(out.fixed.size())!=count || std::any_of(out.fixed.begin(),out.fixed.end(),[](const std::string &v){return v.empty()||v.find(',')!=std::string::npos;})) {reason="invalid static axis";return false;}
         if(!n.attr("scaling").empty()&&!rr){
@@ -151,23 +169,67 @@ inline bool series(const Node &n,const Node &rom,bool rr,Offset count,Offset siz
             auto &label=s.labels[i];std::replace(label.begin(),label.end(),',',':');
             if(label.empty()||!labels.insert(label).second||!validHex(s.choices[i])||int(s.choices[i].size())!=w*2){reason="invalid selectable label/value";return false;}
         }
-    }else if(!w||(s.endian!="big"&&s.endian!="little")||(s.storage=="float"&&s.endian!="big")||s.to.empty()){
+    }else if(!w||(s.endian!="big"&&s.endian!="little")||(!extended&&((s.storage=="float"&&s.endian!="big")||s.to.empty()))){
         reason="unsupported storage, endian or missing inverse scaling";return false;
     }
-    if(!span(integer(out.address,16),w,start,interval,count,size,out.layout)){
+    if(extended&&(mask||padding||swap||flipX||flipY)){
+        if(mask&&(s.storage=="bloblist"||s.storage=="float"||!rom_inspector::validMask(mask,w))){reason="invalid mask or masked storage";return false;}
+        const auto layout=rom_inspector::layoutSpan(integer(out.address,16),w,start,interval,columns?columns:count,rows,padding,swap,flipX,flipY,mask,s.endian=="little",{},size);
+        if(!layout){reason="address outside ROM or invalid geometry";return false;}
+        out.layout=*layout;
+    }else if(!span(integer(out.address,16),w,start,interval,count,size,out.layout)){
         reason="address outside ROM or invalid geometry";return false;
     }
     return true;
 }
-inline bool normalizeTableLogical(const Node &n,const Node &rom,bool rr,Offset size,Table &t,std::string &reason){
+inline bool normalizeTableLogical(const Node &n,const Node &rom,bool rr,Offset size,Table &t,std::string &reason,bool extended=false){
     t.name=n.attr("name");t.type=n.attr("type");t.category=n.attr("category");t.description=n.childText("description");
     if(!n.conflict.empty()){reason=n.conflict;return false;}
     if(n.attr(rr?"storageaddress":"address").empty()){reason="template without ROM address";return false;}
+    // RomRaider BitwiseSwitch declares independently named bits of one byte.
+    // Present them as a labelled 0/1 row rather than enumerating all byte states.
+    if(extended&&t.type=="BitwiseSwitch"){
+        if(!rr||!maskText(n).empty()||(!n.attr("storagetype").empty()&&n.attr("storagetype")!="uint8")){
+            reason="invalid BitwiseSwitch storage";return false;
+        }
+        if(integer(fallback(n.attr("startpos"),"1"),16)!=1||integer(fallback(n.attr("interval"),"1"),16)!=1){reason="unsupported BitwiseSwitch start/interval";return false;}
+        std::vector<std::uint32_t> bits;
+        for(const auto &v:n.children)if(v.tag=="bit"){
+            const auto bit=integer(v.attr("position"),10);const auto label=v.attr("name");
+            if(bit<0||bit>7||label.empty()){reason="invalid BitwiseSwitch bit/label";return false;}
+            bits.push_back(std::uint32_t(1)<<bit);t.x.fixed.push_back(label);
+        }
+        if(bits.empty()){reason="BitwiseSwitch has no bits";return false;}
+        t.columns=Offset(bits.size());t.rows=1;t.type="2D";
+        t.x.present=true;t.x.type="Static X Axis";t.x.name="Bit";t.x.count=t.columns;
+        t.data.present=true;t.data.type="BitwiseSwitch";t.data.name=t.name;t.data.count=t.columns;
+        t.data.address=n.attr("storageaddress");
+        Offset padding=0;bool swap=false,flipX=false,flipY=false;std::uint32_t mask=0;
+        if(!geometry(n,t.columns,1,false,padding,swap,flipX,flipY,mask,reason))return false;
+        const auto layout=rom_inspector::layoutSpan(integer(t.data.address,16),1,1,1,t.columns,1,0,false,false,false,0,false,bits,size);
+        if(!layout){reason="invalid BitwiseSwitch bits/address";return false;}
+        t.data.layout=*layout;
+        Scale s;s.label="Default";s.unit="0 / 1";s.storage="uint8";s.endian="big";s.from=s.to="x";
+        s.format="0";s.minimum="0";s.maximum="1";s.fine=s.coarse="1";t.data.scales.push_back(s);
+        return true;
+    }
     const Node *x=nullptr,*y=nullptr;
     for(const auto &a:n.children)if(a.tag=="table"){
         if(role(a)=="X"){if(x){reason="ambiguous X axis";return false;}x=&a;}
         else if(role(a)=="Y"){if(y){reason="ambiguous Y axis";return false;}y=&a;}
         else {reason="unknown axis type";return false;}
+    }
+    Node directAxis;
+    if(!rr&&t.type=="2D"){
+        for(const auto &child:n.children)if(child.tag=="data")directAxis.children.push_back(child);
+        if(!directAxis.children.empty()){
+            if(x||y){reason="ambiguous direct static axis and nested axis";return false;}
+            directAxis.tag="table";
+            directAxis.attributes["type"]="Static X Axis";
+            directAxis.attributes["name"]="Static X Axis";
+            directAxis.attributes["elements"]=std::to_string(directAxis.children.size());
+            x=&directAxis;
+        }
     }
     auto axisCount=[&](const Node *a,const std::string &dim)->Offset{
         if(!a)return 1;
@@ -177,32 +239,42 @@ inline bool normalizeTableLogical(const Node &n,const Node &rom,bool rr,Offset s
     if(t.type=="3D"){
         t.columns=axisCount(x,"sizex");t.rows=axisCount(y,"sizey");
         // The current Y-axis reader always reads ROM bytes, not static labels.
-        if(!x||!y||y->attr("type").find("Static")==0||t.columns<2||t.rows<2){reason="missing or unsupported 3D axis";return false;}
-        if(!series(*x,rom,rr,t.columns,size,t.x,reason)||!series(*y,rom,rr,t.rows,size,t.y,reason))return false;
+        if(!x||!y||(!extended&&(y->attr("type").find("Static")==0||t.columns<2||t.rows<2))){reason="missing or unsupported 3D axis";return false;}
+        if(!series(*x,rom,rr,t.columns,size,t.x,reason,extended)||!series(*y,rom,rr,t.rows,size,t.y,reason,extended))return false;
     }else if(t.type=="2D"){
         if((!x&&!y)||(x&&y)){reason="ambiguous 2D axis";return false;}
         const auto *a=x?x:y;t.columns=axisCount(a,x?"sizex":"sizey");
-        if(!series(*a,rom,rr,t.columns,size,t.x,reason))return false;
-        if(t.columns==1){reason="single-element 2D axis unsupported by the legacy editor";return false;}
+        if(!series(*a,rom,rr,t.columns,size,t.x,reason,extended))return false;
     }else if(t.type=="1D"||t.type=="Switch"||t.type=="Selectable"){
         if(x||y){reason="unexpected scalar axis";return false;}
     }else{reason="unsupported table type: "+t.type;return false;}
     if(t.columns<1||t.rows<1||t.columns>16384||t.rows>16384||t.columns*t.rows>65536||t.columns*t.rows>size){reason="invalid dimensions";return false;}
-    if(!series(n,rom,rr,t.columns*t.rows,size,t.data,reason))return false;
+    if(!series(n,rom,rr,t.columns*t.rows,size,t.data,reason,extended,t.columns,t.rows,t.type=="3D"))return false;
     // Axes use the scalar numeric reader, not the bloblist decoder.
     for(const auto *axis : {&t.x,&t.y})
         if(axis->present&&axis->fixed.empty()&&(axis->scales.empty()||axis->scales.front().storage=="bloblist")){reason="unsupported axis storage";return false;}
     if(t.data.scales.front().storage=="bloblist")t.type="Selectable";
     else if(t.type=="Selectable"||t.type=="Switch"){reason="missing selectable values";return false;}
+    // The main editor has no independent editable axis for a one-cell curve.
+    // Render its data as a scalar, only after validating the declared axis and
+    // data footprints. Inspector still receives the full original geometry.
+    if(!extended&&t.type=="2D"&&t.columns==1){
+        t.type="1D";
+        t.x=Series{};
+    }
     return true;
 }
 // Keep the existing padded legacy representation for the 160 KiB WRX02
 // ROM. The loader supplies the logical size only when the old open path
 // actually inserts that padding. Do not introduce a new programming layout.
-inline bool normalizeTable(const Node &n,const Node &rom,bool rr,Offset size,Table &t,std::string &reason) {
+inline bool normalizeTable(const Node &n,const Node &rom,bool rr,Offset size,Table &t,std::string &reason,bool extended=false) {
     Table parsed;
-    if(!normalizeTableLogical(n,rom,rr,size,parsed,reason))return false;
+    if(!normalizeTableLogical(n,rom,rr,size,parsed,reason,extended))return false;
     t=std::move(parsed);return true;
+}
+inline bool wrx02Method(const std::string &method) {
+    return method == "wrx02" || method == "sub_ecu_denso_mc68hc16y5_02" ||
+           method == "sub_ecu_denso_mc68hc16y5_02_ecutek";
 }
 } // namespace definition_resolver
 #endif

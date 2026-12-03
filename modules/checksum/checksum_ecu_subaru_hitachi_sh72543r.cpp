@@ -1,4 +1,5 @@
 #include "checksum_ecu_subaru_hitachi_sh72543r.h"
+#include "../../rom_checksum_profile.h"
 
 ChecksumEcuSubaruHitachiSh72543r::ChecksumEcuSubaruHitachiSh72543r()
 {
@@ -24,7 +25,6 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
      *   SH72543R  2   MB  end 0x200000  balance 0x1FFFFE
      *   SH72544R  2.5 MB  end 0x280000  balance 0x27FFFE
      *   SH7059    1.5 MB  end 0x180000  balance 0x17FFFE, summed from 0x8000
-     *             (AF5G200D: markers 0x8000 / 0x17FFF2, sum 0x8000..0x17FFFF = 0x5AA5)
      * Only those three sizes are accepted; anything else is left unchanged so a
      * mis-selected flash method cannot scribble on a partial image.
      *
@@ -37,19 +37,14 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
     QByteArray msg;
     const int flash_end = romData.length();
     if (flash_end != 0x200000 && flash_end != 0x280000 && flash_end != 0x180000)
-        return romData;   // not a 1.5 MB SH7059 / 2 MB / 2.5 MB SH725xx image - leave untouched
+        return romData;   // not a supported Hitachi image - leave untouched
     const int sum_start = (flash_end == 0x180000) ? 0x8000 : 0x6000;
 
-    uint16_t chksum = 0;
-
-    for (int i = sum_start; i < flash_end; i+=2)
-    {
-        chksum += ((uint8_t)romData.at(i) << 8) + (uint8_t)romData.at(i + 1);
-    }
+    const uint16_t chksum = rom_checksum_profile::sumWords(romData.constData(), sum_start, flash_end);
     msg.clear();
     msg.append(QString("CHKSUM: 0x%1").arg(chksum,4,16,QLatin1Char('0')).toUtf8());
     qDebug() << msg;
-    if (chksum != 0x5aa5)
+    if (chksum != rom_checksum_profile::checksumTarget)
     {
         qDebug() << "Checksum mismatch!";
 
@@ -61,7 +56,7 @@ QByteArray ChecksumEcuSubaruHitachiSh72543r::calculate_checksum(QByteArray romDa
         msg.append(QString("Balance value before: 0x%1").arg(balance_value,4,16,QLatin1Char('0')).toUtf8());
         qDebug() << msg;
 
-        balance_value += 0x5aa5 - chksum;
+        balance_value = rom_checksum_profile::balancedWord(balance_value, chksum);
 
         msg.clear();
         msg.append(QString("Balance value after: 0x%1").arg(balance_value,4,16,QLatin1Char('0')).toUtf8());

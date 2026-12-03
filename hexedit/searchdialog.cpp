@@ -16,20 +16,32 @@ SearchDialog::~SearchDialog()
   delete ui;
 }
 
+qint64 SearchDialog::findFrom(qint64 from)
+{
+    if (_findBa.isEmpty() || from < 0 || from > _hexEdit->dataSize()) return -1;
+    return ui->cbBackwards->isChecked()
+        ? _hexEdit->lastIndexOf(_findBa, from)
+        : _hexEdit->indexOf(_findBa, from);
+}
+
 qint64 SearchDialog::findNext()
 {
-    qint64 from = _hexEdit->cursorPosition() / 2;
     _findBa = getContent(ui->cbFindFormat->currentIndex(), ui->cbFind->currentText());
-    qint64 idx = -1;
+    qint64 from = _hexEdit->cursorPosition() / 2;
+    if (!_findBa.isEmpty() && _hexEdit->selectionLength() == _findBa.size() &&
+        _hexEdit->dataAt(_hexEdit->selectionBegin(), _findBa.size()) == _findBa)
+        from = _hexEdit->selectionBegin() + (ui->cbBackwards->isChecked() ? 0 : _findBa.size());
+    else if (ui->cbBackwards->isChecked() && from < _hexEdit->dataSize())
+        ++from; // backward search uses an exclusive end offset
+    return findFrom(from);
+}
 
-    if (_findBa.length() > 0)
-    {
-        if (ui->cbBackwards->isChecked())
-            idx = _hexEdit->lastIndexOf(_findBa, from);
-        else
-            idx = _hexEdit->indexOf(_findBa, from);
-    }
-    return idx;
+qint64 SearchDialog::replacementStart()
+{
+    if (!_findBa.isEmpty() && _hexEdit->selectionLength() == _findBa.size() &&
+        _hexEdit->dataAt(_hexEdit->selectionBegin(), _findBa.size()) == _findBa)
+        return _hexEdit->selectionBegin();
+    return findNext();
 }
 
 void SearchDialog::on_pbFind_clicked()
@@ -37,42 +49,51 @@ void SearchDialog::on_pbFind_clicked()
     findNext();
 }
 
+bool SearchDialog::replacementAllowed(const QByteArray &replaceBa)
+{
+    if (_hexEdit->isReadOnly()) {
+        QMessageBox::warning(this, tr("QHexEdit"), tr("The editor is read-only."));
+        return false;
+    }
+    if (_hexEdit->documentMode() && replaceBa.size() != _findBa.size()) {
+        QMessageBox::warning(this, tr("QHexEdit"), tr("A workspace ROM requires an equal-length replacement. Use the Raw Binary Editor to change the file size."));
+        return false;
+    }
+    return !_findBa.isEmpty();
+}
+
 void SearchDialog::on_pbReplace_clicked()
 {
-    int idx = findNext();
-    if (idx >= 0)
-    {
-        QByteArray replaceBa = getContent(ui->cbReplaceFormat->currentIndex(), ui->cbReplace->currentText());
-        replaceOccurrence(idx, replaceBa);
-    }
+    _findBa = getContent(ui->cbFindFormat->currentIndex(), ui->cbFind->currentText());
+    const QByteArray replaceBa = getContent(ui->cbReplaceFormat->currentIndex(), ui->cbReplace->currentText());
+    if (!replacementAllowed(replaceBa)) return;
+    const qint64 idx = replacementStart();
+    if (idx >= 0) replaceOccurrence(idx, replaceBa);
 }
 
 void SearchDialog::on_pbReplaceAll_clicked()
 {
-    int replaceCounter = 0;
-    int idx = 0;
-    int goOn = QMessageBox::Yes;
-
-    while ((idx >= 0) && (goOn == QMessageBox::Yes))
-    {
-        idx = findNext();
-        if (idx >= 0)
-        {
-            QByteArray replaceBa = getContent(ui->cbReplaceFormat->currentIndex(), ui->cbReplace->currentText());
-            int result = replaceOccurrence(idx, replaceBa);
-
-            if (result == QMessageBox::Yes)
-                replaceCounter += 1;
-
-            if (result == QMessageBox::Cancel)
-                goOn = result;
-        }
+    _findBa = getContent(ui->cbFindFormat->currentIndex(), ui->cbFind->currentText());
+    const QByteArray replaceBa = getContent(ui->cbReplaceFormat->currentIndex(), ui->cbReplace->currentText());
+    if (!replacementAllowed(replaceBa)) return;
+    if (_findBa == replaceBa) {
+        QMessageBox::information(this, tr("QHexEdit"), tr("0 occurrences replaced."));
+        return;
     }
-
-    if (replaceCounter > 0)
-        QMessageBox::information(this, tr("QHexEdit"), QString(tr("%1 occurrences replaced.")).arg(replaceCounter));
+    qint64 replaceCounter = 0;
+    // Use explicit offsets, not the widget's clamped cursor at EOF/BOF.
+    // In raw mode a deletion keeps the next offset at the removed match.
+    const bool backwards = ui->cbBackwards->isChecked();
+    qint64 idx = replacementStart();
+    while (idx >= 0) {
+        const int result = replaceOccurrence(idx, replaceBa);
+        if (result == QMessageBox::Cancel) break;
+        if (result == QMessageBox::Yes) ++replaceCounter;
+        const qint64 next = backwards ? idx : idx + (result == QMessageBox::Yes ? replaceBa.size() : _findBa.size());
+        idx = findFrom(next);
+    }
+    QMessageBox::information(this, tr("QHexEdit"), tr("%1 occurrences replaced.").arg(replaceCounter));
 }
-
 
 QByteArray SearchDialog::getContent(int comboIndex, const QString &input)
 {
@@ -89,27 +110,18 @@ QByteArray SearchDialog::getContent(int comboIndex, const QString &input)
     return findBa;
 }
 
-qint64 SearchDialog::replaceOccurrence(qint64 idx, const QByteArray &replaceBa)
+int SearchDialog::replaceOccurrence(qint64 idx, const QByteArray &replaceBa)
 {
-    int result = QMessageBox::Yes;
-    if (replaceBa.length() >= 0)
-    {
-        if (ui->cbPrompt->isChecked())
-        {
-            result = QMessageBox::question(this, tr("QHexEdit"),
-                     tr("Replace occurrence?"),
-                     QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
-
-            if (result == QMessageBox::Yes)
-            {
-                _hexEdit->replace(idx, replaceBa.length(), replaceBa);
-                _hexEdit->update();
-            }
-        }
-        else
-        {
-            _hexEdit->replace(idx, _findBa.length(), replaceBa);
-        }
+    if (!replacementAllowed(replaceBa)) return QMessageBox::Cancel;
+    if (_findBa == replaceBa) return QMessageBox::No;
+    if (ui->cbPrompt->isChecked()) {
+        const int result = QMessageBox::question(this, tr("QHexEdit"),
+            tr("Replace occurrence?"), QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+        if (result != QMessageBox::Yes) return result;
     }
-    return result;
+    if (!_hexEdit->replaceMatch(idx, _findBa, replaceBa)) {
+        QMessageBox::warning(this, tr("QHexEdit"), tr("Replacement rejected or the ROM changed. No further replacements were attempted."));
+        return QMessageBox::Cancel;
+    }
+    return QMessageBox::Yes;
 }

@@ -1,22 +1,33 @@
 #include "hexedit.h"
+#include "window_fit.h"
+#include <QEvent>
+#include <QSaveFile>
+#include <QFileInfo>
+#include <QSettings>
+#include <QDebug>
+#include <QCloseEvent>
+#include <QMimeData>
+#include <QUrl>
+#include <QDir>
+#include <QSignalBlocker>
+#include <QScrollBar>
+#include <QPushButton>
+#include <utility>
 
 /*****************************************************************************/
 /* Public methods */
 /*****************************************************************************/
-HexEdit::HexEdit(FileActions::EcuCalDefStructure *ecuCalDef, QWidget *parent)
-    : QMainWindow(parent)
+HexEdit::HexEdit(const QByteArray &data, const QString &fileName, QWidget *parent)
+    : QMainWindow(parent, Qt::Window)
 {
-    setAcceptDrops( true );
+    setAcceptDrops(true);
     init();
-    setCurrentFile("");
-
-    hexEdit->setData(ecuCalDef->FullRomData);
-    // This legacy editor is a separate snapshot, not a workspace document.
-    // Require a file choice rather than silently overwrite the open source ROM.
-    setCurrentFile("");
-    setWindowTitle(tr("%1 - standalone HEX snapshot[*]").arg(ecuCalDef->FileName));
-
-    this->show();
+    hexEdit->setData(data);
+    inspector->primaryLoaded(fileName);
+    updateEditorState();
+    restoreWindowGeometry();
+    WindowFit::attach(this);
+    show();
 }
 
 /*****************************************************************************/
@@ -24,30 +35,14 @@ HexEdit::HexEdit(FileActions::EcuCalDefStructure *ecuCalDef, QWidget *parent)
 /*****************************************************************************/
 void HexEdit::closeEvent(QCloseEvent *event)
 {
-    writeSettings();
-
-    if (isModified)
-    {
-        QMessageBox msgBox;
-        msgBox.setText(tr("The file has been modified."));
-        msgBox.setInformativeText(tr("Do you want to save your changes?"));
-        msgBox.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-        msgBox.setDefaultButton(QMessageBox::Save);
-        switch (msgBox.exec()) {
-            case QMessageBox::Save:
-                save();
-                event->accept();
-                break;
-            case QMessageBox::Discard:
-                event->accept();
-                break;
-            default:
-                event->ignore();
-                break;
-        }
-    } else {
-        event->accept();
+    // Check both before closing either. A cancelled Save As keeps the editor open.
+    if (!inspector->confirmClose(0) || !inspector->confirmClose(1)) {
+        event->ignore();
+        return;
     }
+    inspector->clearTableSearchSession();
+    saveWindowGeometry();
+    event->accept();
 }
 
 
@@ -78,48 +73,52 @@ void HexEdit::about()
             tr("The QHexEdit example is a short Demo of the QHexEdit Widget."));
 }
 
-void HexEdit::dataChanged()
+
+
+void HexEdit::enableRawCopyMode()
 {
-    isModified = true;
-    setWindowModified(isModified);
+    inspector->enableRawCopyMode();
+    openAct->setText(tr("Open Raw Binary..."));
+    saveAct->setText(tr("Save Raw Copy..."));
+    saveAsAct->setText(tr("Save Raw Copy As..."));
+    updateEditorState();
+}
+
+bool HexEdit::confirmRawClose()
+{
+    return !inspector->isRawCopyMode() || (inspector->confirmClose(0) && inspector->confirmClose(1));
 }
 
 void HexEdit::open()
 {
-    QString fileName = QFileDialog::getOpenFileName(this);
-    if (!fileName.isEmpty()) {
-        loadFile(fileName);
-    }
+    const QString path = inspector->path(0);
+    const QString directory = path.isEmpty() ? calibrationDirectory : QFileInfo(path).absolutePath();
+    QString fileName = QFileDialog::getOpenFileName(this, inspector->isRawCopyMode()?tr("Open Raw Binary"):tr("Open Original ROM"), directory,
+                                                  inspector->isRawCopyMode()?tr("All files (*)"):tr("ROM files (*.bin *.hex);;All files (*)"));
+    if (!fileName.isEmpty()) loadFile(fileName);
 }
 
 void HexEdit::optionsAccepted()
 {
-    writeSettings();
-    readSettings();
+    // Preferences are shared by every HEX Editor window.
+    for (QWidget *widget : QApplication::allWidgets())
+        if (auto *editor = qobject_cast<HexEdit *>(widget)) editor->readSettings();
 }
 
 void HexEdit::findNext()
 {
+    searchDialog->setEditor(activeView());
     searchDialog->findNext();
 }
 
 bool HexEdit::save()
 {
-    if (isUntitled) {
-        return saveAs();
-    } else {
-        return saveFile(curFile);
-    }
+    return inspector->saveRom(inspector->activeSide(), false);
 }
 
 bool HexEdit::saveAs()
 {
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Save As"),
-                                                    curFile);
-    if (fileName.isEmpty())
-        return false;
-
-    return saveFile(fileName);
+    return inspector->saveRom(inspector->activeSide(), true);
 }
 
 void HexEdit::saveSelectionToReadableFile()
@@ -127,6 +126,9 @@ void HexEdit::saveSelectionToReadableFile()
     QString fileName = QFileDialog::getSaveFileName(this, tr("Save To Readable File"));
     if (!fileName.isEmpty())
     {
+        if (inspector->isRawCopyMode() && (QFileInfo::exists(fileName) || QFileInfo(fileName).isSymLink())) {
+            QMessageBox::warning(this, tr("Raw Binary Editor"), tr("Choose a new output file."));return;
+        }
         QFile file(fileName);
         if (!file.open(QFile::WriteOnly | QFile::Text)) {
             QMessageBox::warning(this, tr("QHexEdit"),
@@ -137,7 +139,7 @@ void HexEdit::saveSelectionToReadableFile()
         }
 
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        file.write(hexEdit->selectionToReadableString().toLatin1());
+        file.write(activeView()->selectionToReadableString().toLatin1());
         QApplication::restoreOverrideCursor();
 
         statusBar()->showMessage(tr("File saved"), 2000);
@@ -149,6 +151,9 @@ void HexEdit::saveToReadableFile()
     QString fileName = QFileDialog::getSaveFileName(this, tr("Save To Readable File"));
     if (!fileName.isEmpty())
     {
+        if (inspector->isRawCopyMode() && (QFileInfo::exists(fileName) || QFileInfo(fileName).isSymLink())) {
+            QMessageBox::warning(this, tr("Raw Binary Editor"), tr("Choose a new output file."));return;
+        }
         QFile file(fileName);
         if (!file.open(QFile::WriteOnly | QFile::Text)) {
             QMessageBox::warning(this, tr("QHexEdit"),
@@ -159,7 +164,7 @@ void HexEdit::saveToReadableFile()
         }
 
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        file.write(hexEdit->toReadableString().toLatin1());
+        file.write(activeView()->toReadableString().toLatin1());
         QApplication::restoreOverrideCursor();
 
         statusBar()->showMessage(tr("File saved"), 2000);
@@ -193,6 +198,7 @@ void HexEdit::showOptionsDialog()
 
 void HexEdit::showSearchDialog()
 {
+    searchDialog->setEditor(activeView());
     searchDialog->show();
 }
 
@@ -203,15 +209,23 @@ void HexEdit::init()
 {
     setAttribute(Qt::WA_DeleteOnClose);
     optionsDialog = new OptionsDialog(this);
-    connect(optionsDialog, SIGNAL(accepted()), this, SLOT(optionsAccepted()));
-    isUntitled = true;
-    isModified = false;
+    connect(optionsDialog, &QDialog::accepted, this, &HexEdit::optionsAccepted);
+    connect(optionsDialog, &OptionsDialog::previewChanged, this, [this] {
+        applyPreferences(optionsDialog->preferences());
+    });
+    connect(optionsDialog, &QDialog::rejected, this, &HexEdit::readSettings);
 
     hexEdit = new QHexEdit;
-    setCentralWidget(hexEdit);
+    inspector = new RomInspector(hexEdit, this);
+    setCentralWidget(WindowFit::scrollable(inspector));
+    connect(inspector, &RomInspector::editorStateChanged, this, &HexEdit::updateEditorState);
 
-    connect(hexEdit, SIGNAL(overwriteModeChanged(bool)), this, SLOT(setOverwriteMode(bool)));
-    connect(hexEdit, SIGNAL(dataChanged()), this, SLOT(dataChanged()));
+    for (int side=0;side<2;++side) {
+        auto *view=inspector->view(side);
+        connect(view,&QHexEdit::overwriteModeChanged,this,[this,view](bool mode){if(view==activeView())setOverwriteMode(mode);});
+        connect(view,&QHexEdit::currentAddressChanged,this,[this,view](qint64 address){if(view==activeView())setAddress(address);});
+        connect(view,&QHexEdit::currentSizeChanged,this,[this,view](qint64 size){if(view==activeView())setSize(size);});
+    }
     searchDialog = new SearchDialog(hexEdit, this);
 
     createActions();
@@ -221,13 +235,12 @@ void HexEdit::init()
 
     readSettings();
 
-    //setUnifiedTitleAndToolBarOnMac(true);
-    this->show();
+    // Show only after the initial data and file name are ready.
 }
 
 void HexEdit::createActions()
 {
-    openAct = new QAction(QIcon(":/images/open.png"), tr("&Open..."), this);
+    openAct = new QAction(QIcon(":/images/open.png"), tr("&Open Original ROM..."), this);
     openAct->setShortcuts(QKeySequence::Open);
     openAct->setStatusTip(tr("Open an existing file"));
     connect(openAct, SIGNAL(triggered()), this, SLOT(open()));
@@ -246,18 +259,24 @@ void HexEdit::createActions()
     saveReadable->setStatusTip(tr("Save document in readable form"));
     connect(saveReadable, SIGNAL(triggered()), this, SLOT(saveToReadableFile()));
 
+    saveDifferencesAct = new QAction(tr("Save ECU Differences to TXT..."), this);
+    saveDifferencesAct->setObjectName("saveEcuDifferences");
+    saveDifferencesAct->setEnabled(false);
+    connect(saveDifferencesAct, &QAction::triggered, inspector, &RomInspector::requestDifferenceExport);
+    connect(inspector, &RomInspector::comparisonChanged, saveDifferencesAct, &QAction::setEnabled);
+
     exitAct = new QAction(tr("E&xit"), this);
     exitAct->setShortcuts(QKeySequence::Quit);
-    exitAct->setStatusTip(tr("Exit the application"));
-    connect(exitAct, SIGNAL(triggered()), qApp, SLOT(closeAllWindows()));
+    exitAct->setStatusTip(tr("Close the HEX Editor"));
+    connect(exitAct, SIGNAL(triggered()), this, SLOT(close()));
 
     undoAct = new QAction(QIcon(":/images/undo.png"), tr("&Undo"), this);
     undoAct->setShortcuts(QKeySequence::Undo);
-    connect(undoAct, SIGNAL(triggered()), hexEdit, SLOT(undo()));
+    connect(undoAct, &QAction::triggered, this, [this]{if(!activeView()->isReadOnly())activeView()->undo();});
 
     redoAct = new QAction(QIcon(":/images/redo.png"), tr("&Redo"), this);
     redoAct->setShortcuts(QKeySequence::Redo);
-    connect(redoAct, SIGNAL(triggered()), hexEdit, SLOT(redo()));
+    connect(redoAct, &QAction::triggered, this, [this]{if(!activeView()->isReadOnly())activeView()->redo();});
 
     saveSelectionReadable = new QAction(tr("&Save Selection Readable..."), this);
     saveSelectionReadable->setStatusTip(tr("Save selection in readable form"));
@@ -293,6 +312,7 @@ void HexEdit::createMenus()
     fileMenu->addAction(saveAct);
     fileMenu->addAction(saveAsAct);
     fileMenu->addAction(saveReadable);
+    fileMenu->addAction(saveDifferencesAct);
     fileMenu->addSeparator();
     fileMenu->addAction(exitAct);
 
@@ -322,7 +342,6 @@ void HexEdit::createStatusBar()
     lbAddress->setFrameShadow(QFrame::Sunken);
     lbAddress->setMinimumWidth(70);
     statusBar()->addPermanentWidget(lbAddress);
-    connect(hexEdit, SIGNAL(currentAddressChanged(qint64)), this, SLOT(setAddress(qint64)));
 
     // Size Label
     lbSizeName = new QLabel();
@@ -333,7 +352,6 @@ void HexEdit::createStatusBar()
     lbSize->setFrameShadow(QFrame::Sunken);
     lbSize->setMinimumWidth(70);
     statusBar()->addPermanentWidget(lbSize);
-    connect(hexEdit, SIGNAL(currentSizeChanged(qint64)), this, SLOT(setSize(qint64)));
 
     // Overwrite Mode Label
     lbOverwriteModeName = new QLabel();
@@ -344,7 +362,7 @@ void HexEdit::createStatusBar()
     lbOverwriteMode->setFrameShadow(QFrame::Sunken);
     lbOverwriteMode->setMinimumWidth(70);
     statusBar()->addPermanentWidget(lbOverwriteMode);
-    setOverwriteMode(hexEdit->overwriteMode());
+    lbOverwriteMode->setText(tr("Overwrite"));
 
     statusBar()->showMessage(tr("Ready"), 2000);
 }
@@ -354,6 +372,8 @@ void HexEdit::createToolBars()
     fileToolBar = addToolBar(tr("File"));
     fileToolBar->addAction(openAct);
     fileToolBar->addAction(saveAct);
+    fileToolBar->addWidget(inspector->closeOriginalButton());
+    inspector->closeOriginalButton()->show();
     editToolBar = addToolBar(tr("Edit"));
     editToolBar->addAction(undoAct);
     editToolBar->addAction(redoAct);
@@ -362,91 +382,99 @@ void HexEdit::createToolBars()
 
 void HexEdit::loadFile(const QString &fileName)
 {
-    file.setFileName(fileName);
-    if (!hexEdit->setData(file)) {
-        QMessageBox::warning(this, tr("QHexEdit"),
-                             tr("Cannot read file %1:\n%2.")
-                             .arg(fileName)
-                             .arg(file.errorString()));
-        return;
+    if (inspector->openPrimaryFile(fileName)) statusBar()->showMessage(tr("File loaded"), 2000);
+}
+
+bool HexEdit::openComparison()
+{
+    return inspector->openComparison();
+}
+
+void HexEdit::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+    if (inspector && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange))
+        refreshColors();
+}
+
+void HexEdit::refreshColors()
+{
+    const QPalette colors = QApplication::palette();
+    for (int side=0; side<2; ++side) {
+        auto *view = inspector->view(side);
+        view->setHighlightingColor(preferences.color("HighlightingColor",colors));
+        view->setAddressAreaColor(preferences.color("AddressAreaColor",colors));
+        view->setSelectionColor(preferences.color("SelectionColor",colors));
+        view->setAddressFontColor(preferences.color("AddressFontColor",colors));
+        view->setAsciiAreaColor(preferences.color("AsciiAreaColor",colors));
+        view->setAsciiFontColor(preferences.color("AsciiFontColor",colors));
+        view->setBarAreaColor(preferences.color("BarAreaColor",colors));
+        view->setBarFontColor(preferences.color("BarFontColor",colors));
+        view->setHexFontColor(preferences.color("HexFontColor",colors));
+        view->viewport()->update();
     }
-    setCurrentFile(fileName);
-    statusBar()->showMessage(tr("File loaded"), 2000);
+}
+
+void HexEdit::refreshTablePalette()
+{
+    inspector->refreshTablePalette();
 }
 
 void HexEdit::readSettings()
 {
-    QSettings settings;
-    QPoint pos = settings.value("pos", QPoint(200, 200)).toPoint();
-    QSize size = settings.value("size", QSize(610, 460)).toSize();
-    move(pos);
-    resize(size);
-
-    hexEdit->setAddressArea(settings.value("AddressArea").toBool());
-    hexEdit->setAsciiArea(settings.value("AsciiArea").toBool());
-    hexEdit->setBarArea(settings.value("BarArea").toBool());
-    hexEdit->setHighlighting(settings.value("Highlighting").toBool());
-    hexEdit->setOverwriteMode(settings.value("OverwriteMode").toBool());
-    hexEdit->setReadOnly(settings.value("ReadOnly").toBool());
-
-    hexEdit->setHighlightingColor(settings.value("HighlightingColor").value<QColor>());
-    hexEdit->setAddressAreaColor(settings.value("AddressAreaColor").value<QColor>());
-    hexEdit->setSelectionColor(settings.value("SelectionColor").value<QColor>());
-    hexEdit->setFont(settings.value("WidgetFont").value<QFont>());
-    hexEdit->setAddressFontColor(settings.value("AddressFontColor").value<QColor>());
-    hexEdit->setAsciiAreaColor(settings.value("AsciiAreaColor").value<QColor>());
-    hexEdit->setAsciiFontColor(settings.value("AsciiFontColor").value<QColor>());
-    hexEdit->setBarAreaColor(settings.value("BarAreaColor").value<QColor>());
-    hexEdit->setBarFontColor(settings.value("BarFontColor").value<QColor>());
-    hexEdit->setHexFontColor(settings.value("HexFontColor").value<QColor>());
-
-    hexEdit->setAddressWidth(settings.value("AddressAreaWidth").toInt());
-    hexEdit->setBytesPerLine(settings.value("BytesPerLine").toInt());
-    hexEdit->setHexCaps(settings.value("HexCaps", true).toBool());
+    applyPreferences(HexEditorPreferences::load());
 }
 
-bool HexEdit::saveFile(const QString &fileName)
+void HexEdit::applyPreferences(const HexEditorPreferences &settings)
 {
-    QString tmpFileName = fileName + ".~tmp";
-
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    QFile file(tmpFileName);
-    bool ok = hexEdit->write(file);
-    if (QFile::exists(fileName))
-        ok = QFile::remove(fileName);
-    if (ok)
+    const bool initial = !preferencesApplied;
+    const bool geometryChanged = initial || preferences.addressArea != settings.addressArea ||
+        preferences.asciiArea != settings.asciiArea || preferences.barArea != settings.barArea ||
+        preferences.font != settings.font || preferences.addressWidth != settings.addressWidth ||
+        preferences.bytesPerLine != settings.bytesPerLine;
+    const bool tableFontChanged = initial || preferences.tableFont != settings.tableFont;
+    preferences = settings;
+    preferencesApplied = true;
+    auto *first = inspector->view(0);
+    auto *second = inspector->view(1);
+    const qint64 topByte[2] = {
+        qint64(first->verticalScrollBar()->value()) * first->bytesPerLine(),
+        qint64(second->verticalScrollBar()->value()) * second->bytesPerLine()
+    };
+    // Geometry changes are not edits. Block cursor/mode signals while applying
+    // both panels so a temporary preview cannot write settings or change maps.
     {
-        file.setFileName(tmpFileName);
-        ok = file.copy(fileName);
-        if (ok) {
-            ok = QFile::remove(tmpFileName);
-            isModified = false;
-            setWindowModified(false);
+        const QSignalBlocker blockFirst(first), blockSecond(second);
+        for (int side = 0; side < 2; ++side) {
+            auto *view = inspector->view(side);
+            if (geometryChanged) {
+                view->setAddressArea(settings.addressArea);
+                view->setAsciiArea(settings.asciiArea);
+                view->setBarArea(settings.barArea);
+                view->setFont(settings.font);
+                view->setAddressWidth(settings.addressWidth);
+                view->setDynamicBytesPerLine(false);
+                view->setBytesPerLine(settings.bytesPerLine);
+            }
+            if (view->highlighting() != settings.highlighting) view->setHighlighting(settings.highlighting);
+            if (view->overwriteMode() != settings.overwriteMode) view->setOverwriteMode(settings.overwriteMode);
+            // Read-only state also depends on the selected document layout.
+            if (view->hexCaps() != settings.hexCaps) view->setHexCaps(settings.hexCaps);
+        }
+        refreshColors();
+        if (tableFontChanged) inspector->setTableFont(settings.tableFont);
+        if (geometryChanged) {
+            inspector->refreshStyle();
+            // Restore the first visible byte, not the old row number, when columns change.
+            for (int side = 0; side < 2; ++side) {
+                auto *scroll = inspector->view(side)->verticalScrollBar();
+                const int source = inspector->synchronizesScroll() ? inspector->activeSide() : side;
+                scroll->setValue(int(qMin<qint64>(scroll->maximum(), topByte[source] / inspector->view(side)->bytesPerLine())));
+            }
         }
     }
-    QApplication::restoreOverrideCursor();
-
-    if (!ok) {
-        QMessageBox::warning(this, tr("QHexEdit"),
-                             tr("Cannot write file %1.")
-                             .arg(fileName));
-        return false;
-    }
-
-    setCurrentFile(fileName);
-    statusBar()->showMessage(tr("File saved"), 2000);
-    return true;
-}
-
-void HexEdit::setCurrentFile(const QString &fileName)
-{
-    curFile = QFileInfo(fileName).canonicalFilePath();
-    isUntitled = fileName.isEmpty();
-    setWindowModified(false);
-    if (fileName.isEmpty())
-        setWindowFilePath("QHexEdit");
-    else
-        setWindowFilePath(curFile + " - QHexEdit");
+    inspector->setReadOnlyPreference(settings.readOnly);
+    updateEditorState();
 }
 
 QString HexEdit::strippedName(const QString &fullFileName)
@@ -454,9 +482,65 @@ QString HexEdit::strippedName(const QString &fullFileName)
     return QFileInfo(fullFileName).fileName();
 }
 
-void HexEdit::writeSettings()
+void HexEdit::restoreWindowGeometry()
 {
     QSettings settings;
-    settings.setValue("pos", pos());
-    settings.setValue("size", size());
+    // QWidget geometry includes screen, position, normal size and maximized
+    // state. Old releases stored only pos/size; retain a one-time fallback.
+    if (!restoreGeometry(settings.value("HexEditor/geometry").toByteArray())) {
+        move(settings.value("pos", QPoint(200, 200)).toPoint());
+        resize(settings.value("size", QSize(1200, 650)).toSize());
+    }
+}
+
+void HexEdit::saveWindowGeometry()
+{
+    QSettings settings;
+    settings.setValue("HexEditor/geometry", saveGeometry());
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        qWarning() << "Failed to save HEX Editor geometry:" << settings.status();
+}
+
+void HexEdit::setDocuments(RomDocumentBridge bridge,quint64 initial){inspector->setDocuments(std::move(bridge),initial);}
+void HexEdit::refreshDocuments(){inspector->refreshDocuments();}
+void HexEdit::setDefinitionLoader(rom_inspector::Loader loader)
+{
+    inspector->setLoader(std::move(loader));
+}
+
+
+
+QHexEdit *HexEdit::activeView() const
+{
+    return inspector->view(inspector->activeSide());
+}
+
+void HexEdit::updateEditorState()
+{
+    const int side=inspector->activeSide();
+    const auto path=inspector->path(side);
+    auto *view=activeView();
+    const bool has=inspector->hasRom(side);
+    const bool modified=inspector->view(0)->isModified()||inspector->view(1)->isModified();
+    setWindowFilePath(path);
+    if(inspector->isRawCopyMode())
+        setWindowTitle(tr("%1[*] - Raw Binary Editor (offline copy)").arg(path.isEmpty()?tr("Untitled"):strippedName(path)));
+    else
+        setWindowTitle(tr("%1: %2[*] - HEX Editor").arg(inspector->comparing()?(side==0?tr("Original ROM"):tr("Compared ROM")):tr("ROM")).arg(path.isEmpty()?tr("Untitled"):strippedName(path)));
+    setWindowModified(modified);
+    setAddress(view->cursorPosition()/2);
+    setSize(view->dataSize());
+    lbOverwriteMode->setText(view->overwriteMode()?tr("Overwrite"):tr("Insert"));
+    searchDialog->setEditor(view);
+    if(!has)searchDialog->hide();
+    for(QAction *action:{saveAct,saveAsAct,findAct,findNextAct,saveReadable,saveSelectionReadable})action->setEnabled(has);
+    for(QAction *action:{undoAct,redoAct})action->setEnabled(has&&!view->isReadOnly());
+    optionsAct->setEnabled(true);
+}
+
+void HexEdit::setCalibrationDirectory(const QString &directory)
+{
+    calibrationDirectory=directory;
+    inspector->setCalibrationDirectory(directory);
 }

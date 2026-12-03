@@ -16,6 +16,7 @@ public:
     explicit SearchDialog(QHexEdit *hexEdit, QWidget *parent = 0);
     ~SearchDialog();
     qint64 findNext();
+    void setEditor(QHexEdit *editor) { _hexEdit=editor; }
     Ui::SearchDialog *ui;
 
 private slots:
@@ -25,7 +26,10 @@ private slots:
 
 private:
     QByteArray getContent(int comboIndex, const QString &input);
-    qint64 replaceOccurrence(qint64 idx, const QByteArray &replaceBa);
+    qint64 findFrom(qint64 from);
+    qint64 replacementStart();
+    bool replacementAllowed(const QByteArray &replaceBa);
+    int replaceOccurrence(qint64 idx, const QByteArray &replaceBa);
 
     QHexEdit *_hexEdit;
     QByteArray _findBa;
