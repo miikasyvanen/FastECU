@@ -1,5 +1,6 @@
 //#include "file_actions.h"
 #include "error_codes.h"
+#include <QTemporaryFile>
 
 #include <cstring>
 #include "rom_checksum_profile.h"
@@ -2210,8 +2211,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     QString selected_id_addr;
     bool id_is_ascii = false;
 
-    bool bStatus = false;
-
     for (int i = 0; i < configValues->flash_protocol_id.length(); i++)
     {
         if (!cal_id_family_list.contains(configValues->flash_protocol_protocol_name.at(i)))
@@ -2241,7 +2240,6 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
 
             if (filename.isEmpty()){
                 QMessageBox::information(this, tr("Calibration file"), "No file selected");
-                free(ecuCalDef);
                 return NULL;
             }
 
@@ -2257,12 +2255,24 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
             return NULL;
         }
         ecuCalDef->FullRomData = file.readAll();
+        if (file.error() != QFileDevice::NoError || ecuCalDef->FullRomData.isEmpty())
+        {
+            QMessageBox::warning(this, tr("Calibration file"), tr("Unable to read a non-empty ROM file."));
+            return nullptr;
+        }
     }
     else
     {
         QDir().mkpath(configValues->calibration_files_directory);
-        emit LOG_D("Save file to: " + configValues->calibration_files_directory + "read.bin", true, true);
-        save_subaru_rom_file(ecuCalDef, configValues->calibration_files_directory + "read.bin");
+        // Preserve the automatic raw readback backup without overwriting an earlier read.
+        QTemporaryFile backup(QDir(configValues->calibration_files_directory).filePath("read-XXXXXX.bin"));
+        if (backup.open() && backup.write(ecuCalDef->FullRomData) == ecuCalDef->FullRomData.size() && backup.flush())
+        {
+            backup.setAutoRemove(false);
+            emit LOG_D("Raw readback backup: " + backup.fileName(), true, true);
+        }
+        else
+            QMessageBox::warning(this, tr("Calibration file"), tr("Automatic readback backup failed. Save the open ROM manually."));
 
         if (filename == "")
         {
@@ -2449,8 +2459,65 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
     }
     //emit LOG_D("QByteArray size = " + ecuCalDef->FullRomData.length(), true, true);
 
+    refresh_calibration_values(ecuCalDef);
+    return ecuCalDef;
+}
+
+// A conservative overlap test for the existing linear map decoder. An invalid or
+// unrecognised layout is never skipped. The legacy WRX02 path keeps a full refresh.
+static bool rom_range_may_overlap(const QString &addressText, const QString &startText,
+                                  const QString &intervalText, quint64 count, int width,
+                                  qint64 first, qint64 end, qint64 romSize)
+{
+    if (end < 0 || first < 0 || first >= end || romSize < 0) return true;
+    bool addressOk = false, startOk = false, intervalOk = false;
+    const quint64 address = addressText.toULongLong(&addressOk, 16);
+    const quint64 start = startText.toULongLong(&startOk, 16);
+    const quint64 interval = intervalText.toULongLong(&intervalOk, 16);
+    if (!addressOk || !startOk || !intervalOk || !start || !interval || !count || width <= 0) return true;
+    const quint64 size = quint64(romSize);
+    if (address > size || quint64(width) > size - address) return true;
+    const quint64 maxCell = (size - address - width) / width;
+    if (start - 1 > maxCell || count - 1 > (maxCell - (start - 1)) / interval) return true;
+    const quint64 low = address + (start - 1) * width;
+    const quint64 high = low + (count - 1) * interval * width + width;
+    return low < quint64(end) && high > quint64(first);
+}
+
+static int rom_storage_width(const QString &type)
+{
+    if (type == "uint16" || type == "int16") return 2;
+    if (type == "uint24" || type == "int24") return 3;
+    if (type == "uint32" || type == "int32" || type == "float") return 4;
+    if (type == "uint8" || type == "int8") return 1;
+    return 0;
+}
+
+static bool rom_map_may_overlap(const FileActions::EcuCalDefStructure *cal, int i, qint64 first, qint64 end)
+{
+    if (end < 0 || cal->RomInfo.value(FileActions::FlashMethod) == "wrx02" ||
+        cal->RomInfo.value(FileActions::FlashMethod).startsWith("sub_ecu_denso_mc68hc16y5_02") ||
+        cal->TypeList.value(i) == "Switch") return true;
+    const qint64 size = cal->FullRomData.size();
+    const quint64 x = cal->XSizeList.value(i).toUInt();
+    const quint64 y = cal->YSizeList.value(i).toUInt();
+    if (cal->StorageTypeList.value(i) == "bloblist")
+        return rom_range_may_overlap(cal->AddressList.value(i), "1", "1", 1,
+                                     cal->SelectionsValueList.value(i).split(',').value(0).size() / 2, first, end, size);
+    if (rom_range_may_overlap(cal->AddressList.value(i), cal->StartPosList.value(i), cal->IntervalList.value(i),
+                              x * y, rom_storage_width(cal->StorageTypeList.value(i)), first, end, size)) return true;
+    if (x > 1 && !cal->XScaleTypeList.value(i).startsWith("Static") &&
+        rom_range_may_overlap(cal->XScaleAddressList.value(i), cal->XScaleStartPosList.value(i), cal->XScaleIntervalList.value(i),
+                              x, rom_storage_width(cal->XScaleStorageTypeList.value(i)), first, end, size)) return true;
+    return y > 1 && rom_range_may_overlap(cal->YScaleAddressList.value(i), cal->YScaleStartPosList.value(i), cal->YScaleIntervalList.value(i),
+                                          y, rom_storage_width(cal->YScaleStorageTypeList.value(i)), first, end, size);
+}
+
+void FileActions::refresh_calibration_values(EcuCalDefStructure *ecuCalDef, qint64 first, qint64 end)
+{
+    bool bStatus = false;
     int storagesize = 0;
-    QString storagetype = 0;
+    QString storagetype;
     QString mapData;
 
     uint32_t startPos = 0;
@@ -2459,6 +2526,7 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
 
     for (int i = 0; i < ecuCalDef->NameList.length(); i++)
     {
+        if (!rom_map_may_overlap(ecuCalDef, i, first, end)) continue;
         storagesize = 1;
         storagetype = ecuCalDef->StorageTypeList.at(i);
         if (storagetype == "uint16" || storagetype == "int16")
@@ -2473,6 +2541,12 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
             storagesize = ecuCalDef->SelectionsValueList.at(i).split(",").at(0).length() / 2;
             uint8_t dataByte = 0;
             uint32_t byteAddress = ecuCalDef->AddressList.at(i).toUInt(&bStatus,16);
+            if (!bStatus || byteAddress > (quint64)ecuCalDef->FullRomData.size() ||
+                (quint64)storagesize > (quint64)ecuCalDef->FullRomData.size() - byteAddress)
+            {
+                ecuCalDef->MapData.replace(i, QString());
+                continue;
+            }
             for (int k = 0; k < storagesize; k++)
             {
                 dataByte = (uint8_t)ecuCalDef->FullRomData.at(byteAddress + k);
@@ -2564,13 +2638,7 @@ FileActions::EcuCalDefStructure *FileActions::open_subaru_rom_file(FileActions::
         }
     }
 
-    if (ecuCalDef == NULL)
-    {
-        QMessageBox::warning(this, tr("Calibration file"), "Unable to find definition for selected calibration file with ECU ID: " + selected_id + ".");
-        return NULL;
-    }
-
-    return ecuCalDef;
+    // No XML, padding, protocol selection or file I/O in a view refresh.
 }
 
 FileActions::EcuCalDefStructure *FileActions::save_subaru_rom_file(FileActions::EcuCalDefStructure *ecuCalDef, QString filename)
@@ -2595,7 +2663,7 @@ FileActions::EcuCalDefStructure *FileActions::save_subaru_rom_file(FileActions::
     return 0;
 }
 
-FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef)
+FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::EcuCalDefStructure *ecuCalDef, bool abortOnCancel)
 {
     ConfigValuesStructure *configValues = &ConfigValuesStruct;
 
@@ -2628,11 +2696,13 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
         msgBox.setText("WARNING! No definition file linked to selected ROM, checksums are not calculated!\n\n"
                         "If you are sure that right protocol is selected and want to correct checksums anyway, press 'DO IT!' -button");
         QPushButton *okButton = msgBox.addButton(QMessageBox::Ok);
-        msgBox.addButton(tr("DO IT!"), QMessageBox::NoRole);
+        QPushButton *doItButton = msgBox.addButton(tr("DO IT!"), QMessageBox::NoRole);
         msgBox.exec();
 
         if (msgBox.clickedButton() == okButton)
             return ecuCalDef;
+        if (abortOnCancel && msgBox.clickedButton() != doItButton)
+            return nullptr;
     }
 
     if (configValues->flash_protocol_selected_checksum == "yes")
@@ -2813,9 +2883,11 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction(FileActions::E
         msgBox.setText("WARNING! There is no checksum module for this ROM!\
                             Be aware that if this ROM need checksum correction it must be done with another software!");
         QPushButton *cancelButton = msgBox.addButton(QMessageBox::Cancel);
-        msgBox.addButton(QMessageBox::Ok);
+        QPushButton *okButton = msgBox.addButton(QMessageBox::Ok);
         msgBox.exec();
 
+        if (abortOnCancel && msgBox.clickedButton() != okButton)
+            return nullptr;
         if (msgBox.clickedButton() == cancelButton)
         {
             emit LOG_D("Checksum calculation canceled!", true, true);

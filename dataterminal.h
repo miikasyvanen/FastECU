@@ -1,41 +1,24 @@
 #ifndef DATATERMINAL_H
 #define DATATERMINAL_H
 
-#include <QApplication>
-#include <QButtonGroup>
 #include <QByteArray>
-#include <QCoreApplication>
-#include <QDebug>
 #include <QDialog>
-#include <QGroupBox>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMainWindow>
 #include <QMessageBox>
-#include <QPushButton>
-#include <QSerialPort>
-#include <QSpacerItem>
 #include <QTextEdit>
-#include <QTime>
+#include <QSerialPort>
+#include <QList>
+#include <QString>
 #include <QTimer>
-#include <QWidget>
+#include <cstdint>
+#include "serial_port/terminal_protocol.h"
 
-#include <ui_data_terminal.h>
-
-//Forward declaration
 class SerialPortActions;
-
-QT_BEGIN_NAMESPACE
-namespace Ui
-{
-class DataTerminalWindow;
-}
-QT_END_NAMESPACE
+class QCloseEvent;
+namespace Ui { class DataTerminalWindow; }
 
 class DataTerminal : public QDialog
 {
     Q_OBJECT
-
 signals:
     void LOG_E(QString message, bool timestamp, bool linefeed);
     void LOG_W(QString message, bool timestamp, bool linefeed);
@@ -44,34 +27,56 @@ signals:
 
 public:
     explicit DataTerminal(SerialPortActions *serial, QWidget *parent = nullptr);
-    ~DataTerminal();
+    ~DataTerminal() override;
+    void reject() override;
 
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
-    uint16_t receive_timeout = 500;
-    uint16_t serial_read_extra_short_timeout = 50;
-    uint16_t serial_read_short_timeout = 200;
-    uint16_t serial_read_medium_timeout = 500;
-    uint16_t serial_read_long_timeout = 800;
-    uint16_t serial_read_extra_long_timeout = 3000;
-
-    QVBoxLayout *vBoxLayout;
-
-    uint8_t calculate_checksum(QByteArray output, bool dec_0x100);
-    QByteArray add_ssm_header(QByteArray output, uint8_t tester_id, uint8_t target_id, bool dec_0x100);
-    QString parse_message_to_hex(QByteArray received);
-    void delay(int timeout);
-
+    using Mode = terminal_protocol::Mode;
+    struct Step {
+        Step(const QByteArray &value, int delay = -1) : bytes(value), delayMs(delay) {}
+        QByteArray bytes;
+        int delayMs;
+    };
+    // Terminal temporarily owns the shared channel and restores its settings on exit.
+    struct SavedSettings {
+        bool can, iso, kwp, extended, ssmHeader, iso9141Header, kwpHeader, readBattery;
+        QString canSpeed, baud;
+        std::uint32_t canTx, canRx, isoTx, isoRx;
+        std::uint8_t start, tester, target, parity;
+    };
     SerialPortActions *serial;
     Ui::DataTerminalWindow *ui;
+    SavedSettings saved;
+    QTimer listenTimer;
+    Mode mode = Mode::Iso15765;
+    std::uint32_t tester = 0x7e0, target = 0x7e8;
+    bool connected = false, busy = false, cancelled = false, closeRequested = false;
+    bool checkedTransport = false, settingsRestored = false;
+    bool streamTransport = false, releaseFailed = false;
+    std::string streamBuffer;
+    bool previousIncomplete = false;
 
-signals:
-
-private slots:
-    void protocolTypeChanged(int);
-    void listenInterface();
-    void sendToInterface();
-
+    void modeChanged();
+    void updateControls();
+    void connectInterface();
+    void disconnectInterface();
+    void listenChanged(bool enabled);
+    void listenOnce();
+    void submit();
+    void sendFile();
+    void runSteps(const QList<Step> &steps);
+    bool exchange(const QByteArray &bytes);
+    bool readFrame(int timeout, QByteArray &frame);
+    bool parseInput(const QString &text, QByteArray &bytes) const;
+    void presetChanged(int index);
+    void saveLog();
+    void appendLog(const QString &message, char level = 'I');
+    void refreshBattery();
+    void finishBusy();
+    void restoreSettings();
+    void closeTransport();
 };
-
-#endif // DATATERMINAL_H
+#endif
