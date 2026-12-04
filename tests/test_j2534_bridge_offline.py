@@ -39,8 +39,8 @@ struct OVERLAPPED { HANDLE hEvent=nullptr; HANDLE pipe=nullptr; void *buffer=nul
 #define PIPE_WAIT 0
 #define PIPE_REJECT_REMOTE_CLIENTS 8
 #define WAIT_FAILED 0xffffffffu
-inline unsigned cancels=0,drains=0,liveEvents=0;
-inline bool failWait=false;
+extern unsigned cancels,drains,liveEvents;
+extern bool failWait;
 inline DWORD GetCurrentProcessId(){return 123;}
 
 #define INVALID_HANDLE_VALUE reinterpret_cast<HANDLE>(-1)
@@ -130,8 +130,8 @@ inline DWORD GetLastError(){return lastError;}
 inline void SetLastError(DWORD e){lastError=e;}
 inline BOOL CreatePipe(HANDLE*,HANDLE*,SECURITY_ATTRIBUTES*,DWORD){return 0;}
 inline BOOL SetHandleInformation(HANDLE,DWORD,DWORD){return 1;}
-inline FakeHandle namedServer,namedClient;
-inline bool namedOpen=false,wrongPeer=false,failClient=false;
+extern FakeHandle namedServer,namedClient;
+extern bool namedOpen,wrongPeer,failClient;
 inline HANDLE CreateNamedPipeA(const char*,DWORD access,DWORD mode,DWORD instances,DWORD,DWORD,DWORD,SECURITY_ATTRIBUTES *sa){
     assert((access&FILE_FLAG_OVERLAPPED)&&(access&FILE_FLAG_FIRST_PIPE_INSTANCE)&&(mode&PIPE_REJECT_REMOTE_CLIENTS)&&instances==1&&!sa);
     namedServer={};namedClient={};namedOpen=true;return &namedServer;
@@ -177,6 +177,10 @@ TEST = r'''
 #include "host_main.cpp"
 #undef main
 uint64_t ticks=0;DWORD lastError=0;HANDLE inputPipe=nullptr,outputPipe=nullptr;
+unsigned cancels=0,drains=0,liveEvents=0;
+bool failWait=false;
+FakeHandle namedServer,namedClient;
+bool namedOpen=false,wrongPeer=false,failClient=false;
 using namespace j2534_bridge;
 static unsigned count=0,idles=0,vendorCalls=0;
 void check(bool v){assert(v);++count;}
@@ -265,6 +269,13 @@ with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
     (tmp / 'windows.h').write_text(WINDOWS)
     (tmp / 'test.cpp').write_text(TEST)
+    # The main application uses C++11 even though the helper uses C++17.
+    # Compile the actual Windows bridge translation units at that baseline.
+    for unit in ('j2534_bridge_protocol.cpp', 'j2534_bridge_client.cpp', 'pe_bitness.cpp'):
+        subprocess.run(['g++', '-std=c++11', '-pedantic-errors', '-Wall', '-Wextra', '-Werror',
+                        '-I', str(tmp), '-I', str(BRIDGE), '-c', str(BRIDGE/unit),
+                        '-o', str(tmp/(unit + '.o'))], check=True)
+    print('3/3 Windows bridge translation units compile in C++11 (WinAPI doubles)', flush=True)
     exe = tmp / 'test'
     subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I', str(tmp), '-I', str(BRIDGE), str(tmp/'test.cpp'), str(BRIDGE/'pe_bitness.cpp'), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], cwd=tmp, check=True)
