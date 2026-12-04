@@ -103,3 +103,56 @@ QByteArray ChecksumTcuMitsuMH8104Can::calculate_checksum(QByteArray romData)
 
     return romData;
 }
+
+QByteArray ChecksumTcuMitsuMH8104Can::calculate_checksum_mh8111(QByteArray romData)
+{
+    /****************************
+     *
+     *  The MH8111 CVT TCU's kernel check (31 01 02 02 01, fn 0x222e6 in BF82408100; FastECU-RE RE_FINDINGS_CAD9006000.md 2026-12-04 cont. 2): the
+     *  MH8104 rule over 0x80000..0x17ffff - the BE32 words added up, the u16 at 0x3ffce and the five u32 at 0x3ffd0..0x3ffe3 (in the boot block,
+     *  0xff in every known image) taken off, + 0xffff - 5, = 0x5aa55aa5. Balance word 0x8000c (between the vectors at 0x80004 / 0x80008 and 0xff;
+     *  different in every calibration, read by no code but whole-block sums).
+     *
+     * *************************/
+
+    const uint32_t balance_address = 0x8000c;
+    const uint32_t target = 0x5aa55aa5;
+
+    if (romData.length() < 0x180000)
+    {
+        qDebug() << "Subaru Mitsu MH8111 CAN CVT TCU checksum: ROM shorter than 1.5 MB, not checked";
+        return romData;
+    }
+
+    auto word32 = [&romData](int i) -> uint32_t {
+        return ((uint32_t)(uint8_t)romData.at(i) << 24) + ((uint8_t)romData.at(i + 1) << 16) + ((uint8_t)romData.at(i + 2) << 8) + (uint8_t)romData.at(i + 3);
+    };
+
+    uint32_t checksum = 0;
+    for (int i = 0x80000; i < 0x180000; i += 4)
+        checksum += word32(i);
+    checksum -= ((uint8_t)romData.at(0x3ffce) << 8) + (uint8_t)romData.at(0x3ffcf);
+    for (int j = 0x3ffd0; j < 0x3ffe4; j += 4)
+        checksum -= word32(j);
+    checksum += 0xffff;
+    checksum -= 5;
+    qDebug() << QString("MH8111 checksum calculated: 0x%1").arg(checksum, 8, 16, QLatin1Char('0'));
+
+    if (checksum == target)
+    {
+        qDebug() << "Subaru Mitsu MH8111 CAN CVT TCU checksum OK";
+        return romData;
+    }
+
+    uint32_t balance = word32(balance_address) + target - checksum;
+    QByteArray balance_value_array;
+    balance_value_array.append((char)((balance >> 24) & 0xff));
+    balance_value_array.append((char)((balance >> 16) & 0xff));
+    balance_value_array.append((char)((balance >> 8) & 0xff));
+    balance_value_array.append((char)(balance & 0xff));
+    romData.replace(balance_address, balance_value_array.length(), balance_value_array);
+    qDebug() << "Subaru Mitsu MH8111 CAN CVT TCU checksum corrected";
+    QMessageBox::information(nullptr, QObject::tr("Subaru Mitsubishi MH8111 CAN CVT TCU Checksum"), "Checksums corrected");
+
+    return romData;
+}

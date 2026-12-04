@@ -2928,6 +2928,11 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction_for_protocol(
                 chksumModuleAvailable = true;
                 ecuCalDef->FullRomData = ChecksumTcuMitsuMH8104Can::calculate_checksum(ecuCalDef->FullRomData);
             }
+            else if (flashMethod.startsWith("sub_tcu_cvt_mitsu_mh8111_can"))
+            {
+                chksumModuleAvailable = true;
+                ecuCalDef->FullRomData = ChecksumTcuMitsuMH8104Can::calculate_checksum_mh8111(ecuCalDef->FullRomData);
+            }
             else
                 chksumModuleAvailable = false;
         }

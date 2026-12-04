@@ -11,6 +11,8 @@ public:
     ~ChecksumTcuMitsuMH8104Can();
 
     static QByteArray calculate_checksum(QByteArray romData);
+    // MH8111 (1.5 MB): the same kernel rule over 0x80000..0x17ffff, balance word 0x8000c
+    static QByteArray calculate_checksum_mh8111(QByteArray romData);
 
 private:
 
