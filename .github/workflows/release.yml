@@ -1,0 +1,325 @@
+name: Release builds
+
+on:
+  push:
+    tags: ['[0-9]*', 'mxe-test-*']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build mode
+        type: choice
+        required: true
+        default: Test build - no release
+        options:
+          - Test build - no release
+          - Build and create Draft release
+      version:
+        description: 'Version (optional, defaults to source version)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      mode: ${{ steps.version.outputs.mode }}
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - id: version
+        shell: bash
+        env:
+          MANUAL_MODE: ${{ inputs.mode }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 deployment/release_assets.py version)
+          requested=
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF_TYPE" == branch ]] || { echo 'Select a branch for manual builds' >&2; exit 1; }
+            case "$MANUAL_MODE" in
+              'Test build - no release') mode=test ;;
+              'Build and create Draft release') mode=release ;;
+              *) echo 'Unknown manual build mode' >&2; exit 1 ;;
+            esac
+            requested="$REQUESTED_VERSION"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == mxe-test-* ]]; then
+            mode=test
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == "$version" ]]; then
+            mode=release
+          else
+            echo "Release tag must equal software_version ($version)" >&2
+            exit 1
+          fi
+          python3 -B deployment/ci/prepare_release.py source --version="$requested" --github-output "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$mode" == release ]]; then
+            python3 -B deployment/ci/prepare_release.py preflight --repository "$GITHUB_REPOSITORY" \
+              --branch "$GITHUB_REF" --base "$GITHUB_SHA"
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: metadata
+    if: ${{ !cancelled() && needs.metadata.result == 'success' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ needs.metadata.outputs.sha }}
+      version: ${{ needs.metadata.outputs.version }}
+
+  windows:
+    name: Windows MXE (Qt ${{ matrix.qt }}, x${{ matrix.arch }})
+    needs: [metadata, checks]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && needs.checks.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        qt: ['5', '6']
+        arch: ['32', '64']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: fedora:44
+    defaults:
+      run:
+        shell: bash
+    env:
+      MXE_DIR: /home/miika/.mxe
+      QT_MAJOR: ${{ matrix.qt }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Install Fedora host dependencies
+        run: |
+          dnf -y --setopt=install_weak_deps=False install git gcc-c++ make perl python3 \
+            tar gzip bzip2 xz unzip zip findutils diffutils patch file which \
+            grep sed gawk /usr/bin/curl glibc-langpack-en libxcrypt-compat \
+            ncurses-libs openssl-libs libgomp pcre2-utf16
+          dnf clean all
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Trust checked-out workspace inside Fedora container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Prepare exact versioned source
+        env:
+          BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
+      - name: Download, verify and install published MXE SDK
+        run: time bash deployment/ci/install_mxe.sh
+      - name: Build and package Windows target (no SDK compilation)
+        run: |
+          export JOBS=$(nproc)
+          qt="$QT_MAJOR"
+          arch="$ARCH"
+          args=("qt$qt" "$arch" "$MXE_DIR")
+          if [[ "$arch" == 64 ]]; then args+=(--j2534-bridge); fi
+          echo "Building Qt $qt Windows x$arch with $JOBS jobs"
+          time bash deployment/build_windows.sh "${args[@]}"
+          python3 deployment/release_assets.py windows "$arch" --qt "$qt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-windows-qt${{ matrix.qt }}-x${{ matrix.arch }}
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-win${{ matrix.arch }}-qt${{ matrix.qt }}.zip
+          if-no-files-found: error
+
+  windows_smoke:
+    name: Windows portable startup (four packages)
+    needs: [metadata, windows]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Prepare exact versioned source
+        env:
+          BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+        run: python -B deployment/ci/prepare_release.py source --version="$env:BUILD_VERSION" --expected "$env:SOURCE_SHA"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: release-windows-*
+          path: windows-packages
+          merge-multiple: true
+      - name: Test portable packages on Windows
+        run: python deployment/ci/smoke_windows.py windows-packages
+
+  appimage:
+    needs: [metadata, checks]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && needs.checks.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      ARCH: ${{ matrix.arch }}
+      QT_VERSION: '6.9.3'
+      JOBS: '2'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Prepare exact versioned source
+        env:
+          BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
+      - name: Build native AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman uidmap fuse-overlayfs slirp4netns wget file
+          bash deployment/build_linux_appimage.sh "$ARCH"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-linux-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+
+  flatpak:
+    needs: [metadata, checks]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && needs.checks.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RELEASE_REPOSITORY: ${{ github.repository }}
+      FLATPAK_NO_FUSE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Prepare exact versioned source
+        env:
+          BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
+      - name: Build Flatpak and manifest ZIP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder zip
+          bash deployment/build_flatpak.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-flatpak
+          path: deployment/dist/FastECU-${{ needs.metadata.outputs.version }}-linux-flatpak.zip
+          if-no-files-found: error
+
+  verify:
+    needs: [metadata, windows, windows_smoke, appimage, flatpak]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && needs.windows.result == 'success' && needs.windows_smoke.result == 'success' && needs.appimage.result == 'success' && needs.flatpak.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Prepare exact versioned source
+        env:
+          BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Validate exact release set and checksums
+        run: python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 deployment/ci/generate_release_notes.py \
+            --head HEAD --github-repo "$GITHUB_REPOSITORY" \
+            --auto-previous-release --output RELEASE_NOTES.md
+          cat >> RELEASE_NOTES.md <<'NOTES'
+
+          ## Build validation
+
+          - Offline regressions and native Linux Qt tests: passed.
+          - Windows Qt 5.15.19 and Qt 6.12.0, x86 and x64: cross-compiled with the maintainer's pinned MXE SDK 1.0.0 in Fedora 44.
+          - All four Windows packages passed portable startup checks on a modern Windows runner.
+          - Linux x86_64 and aarch64 AppImages and local Flatpak build: completed.
+          - All seven release packages passed structural validation.
+          - Windows 7 compatibility, ECU hardware and full GUI acceptance require separate tests.
+          NOTES
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release_notes
+          path: RELEASE_NOTES.md
+          if-no-files-found: error
+
+  publish:
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && needs.verify.result == 'success' && needs.metadata.outputs.mode == 'release' && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.mode == 'Build and create Draft release')) }}
+    needs: [metadata, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ needs.metadata.outputs.version }}
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+      SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: true
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Prepare exact versioned source
+        env:
+          BUILD_VERSION: ${{ needs.metadata.outputs.version }}
+          SOURCE_SHA: ${{ needs.metadata.outputs.sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: release_notes
+          path: .
+      - name: Create a new draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 deployment/release_assets.py verify release-assets "$GITHUB_REPOSITORY"
+          args=(--repository "$GITHUB_REPOSITORY" --expected "$SOURCE_SHA")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            args+=(--branch "$GITHUB_REF" --base "$GITHUB_SHA")
+          fi
+          python3 -B deployment/ci/prepare_release.py publish-ready "${args[@]}"
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" release-assets/* --verify-tag --draft \
+            --title "FastECU $VERSION" --notes-file RELEASE_NOTES.md "${flags[@]}"

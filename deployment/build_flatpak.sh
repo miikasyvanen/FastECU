@@ -42,7 +42,10 @@ EOF
 
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-flatpak-builder --user --install-deps-from=flathub --force-clean \
+BUILDER_FLAGS=()
+[ "${FLATPAK_NO_FUSE:-0}" = 1 ] && BUILDER_FLAGS+=(--disable-rofiles-fuse)
+
+flatpak-builder --user --install-deps-from=flathub --force-clean "${BUILDER_FLAGS[@]}" \
     --state-dir="$B/flatpak-state" --repo="$B/flatpak-repo" "${INSTALL[@]}" \
     "$B/flatpak-build" "$LOCAL"
 
@@ -55,7 +58,15 @@ echo "Built: $BUNDLE"
 ZIPDIR="$B/flatpak-zip"
 rm -rf "$ZIPDIR" && mkdir -p "$ZIPDIR"
 sed "s/^\(        tag: \).*/\1$VERSION/" "$MANIFEST" > "$ZIPDIR/$APP_ID.yml"
-grep -q "^        tag: $VERSION$" "$ZIPDIR/$APP_ID.yml" || { echo "tag line not found in $MANIFEST" >&2; exit 1; }
+grep -Fqx "        tag: $VERSION" "$ZIPDIR/$APP_ID.yml" || { echo "tag line not found in $MANIFEST" >&2; exit 1; }
+# Release manifests from a fork must fetch that fork, not the upstream tag.
+if [[ -n "${RELEASE_REPOSITORY:-}" ]]; then
+    [[ "$RELEASE_REPOSITORY" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ ]] || {
+        echo 'Invalid RELEASE_REPOSITORY (expected owner/repo)' >&2; exit 1;
+    }
+    sed -i "s|^        url: https://github.com/.*\.git$|        url: https://github.com/$RELEASE_REPOSITORY.git|" "$ZIPDIR/$APP_ID.yml"
+    grep -Fqx "        url: https://github.com/$RELEASE_REPOSITORY.git" "$ZIPDIR/$APP_ID.yml"
+fi
 ZIP="$DIST/FastECU-$VERSION-linux-flatpak.zip"
 rm -f "$ZIP"
 (cd "$ZIPDIR" && zip -q "$ZIP" "$APP_ID.yml")
