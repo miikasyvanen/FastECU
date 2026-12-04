@@ -169,6 +169,8 @@ bool ReadFrameExactTimed(HANDLE pipe, Function expected, void *payload, std::uin
                 HANDLE pipe;
                 OVERLAPPED &operation;
                 bool active = false;
+                PendingRead(HANDLE handle, OVERLAPPED &overlapped)
+                    : pipe(handle), operation(overlapped) {}
                 ~PendingRead() {
                     if (active) {
                         CancelIoEx(pipe, &operation);
