@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: false
+        default: ''
+      version:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# Cancel superseded PR checks; keep independent release runs.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  linux-qt5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Prepare exact versioned source for release checks
+        if: inputs.source_sha != ''
+        env:
+          BUILD_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: python3 -B deployment/ci/prepare_release.py source --version="$BUILD_VERSION" --expected "$SOURCE_SHA"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential qtbase5-dev qt5-qmake \
+            libssl-dev libgl-dev python3-yaml cmake zip
+      - name: Offline regressions
+        run: |
+          python3 tests/test_j2534_bridge_offline.py
+          python3 tests/test_j2534_responsive_read.py
+          python3 tests/test_j2534_mxe_layout.py
+          python3 tests/hitachi_prewrite/run_tests.py
+          python3 tests/ecu_logger/run_tests.py
+          python3 tests/test_release_assets.py
+          python3 tests/test_generate_release_notes.py
+          python3 tests/test_ci_workflows.py
+          python3 tests/test_prepare_release.py
+      - name: Run native Qt 5 tests (no application build)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          qmake=/usr/lib/qt5/bin/qmake
+          "$qmake" -v
+          g++ --version
+          for spec in tests/user_paths_test.pro tests/ecu_logger/xml_test.pro; do
+            dir="${spec##*/}"
+            dir="${dir%.pro}"
+            mkdir -p "$RUNNER_TEMP/$dir"
+            cd "$RUNNER_TEMP/$dir"
+            "$qmake" "$GITHUB_WORKSPACE/$spec" CONFIG+=release CONFIG-=debug_and_release
+            make -j2
+            if [[ "$dir" == xml_test ]]; then ./ecu_logger_xml_test; else ./user_paths_test; fi
+          done

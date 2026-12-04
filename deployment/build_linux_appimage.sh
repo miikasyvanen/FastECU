@@ -52,7 +52,8 @@ for f in linuxdeploy*.AppImage; do
 done
 
 if [ "${REBUILD_IMAGE:-0}" = 1 ] || ! podman image exists "$IMAGE"; then
-    podman build --platform "$PLATFORM" --build-arg BASE="$BASE" --build-arg QT_VERSION="$QT_VERSION" -t "$IMAGE" \
+    podman build --platform "$PLATFORM" --build-arg TARGETARCH="${PLATFORM#linux/}" \
+        --build-arg BASE="$BASE" --build-arg QT_VERSION="$QT_VERSION" -t "$IMAGE" \
         -f "$DEPLOY/linux/Containerfile" "$DEPLOY/linux"
 fi
 

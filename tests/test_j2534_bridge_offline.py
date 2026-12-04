@@ -269,8 +269,8 @@ with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
     (tmp / 'windows.h').write_text(WINDOWS)
     (tmp / 'test.cpp').write_text(TEST)
-    # The main application uses C++11 even though the helper uses C++17.
-    # Compile the actual Windows bridge translation units at that baseline.
+    # Keep the Windows bridge sources compatible with strict C++11,
+    # independently of the application and C++17 helper build settings.
     for unit in ('j2534_bridge_protocol.cpp', 'j2534_bridge_client.cpp', 'pe_bitness.cpp'):
         subprocess.run(['g++', '-std=c++11', '-pedantic-errors', '-Wall', '-Wextra', '-Werror',
                         '-I', str(tmp), '-I', str(BRIDGE), '-c', str(BRIDGE/unit),
