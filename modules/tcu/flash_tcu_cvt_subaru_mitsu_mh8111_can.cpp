@@ -1,5 +1,6 @@
 #include "flash_tcu_cvt_subaru_mitsu_mh8111_can.h"
 #include "../read_page_check.h"
+#include "../page_write_retry.h"
 #include "serial_port_actions.h"
 
 //QT_CHARTS_USE_NAMESPACE
@@ -721,7 +722,7 @@ int FlashTcuCvtSubaruMitsuMH8111Can::reflash_block(const uint8_t *newdata, const
     start_address = fdt->fblocks[blockno].start;
     pl_len = fdt->fblocks[blockno].len;
     maxblocks = pl_len / 256;
-    end_addr = (start_address + (maxblocks * 128)) & 0xFFFFFFFF;
+    end_addr = (start_address + (maxblocks * 256)) & 0xFFFFFFFF;
     uint32_t data_len = end_addr - start_address;
 
     QString start_addr = QString("%1").arg((uint32_t)start_address,8,16,QLatin1Char('0')).toUpper();
@@ -738,9 +739,9 @@ int FlashTcuCvtSubaruMitsuMH8111Can::reflash_block(const uint8_t *newdata, const
     output.append((uint8_t)0x34);
     output.append((uint8_t)0x04);
     output.append((uint8_t)0x33);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
+    output.append((uint8_t)((start_address >> 16) & 0xFF));
+    output.append((uint8_t)((start_address >> 8) & 0xFF));
+    output.append((uint8_t)(start_address & 0xFF));
     output.append((uint8_t)((data_len >> 16) & 0xFF));
     output.append((uint8_t)((data_len >> 8) & 0xFF));
     output.append((uint8_t)(data_len & 0xFF));
@@ -787,10 +788,25 @@ int FlashTcuCvtSubaruMitsuMH8111Can::reflash_block(const uint8_t *newdata, const
         }
         data_len -= 256;
 
-        serial->write_serial_data_echo_check(output);
-        emit LOG_I("Sent: " + parse_message_to_hex(output), true, true);
-        received = serial->read_serial_data(receive_timeout);
-        
+        {
+            PageWriteRetry::Options o;
+            o.sid = 0xB6;
+            o.address = blockaddr;
+            o.answer_ms = receive_timeout;
+            o.unit = "TCU";
+            QString error = PageWriteRetry::write_page(
+                [&]() {
+                    serial->write_serial_data_echo_check(output);
+                    emit LOG_I("Sent: " + parse_message_to_hex(output), true, true);
+                },
+                [&](int ms) { return serial->read_serial_data(ms); },
+                o, [&](const QString &line) { emit LOG_W(line, true, true); });
+            if (!error.isEmpty())
+            {
+                emit LOG_E(error, true, true);
+                return STATUS_ERROR;
+            }
+        }
 
         float pleft = (float)blockctr / (float)maxblocks * 100;
         set_progressbar_value(pleft);
