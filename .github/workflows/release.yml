@@ -261,6 +261,30 @@ jobs:
             --auto-previous-release --output RELEASE_NOTES.md
           cat >> RELEASE_NOTES.md <<'NOTES'
 
+          ## Downloads
+
+          | Platform | Binary Architecture | Framework / Format |
+          | --- | --- | --- |
+          | Windows 7/10/11 (Legacy) | x86 | Qt 5.15.19 |
+          | Windows 7/10/11 (Legacy) | x64 | Qt 5.15.19 |
+          | Windows 10 (1809+)/11 | x86 | Qt 6.12.0 |
+          | Windows 10 (1809+)/11 | x64 | Qt 6.12.0 |
+          | Linux | x86_64 | AppImage |
+          | Linux | aarch64 | AppImage |
+          | Linux | x86_64 | Flatpak build manifest |
+
+          ### Compatibility Notes
+
+          - Qt 5 builds target legacy Windows compatibility.
+          - Qt 6 builds are recommended for modern Windows systems.
+          - For x86/x64 PCs, Qt 6.12 officially supports Windows 10 version 1809 or later and Windows 11 on x86_64.
+          - The x86 (32-bit) Windows architecture is not officially supported by Qt 6.12. The FastECU Qt 6 x86 build uses the MXE SDK and has passed portable startup tests on a modern 64-bit Windows runner.
+          - Both Windows x64 packages include the x86 J2534 bridge helper.
+          - Windows 7 compatibility and Qt 6 compatibility on native 32-bit Windows have not yet been verified.
+          - The Flatpak ZIP contains a build manifest, not a prebuilt Flatpak bundle. The local x86_64 build validates the manifest.
+
+          [Official Qt 6.12 supported Windows configurations](https://doc.qt.io/qt-6.12/windows.html)
+
           ## Build validation
 
           - Offline regressions and native Linux Qt tests: passed.
