@@ -135,6 +135,49 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual([name for name, job in jobs.items()
                           if job.get('permissions', {}).get('contents') == 'write'], ['publish'])
 
+    def test_release_notes_include_downloads_and_compatibility(self):
+        step = next(s for s in RELEASE['jobs']['verify']['steps']
+                    if s.get('name') == 'Generate release notes')
+        script = step['run']
+        append = script[script.index("cat >> RELEASE_NOTES.md <<'NOTES'"):]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'RELEASE_NOTES.md'
+            original = '# FastECU release notes\n\n- Existing change ([abc](https://example.invalid/commit/abc))\n'
+            path.write_text(original, encoding='utf-8')
+            result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', append],
+                                    cwd=tmp, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rendered = path.read_text(encoding='utf-8')
+
+        self.assertTrue(rendered.startswith(original))
+        self.assertEqual(rendered.count('## Downloads\n'), 1)
+        self.assertEqual(rendered.count('### Compatibility Notes\n'), 1)
+        self.assertEqual(rendered.count('## Build validation\n'), 1)
+        self.assertLess(rendered.index('## Downloads'), rendered.index('### Compatibility Notes'))
+        self.assertLess(rendered.index('### Compatibility Notes'), rendered.index('## Build validation'))
+        rows = [line for line in rendered.splitlines() if line.startswith('| ')]
+        self.assertEqual(rows, [
+            '| Platform | Binary Architecture | Framework / Format |',
+            '| --- | --- | --- |',
+            '| Windows 7/10/11 (Legacy) | x86 | Qt 5.15.19 |',
+            '| Windows 7/10/11 (Legacy) | x64 | Qt 5.15.19 |',
+            '| Windows 10 (1809+)/11 | x86 | Qt 6.12.0 |',
+            '| Windows 10 (1809+)/11 | x64 | Qt 6.12.0 |',
+            '| Linux | x86_64 | AppImage |',
+            '| Linux | aarch64 | AppImage |',
+            '| Linux | x86_64 | Flatpak build manifest |',
+        ])
+        for phrase in (
+            'Windows 10 version 1809 or later and Windows 11 on x86_64',
+            'x86 (32-bit) Windows architecture is not officially supported by Qt 6.12',
+            'portable startup tests on a modern 64-bit Windows runner',
+            'Both Windows x64 packages include the x86 J2534 bridge helper',
+            'Windows 7 compatibility and Qt 6 compatibility on native 32-bit Windows have not yet been verified',
+            'build manifest, not a prebuilt Flatpak bundle',
+            'https://doc.qt.io/qt-6.12/windows.html',
+        ):
+            self.assertIn(phrase, rendered)
+
     def test_browser_inputs_and_pinned_checkouts(self):
         inputs = RELEASE['on']['workflow_dispatch']['inputs']
         self.assertEqual(inputs['mode']['type'], 'choice')
