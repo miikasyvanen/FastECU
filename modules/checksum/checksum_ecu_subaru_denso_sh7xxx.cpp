@@ -10,7 +10,7 @@ ChecksumEcuSubaruDensoSH7xxx::~ChecksumEcuSubaruDensoSH7xxx()
 
 }
 
-QByteArray ChecksumEcuSubaruDensoSH7xxx::calculate_checksum(QByteArray romData, uint32_t checksum_area_start, uint32_t checksum_area_length, int32_t offset)
+QByteArray ChecksumEcuSubaruDensoSH7xxx::calculate_checksum(QByteArray romData, uint32_t checksum_area_start, uint32_t checksum_area_length, int32_t offset, bool quiet)
 {
     QByteArray checksum_array;
 
@@ -100,11 +100,71 @@ QByteArray ChecksumEcuSubaruDensoSH7xxx::calculate_checksum(QByteArray romData, 
     {
         romData.replace(checksum_area_start, checksum_area_length, checksum_array);
         qDebug() << "Checksums corrected";
-        QMessageBox::information(nullptr, QObject::tr("Subaru Denso SH705x Checksum"), "Checksums corrected");
+        if (!quiet)
+            QMessageBox::information(nullptr, QObject::tr("Subaru Denso SH705x Checksum"), "Checksums corrected");
     }
     //else
     //    QMessageBox::information(nullptr, QObject::tr("Subaru Denso SH705x Checksum"), "Checksums OK");
 
     return romData;
+}
+
+/*
+ * SH72531 (Denso CAN, 1.25 MB) ROMs carry two checksum tables:
+ *   table A at 0x13F500 (17 entries): A0 = 0x8000-0x13F4FF, then sub-blocks inside A0
+ *   table B at 0x13F5E8 (2 entries):  B0 = 0x8000-0x13F5E7, B1 = 0x13F600-0x13FEFF
+ * B0 covers table A itself. An edit inside one of A's sub-blocks changes two of
+ * table A's entries (A0 and the sub-block), so B0 no longer matches once table A
+ * is corrected. Table B is corrected after table A for that reason.
+ */
+QByteArray ChecksumEcuSubaruDensoSH7xxx::calculate_checksum_sh72531(QByteArray romData)
+{
+    const uint32_t table_a = 0x13F500;
+    const uint32_t table_b = 0x13F5E8;
+
+    QByteArray corrected = calculate_checksum(romData, table_a, 17 * 12, 0, true);
+    if (corrected.isEmpty())
+        return corrected;   // all checksums disabled: already reported, as before
+
+    if (sh72531_table_b_valid(corrected))
+        corrected = calculate_checksum(corrected, table_b, 2 * 12, 0, true);
+    else
+        qDebug() << "SH72531 checksum table B not found at 0x13F5E8, only table A corrected";
+
+    if (corrected != romData)
+    {
+        qDebug() << "Checksums corrected";
+        QMessageBox::information(nullptr, QObject::tr("Subaru Denso SH705x Checksum"), "Checksums corrected");
+    }
+
+    return corrected;
+}
+
+// Table B is used only when both entries look like the layout above: B0 is a
+// real range starting at or before table A and reaching past its end, and B1 is
+// either a real range inside the ROM or empty.
+bool ChecksumEcuSubaruDensoSH7xxx::sh72531_table_b_valid(const QByteArray &romData)
+{
+    const uint32_t table_a_end = 0x13F500 + 17 * 12;
+    const uint32_t table_b = 0x13F5E8;
+    const uint32_t rom_size = romData.size();
+
+    if (rom_size < table_b + 2 * 12)
+        return false;
+
+    for (int i = 0; i < 2; i++)
+    {
+        uint32_t lo = 0, hi = 0;
+        for (int j = 0; j < 4; j++)
+        {
+            lo = (lo << 8) + (uint8_t)romData.at(table_b + i * 12 + j);
+            hi = (hi << 8) + (uint8_t)romData.at(table_b + i * 12 + 4 + j);
+        }
+        if (i == 0 && !(lo != 0 && lo <= 0x13F500 && hi >= table_a_end - 1 && hi < rom_size))
+            return false;
+        if (i == 1 && !((lo == 0 && hi == 0) || (lo < hi && hi < rom_size)))
+            return false;
+    }
+    return true;
 }
 
