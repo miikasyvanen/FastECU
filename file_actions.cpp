@@ -2796,7 +2796,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction_for_protocol(
             else if (flashMethod.startsWith("sub_ecu_denso_sh72531_can"))
             {
                 chksumModuleAvailable = true;
-                ecuCalDef->FullRomData = ChecksumEcuSubaruDensoSH7xxx::calculate_checksum(ecuCalDef->FullRomData, 0x13F500, 17 * 12);
+                ecuCalDef->FullRomData = ChecksumEcuSubaruDensoSH7xxx::calculate_checksum_sh72531(ecuCalDef->FullRomData);
             }
             else if (flashMethod.startsWith("sub_ecu_denso_1n83m_4m_can"))
             {

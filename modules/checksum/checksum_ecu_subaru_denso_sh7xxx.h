@@ -11,9 +11,14 @@ public:
     ~ChecksumEcuSubaruDensoSH7xxx();
 
     //Note that offset is added to all addresses
-    static QByteArray calculate_checksum(QByteArray romData, uint32_t checksum_area_start, uint32_t checksum_area_length, int32_t offset = 0);
+    //quiet: no "Checksums corrected" message (the caller reports the result)
+    static QByteArray calculate_checksum(QByteArray romData, uint32_t checksum_area_start, uint32_t checksum_area_length, int32_t offset = 0, bool quiet = false);
+
+    //SH72531: table A at 0x13F500, then table B at 0x13F5E8, which covers table A
+    static QByteArray calculate_checksum_sh72531(QByteArray romData);
 
 private:
+    static bool sh72531_table_b_valid(const QByteArray &romData);
 
 };
 
