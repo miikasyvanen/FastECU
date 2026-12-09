@@ -386,6 +386,10 @@ int FlashEcuSubaruMitsuM32rKline::read_mem(uint32_t start_addr, uint32_t length)
         willget -= pagesize;
     }
 
+    // Pad out the un-read boot area (0x0000..0x7FFF) with 0xFF so FullRomData
+    // matches the 512 KB (0x80000) memory model and write_mem() offsets.
+    mapdata.prepend(QByteArray(0x8000, static_cast<char>(0xFF)));
+
     ecuCalDef->FullRomData = mapdata;
     set_progressbar_value(100);
 
@@ -398,6 +402,14 @@ int FlashEcuSubaruMitsuM32rKline::write_mem()
     QByteArray filedata;
 
     filedata = ecuCalDef->FullRomData;
+
+    const uint32_t expected_size = flashdevices[mcu_type_index].romsize;
+    if (!expected_size || static_cast<uint32_t>(filedata.length()) < expected_size)
+    {
+        emit LOG_E("ROM size 0x" + QString::number(filedata.length(), 16) +
+                   " is smaller than expected 0x" + QString::number(expected_size, 16) + "; write aborted.", true, true);
+        return STATUS_ERROR;
+    }
 
     QScopedArrayPointer<uint8_t> data_array(new uint8_t[filedata.length()]);
 
