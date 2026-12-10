@@ -173,7 +173,7 @@ QByteArray SerialPortActionsDirect::five_baud_init(QByteArray output)
         //emit LOG_D("Read response", true, true);
         response = read_serial_obd_data(200);
         //emit LOG_D("Five baud init response: " + parse_message_to_hex(response), true, true);
-        if ((uint8_t)response.at(1) == 0x08 && (uint8_t)response.at(2) == 0x08)
+        if (response.length() >= 3 && (uint8_t)response.at(1) == 0x08 && (uint8_t)response.at(2) == 0x08)
         {
             //delay(30);
             output.clear();
@@ -586,7 +586,7 @@ QString SerialPortActionsDirect::open_serial_port()
                 openedSerialPort = serial_port;
                 //connect(serial, SIGNAL(readyRead()), this, SLOT(ReadSerialDataSlot()), Qt::DirectConnection);
                 qRegisterMetaType<QSerialPort::SerialPortError>();
-                connect(serial, SIGNAL(errorOccurred(QSerialPort::SerialPortError)), this, SLOT(handle_error(QSerialPort::SerialPortError)));
+                connect(serial, SIGNAL(errorOccurred(QSerialPort::SerialPortError)), this, SLOT(handle_error(QSerialPort::SerialPortError)), Qt::UniqueConnection);
 
                 emit LOG_D("Serial port '" + serial_port + "' is open at baudrate " + serial_port_baudrate, true, true);
                 return openedSerialPort;
@@ -970,29 +970,32 @@ QByteArray SerialPortActionsDirect::read_serial_data(uint16_t timeout)
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
             }
             //emit LOG_D("1. Response (header): " + parse_message_to_hex(received), true, true);
-            if (is_iso14230_connection)
+            if (received.length() >= 4)
             {
-                //emit LOG_D("Read with ISO14230", true, true);
-
-                if (received.at(0) & 0x3f)
+                if (is_iso14230_connection)
                 {
-                    msglen = (received.at(0) & 0x3f); // Byte in index 3 is payload, no +1 for checksum
+                    //emit LOG_D("Read with ISO14230", true, true);
+
+                    if (received.at(0) & 0x3f)
+                    {
+                        msglen = (received.at(0) & 0x3f); // Byte in index 3 is payload, no +1 for checksum
+                    }
+                    else
+                        msglen = (uint8_t)received.at(3) + 1; // +1 for checksum
                 }
-                else
-                    msglen = received.at(3) + 1; // +1 for checksum
-            }
-            else if (!is_iso14230_connection)
-            {
-                if (received.startsWith("\xbe\xef"))
-                    msglen = ((uint8_t)received.at(2) << 8) + (uint8_t)received.at(3) + 1; // +1 for checksum
-                if (received.startsWith("\x80\xf0"))
-                    msglen = (uint8_t)received.at(3) + 1; // +1 for checksum
-            }
-            while ((uint32_t)req_bytes.length() < msglen && QTime::currentTime() < dieTime)
-            {
-                while (serial->bytesAvailable() && (uint32_t)req_bytes.length() < msglen)
-                    req_bytes.append(serial->read(1));
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                else if (!is_iso14230_connection)
+                {
+                    if (received.startsWith("\xbe\xef"))
+                        msglen = ((uint8_t)received.at(2) << 8) + (uint8_t)received.at(3) + 1; // +1 for checksum
+                    if (received.startsWith("\x80\xf0"))
+                        msglen = (uint8_t)received.at(3) + 1; // +1 for checksum
+                }
+                while ((uint32_t)req_bytes.length() < msglen && QTime::currentTime() < dieTime)
+                {
+                    while (serial->bytesAvailable() && (uint32_t)req_bytes.length() < msglen)
+                        req_bytes.append(serial->read(1));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                }
             }
             //emit LOG_D("2. Response (payload): " + parse_message_to_hex(req_bytes), true, true);
         }
