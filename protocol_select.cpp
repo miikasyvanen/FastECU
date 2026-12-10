@@ -90,7 +90,8 @@ ProtocolSelect::ProtocolSelect(FileActions::ConfigValuesStructure *configValues,
     {
         qDebug() << "Protocol changed to first item, no protocol selected previously";
         QTreeWidgetItem *item = ui->treeWidget->topLevelItem(0);
-        ui->treeWidget->setCurrentItem(item);
+        if (item)
+            ui->treeWidget->setCurrentItem(item);
     }
 
     connect(ui->treeWidget, &QTreeWidget::itemSelectionChanged, this, &ProtocolSelect::protocol_treewidget_item_selected);
@@ -107,7 +108,11 @@ ProtocolSelect::~ProtocolSelect()
 
 void ProtocolSelect::car_model_selected()
 {
-    QString protocol_name = ui->treeWidget->selectedItems().at(0)->text(0);
+    const QList<QTreeWidgetItem *> selected = ui->treeWidget->selectedItems();
+    if (selected.isEmpty())
+        return;
+
+    QString protocol_name = selected.at(0)->text(0);
     qDebug() << "Selected protocol:" << protocol_name;
 
     for (int i = 0; i < configValues->flash_protocol_id.length(); i++)
@@ -119,7 +124,7 @@ void ProtocolSelect::car_model_selected()
             configValues->flash_protocol_selected_model = configValues->flash_protocol_model.at(i);
             configValues->flash_protocol_selected_version = configValues->flash_protocol_version.at(i);
             configValues->flash_protocol_selected_protocol_name = configValues->flash_protocol_protocol_name.at(i);
-            configValues->flash_protocol_selected_description = ui->treeWidget->selectedItems().at(0)->text(1);
+            configValues->flash_protocol_selected_description = selected.at(0)->text(1);
             configValues->flash_protocol_selected_log_protocol = configValues->flash_protocol_log_protocol.at(i);
             configValues->flash_protocol_selected_mcu = configValues->flash_protocol_mcu.at(i);
             configValues->flash_protocol_selected_checksum = configValues->flash_protocol_checksum.at(i);
@@ -134,11 +139,15 @@ void ProtocolSelect::car_model_selected()
 
 void ProtocolSelect::protocol_treewidget_item_selected()
 {
-    QTreeWidgetItem *item = ui->treeWidget->selectedItems().at(0);
+    const QList<QTreeWidgetItem *> selected = ui->treeWidget->selectedItems();
+    if (selected.isEmpty())
+        return;
+
+    QTreeWidgetItem *item = selected.at(0);
     if (item)
     {
-        QTreeWidgetItem *item = ui->treeWidget->selectedItems().at(0);
         QString selected_text = item->text(0);
+        Q_UNUSED(selected_text);
 
         //ui->select_button->setEnabled(true);
 
