@@ -209,6 +209,12 @@ int SerialPortActionsDirect::fast_init(QByteArray output)
         else if (add_iso14230_header)
             output = append_iso14230_header(output);
 
+        if (output.length() > PASSTHRU_MSG_DATA_SIZE)
+        {
+            emit LOG_E("Fast init message exceeds J2534 buffer size", true, true);
+            return STATUS_ERROR;
+        }
+
         for (int i = 0; i < output.length(); i++)
         {
             InputMsg.Data[i] = (uint8_t)output.at(i);
@@ -1270,7 +1276,8 @@ int SerialPortActionsDirect::write_j2534_data(QByteArray output)
         txmsg.TxFlags = 0;
         if (protocol == CAN || protocol == ISO15765)
             txmsg.TxFlags = can_id_flag();
-        txmsg.TxFlags |= ISO15765_FRAME_PAD;
+        if (protocol == ISO15765)
+            txmsg.TxFlags |= ISO15765_FRAME_PAD;
         txmsg.Timestamp = 0;
         txmsg.DataSize = txMsgLen;
         txmsg.ExtraDataIndex = 0;
@@ -1341,14 +1348,14 @@ int SerialPortActionsDirect::send_periodic_j2534_data(QByteArray output, int tim
 
     delay(10);
 
-    emit LOG_D("Start periodic message chanID: " + QString::number(chanID) + " and msgID: " + QString::number(chanID), true, true);
+    emit LOG_D("Start periodic message chanID: " + QString::number(chanID) + " and msgID: " + QString::number(msgID), true, true);
 
     return STATUS_SUCCESS;
 }
 
 int SerialPortActionsDirect::stop_periodic_j2534_data()
 {
-    emit LOG_D("Stop periodic message chanID: " + QString::number(chanID) + " and msgID: " + QString::number(chanID), true, true);
+    emit LOG_D("Stop periodic message chanID: " + QString::number(chanID) + " and msgID: " + QString::number(msgID), true, true);
     j2534->PassThruStopPeriodicMsg(chanID, msgID);
     delay(10);
     //j2534->PassThruReadMsgs(chanID, &rxmsg, &numRxMsg, timeout);
@@ -1789,7 +1796,7 @@ int SerialPortActionsDirect::set_j2534_can(long *connectionStatus)
 
 int SerialPortActionsDirect::unset_j2534_can()
 {
-    if (j2534->PassThruDisconnect(devID))
+    if (j2534->PassThruDisconnect(chanID))
     {
         reportJ2534Error();
         return STATUS_ERROR;
