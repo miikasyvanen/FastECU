@@ -2767,7 +2767,7 @@ FileActions::EcuCalDefStructure *FileActions::checksum_correction_for_protocol(
             if (fullRomSize != flashdevices[mcu_type_index].romsize)
             {
                 QMessageBox::information(this, tr("Checksum module"), "Bad ROM size! Make sure that you have selected correct flash method!");
-                return ecuCalDef;
+                return nullptr;
             }
             /*
             * Denso ECU

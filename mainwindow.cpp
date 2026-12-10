@@ -1317,7 +1317,7 @@ int MainWindow::start_ecu_operations(QString cmd_type)
 
             if (configValues->flash_protocol_selected_checksum != "n/a")
             {
-                FileActions::EcuCalDefStructure *corrected = fileActions->checksum_correction(ecuCalDef[rom_number]);
+                FileActions::EcuCalDefStructure *corrected = fileActions->checksum_correction(ecuCalDef[rom_number], true);
                 if (corrected == NULL)
                 {
                     ecuCalDef[rom_number]->FullRomData = fullRomDataTmp;
