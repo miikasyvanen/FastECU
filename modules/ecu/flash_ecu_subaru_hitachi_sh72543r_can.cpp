@@ -1429,10 +1429,16 @@ int FlashEcuSubaruHitachiSH72543rCan::enter_kernel_session()
         emit LOG_I("Starting seed request...", true, true);
         QByteArray received = uds_request(0x7E0, QByteArray::fromHex("2701"));
         if (diagnostic_unresolved) return -1;
-        if (received.length() <= 4)
+        // 27 is answered in session 03 only: this ECU did not take the broadcast 10 03. It then stays silent, or (seen on a 2016 WRX, LF75301J,
+        // Autel adapter) refuses the seed as not supported in the session it is in (7F 27 11 / 7F 27 7F).
+        const bool not_in_session = received.length() > 6 && (uint8_t)received.at(4) == 0x7F && (uint8_t)received.at(5) == 0x27
+                && ((uint8_t)received.at(6) == 0x11 || (uint8_t)received.at(6) == 0x7F);
+        if (received.length() <= 4 || not_in_session)
         {
-            // 27 is answered in session 03 only: this ECU did not take the broadcast 10 03.
-            emit LOG_I("No answer to the seed request: requesting the extended session (10 03) directly", true, true);
+            if (not_in_session)
+                emit LOG_I("The ECU refused the seed request in its current session (" + nrc(received) + "): requesting the extended session (10 03) directly", true, true);
+            else
+                emit LOG_I("No answer to the seed request: requesting the extended session (10 03) directly", true, true);
             received = uds_request(0x7E0, QByteArray::fromHex("1003"));
             if (!positive(received, 0x50, 0x03))
             {
