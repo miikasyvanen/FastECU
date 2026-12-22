@@ -224,6 +224,7 @@ HEADERS += \
     hexedit/qhexedit/qhexedit.h \
     hexedit/searchdialog.h \
     kernelcomms.h \
+    boot_block_guard.h \
     kernelmemorymodels.h \
     logbox.h \
     mainwindow.h \

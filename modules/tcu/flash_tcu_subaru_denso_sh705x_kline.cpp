@@ -8,6 +8,7 @@
 #include "flash_tcu_subaru_denso_sh705x_kline.h"
 #include "../read_page_check.h"
 #include "serial_port_actions.h"
+#include <boot_block_guard.h>
 
 FlashTcuSubaruDensoSH705xKline::FlashTcuSubaruDensoSH705xKline(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
     : QDialog(parent)
@@ -682,6 +683,21 @@ int FlashTcuSubaruDensoSH705xKline::write_mem(bool test_write)
         }
     }
     emit LOG_I(" (total: " + QString::number(bcnt) + ")", false, true);
+    // Boot blocks (the unit's own bootloader): a write that changes them asks first (boot_block_guard.h)
+    const QString boot_blocks = boot_blocks_changed(&flashdevices[mcu_type_index], block_modified);
+    if (!boot_blocks.isEmpty())
+    {
+        emit LOG_I("Boot blocks differ: " + boot_blocks, true, true);
+        if (test_write)
+            emit LOG_I("A write will ask before it changes them", true, true);
+        else if (!confirm_boot_block_write(this, boot_blocks, test_write))
+        {
+            emit LOG_E("Write cancelled: the boot block changes were not confirmed. Nothing was erased.", true, true);
+            return STATUS_ERROR;
+        }
+        else
+            emit LOG_I("Boot block write confirmed", true, true);
+    }
 
     if (bcnt)
     {

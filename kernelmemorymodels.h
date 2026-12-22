@@ -598,4 +598,31 @@ const struct flashdev_t flashdevices[] = {
     { 0, SH_INVALID, 0, 0, 0, 0, 0, 0},
 };
 
+/*
+ * Where the Denso boot code (the unit's own bootloader) ends, for the external-kernel flashers: a write that changes a block starting
+ * below this address asks first (boot_block_guard.h). 0 = no boot area guarded.
+ * - SH7054 / SH7055 / SH7058 / SH7058d / SH7059d: the eight 4 KB blocks 0x0000-0x7FFF (the SH7054 TCU boot code was traced at
+ *   0x900-0x3500; the others are not traced yet, so the whole small-block area).
+ * - MC68HC16Y5: block 0 (0x0000-0x3FFF), the reset vector and start-up code; the boot code itself is in the TPU flash.
+ * - MC68HC16Y5_TPU: the whole TPU flash is the boot code.
+ */
+static inline uint32_t denso_boot_area_end(const struct flashdev_t *fd)
+{
+    switch (fd->mcutype)
+    {
+        case SH7054:
+        case SH7055:
+        case SH7058:
+        case SH7058d:
+        case SH7059d:
+            return 0x8000;
+        case MC68HC16Y5:
+            return 0x4000;
+        case MC68HC16Y5_TPU:
+            return 0xFFFFFFFF;
+        default:
+            return 0;
+    }
+}
+
 #endif // KERNELMEMORYMODELS_H
