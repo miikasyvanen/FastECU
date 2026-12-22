@@ -157,55 +157,27 @@ int FlashEcuSubaruDensoSH7055_02::connect_bootloader()
         return STATUS_ERROR;
     }
 
-    emit LOG_I("Checking if Kernel already running...", true, true);
-    emit LOG_I("Requesting kernel ID", true, true);
-    received.clear();
-    received = request_kernel_id();
-    if (received.length() > 4)
-    {
-        if ((uint8_t)received.at(0) != ((SUB_KERNEL_START_COMM >> 8) & 0xFF) || (uint8_t)received.at(1) != (SUB_KERNEL_START_COMM & 0xFF) || (uint8_t)received.at(4) != (SUB_KERNEL_ID | 0x40))
-        {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-        }
-        else
-        {
-            received.remove(0, 5);
-            received.remove(received.length() - 1, 1);
-            emit LOG_I("Kernel ID: " + received, true, true);
-
-            kernel_alive = true;
-            return STATUS_SUCCESS;
-        }
-    }
-    else
-    {
-        emit LOG_E("No valid response from ECU", true, true);
-    }
-
     if (cmd_type == "read")
     {
         // Read: the ECU ID from its own program (the LEC lines were open when it powered up for the first box) for the file name; the CAL ID
         // comes from the read ROM (read_mem). The boot block looks for the Line End Check pulse only at power-up with the line held
         // (FastECU-RE RE_FINDINGS_9060013300.md cont. 5), so the lines are grounded and the ignition cycled once more.
+        // No ECU ID is not an error: a kernel still running, an ECU waiting in its boot block or one whose program a failed write damaged
+        // never answers SSM, and the ignition cycle below is what gets it to the bootloader.
         serial->change_port_speed("4800");
         emit LOG_I("Requesting ECU ID", true, true);
         received = send_sid_bf_ssm_init();
-        if (received.length() <= 4)
+        if (received.length() > 12 && (uint8_t)received.at(4) == 0xFF)
         {
-            emit LOG_E("No valid response from ECU", true, true);
-            return STATUS_ERROR;
+            received.remove(0, 8);
+            received.remove(5, received.length() - 5);
+            ecu_id.clear();
+            for (int i = 0; i < received.length(); i++)
+                ecu_id.append(QString("%1").arg((uint8_t)received.at(i),2,16,QLatin1Char('0')).toUpper());
+            emit LOG_I("ECU ID: " + ecu_id, true, true);
         }
-        if ((uint8_t)received.at(4) != 0xFF)
-        {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
-            return STATUS_ERROR;
-        }
-        received.remove(0, 8);
-        received.remove(5, received.length() - 5);
-        ecu_id.clear();
-        for (int i = 0; i < received.length(); i++)
-            ecu_id.append(QString("%1").arg((uint8_t)received.at(i),2,16,QLatin1Char('0')).toUpper());
-        emit LOG_I("ECU ID: " + ecu_id, true, true);
+        else
+            emit LOG_I("No ECU ID (normal if a kernel is already running or the ECU waits in its bootloader); the file name gets the CAL ID only", true, true);
 
         serial->change_port_speed("9600");
         serial->set_lec_lines(serial->get_requestToSendDisabled(), serial->get_dataTerminalDisabled());
@@ -220,7 +192,8 @@ int FlashEcuSubaruDensoSH7055_02::connect_bootloader()
     else
     {
         // Write: no ID read. The LEC lines have been grounded since the port was opened and the unit was powered up for the
-        // "Turn ignition ON" box, so the boot block is still inside its Line End Check window (0.2 .. 9.9 s after reset).
+        // "Turn ignition ON" box, so the boot block is still inside its Line End Check window (0.2 .. 9.9 s after reset). Nothing is
+        // sent at another speed before the pulse: a kernel ID request at 62500 baud would leave a stray byte in the boot block's receiver.
         serial->change_port_speed("9600");
         serial->read_serial_data(10);
     }
@@ -268,10 +241,35 @@ int FlashEcuSubaruDensoSH7055_02::connect_bootloader()
         emit LOG_I(".", false, false);
     }
     emit LOG_I("", false, true);
+    emit LOG_I("No answer from the bootloader", true, true);
     delay(100);
-    //serial->set_lec_lines(serial->get_requestToSendDisabled(), serial->get_dataTerminalDisabled());
     received = serial->read_serial_data(100);
 
+    // A kernel left running by an earlier session (it runs until the ECU loses power, e.g. after a failed write) does not answer the
+    // bootloader request, so it is looked for last. The kernel drops the 9600 baud request bytes as receive errors and keeps listening
+    // (kernels from FastECU-kernels 40cb8a29 and later; older ones stopped receiving after an error).
+    serial->change_port_speed("62500");
+    delay(100);
+    emit LOG_I("Checking if Kernel already running...", true, true);
+    emit LOG_I("Requesting kernel ID", true, true);
+    received = request_kernel_id();
+    if (received.length() > 4)
+    {
+        if ((uint8_t)received.at(0) != ((SUB_KERNEL_START_COMM >> 8) & 0xFF) || (uint8_t)received.at(1) != (SUB_KERNEL_START_COMM & 0xFF) || (uint8_t)received.at(4) != (SUB_KERNEL_ID | 0x40))
+        {
+            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            return STATUS_ERROR;
+        }
+        received.remove(0, 5);
+        received.remove(received.length() - 1, 1);
+        emit LOG_I("Kernel ID: " + received, true, true);
+
+        kernel_alive = true;
+        return STATUS_SUCCESS;
+    }
+
+    emit LOG_E("No answer from the bootloader or a kernel. Was the ignition turned on (or off and back on) only after the port was open, "
+               "and is the Line End Check line (pin 9) connected?", true, true);
     return STATUS_ERROR;
 }
 
