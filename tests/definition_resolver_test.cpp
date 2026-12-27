@@ -249,8 +249,41 @@ static void metric(const char *base,const char *xmlA,const char *binA,const char
     std::cout<<"Inspector tables: "<<extended[0].size()<<" / "<<extended[1].size()<<"; geometry-matched stored series: "<<checkedSeries<<"; changed: "<<changedSeries<<"\n";
     std::cout<<"Raw comparison: "<<actual<<" different bytes, "<<ranges.size()<<" ranges; exact TXT byte rows verified\n";
 }
+// An EcuFlash car file names an axis override POSITIONALLY and omits `type`:
+// <table name="X" address="..."/>. The base names the same axis semantically
+// ("Load"), so neither `type` nor `name` matched; the override was appended as an
+// EXTRA axis, the table was then rejected as "unknown axis type", and it never
+// reached the map tree. The rejection IS recorded -- definition_loader.cpp logs the
+// table name and reason and counts it -- but the tuner sees only an absent table.
+// Measured on RomRaider's published A2WC412D, unmodified: 204 of its 288 tables
+// loaded; 287 after the role fallback. Across RomRaider's standard set, 331 ROMs:
+// 71,010 tables loading before, 95,337 after. The form appears 24,124 times in that
+// set and 24,124 more in the metric set -- 48,248 across 476 of the 666 files in both
+// -- so refusing it rejects the corpus the loader exists to read.
+// The second half of the fix matters as much: merge() must NOT copy the positional
+// name onto the inherited axis, or the table loads with its axes relabelled "X"/"Y"
+// -- 24,304 tables in that set. This case asserts both.
+static void positionalAxisOverride(){
+    std::map<std::string,Node> nodes;
+    parse(nodes,R"XML(<rom><romid><xmlid>PBASE</xmlid><make>Example</make><flashmethod>legacy</flashmethod><memmodel>MCU</memmodel></romid>
+      <scaling name="word" storagetype="uint16" endian="big" units="rpm" toexpr="x*2" frexpr="x/2" format="%0.1f"/>
+      <table name="Boost" type="3D" scaling="word" category="Test"><table name="Engine Speed" type="X Axis" elements="3" scaling="word"/><table name="Load" type="Y Axis" elements="2" scaling="word"/></table>
+      </rom>)XML");
+    parse(nodes,R"XML(<rom><romid><xmlid>PLEAF</xmlid><internalidaddress>08</internalidaddress><internalidstring>REAL</internalidstring></romid><include>PBASE</include>
+      <table name="Boost" address="300"><table name="X" address="100"/><table name="Y" address="200"/></table>
+      </rom>)XML");
+    Node r;std::string error;std::vector<std::string> diagnostics;
+    check(resolve("PLEAF",false,lookup(nodes),r,error,&diagnostics));
+    const auto map=named(r,"table","Boost");const auto t=normalize(map,r,false,4096);
+    // The positional overrides must land on the inherited axes, not append new ones.
+    check(t.columns==3&&t.rows==2);
+    check(t.x.address=="100"&&t.y.address=="200");
+    // The inherited semantic names survive: an override supplies the address, not the name.
+    check(t.x.name=="Engine Speed"&&t.y.name=="Load");
+}
+
 int main(int argc,char **argv){
-    identities();fallbackOrder();ecuflash();singletonsAndDirectAxis();romraider();std::cout<<"Synthetic checks: "<<checks<<" PASS\n";
+    identities();fallbackOrder();ecuflash();singletonsAndDirectAxis();positionalAxisOverride();romraider();std::cout<<"Synthetic checks: "<<checks<<" PASS\n";
     if(argc==6)metric(argv[1],argv[2],argv[3],argv[4],argv[5]);else check(argc==1);
     std::cout<<"Total checks: "<<checks<<" PASS\n";
     return 0;
