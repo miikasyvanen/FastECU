@@ -30,7 +30,24 @@ struct Node {
     std::string childText(const std::string &key) const {const auto *n=child(key);return n?n->text:std::string();}
 };
 inline bool axis(const Node &n){return n.tag=="table"&&(n.attr("type").find("Axis")!=std::string::npos);}
-inline std::string role(const Node &n){const auto t=n.attr("type");return t.find("X Axis")!=std::string::npos?"X":t.find("Y Axis")!=std::string::npos?"Y":"";}
+// An axis override's role. `type` names it when present. When it is absent, the
+// child's NAME names it: EcuFlash car files declare an axis override positionally,
+// as <table name="X" address="..."/>, and leave `type` to the base. That form is not
+// a malformed entry -- it is the format's own convention, used 48,248 times across
+// 71% of the files in RomRaider's SubaruDefs. Without this fallback such a child
+// matches no inherited axis (the base names axes semantically, "Boost Error", not
+// "Y"), so the override is appended as an EXTRA axis, the table is then rejected as
+// "unknown axis type" and does not reach the map tree. It is not silent -- the
+// rejection is recorded with the table name and reason in the loader's diagnostics
+// (definition_loader.cpp) and counted -- but a tuner sees only that the table is
+// absent from the tree, and has no reason to go looking in a log for it.
+inline std::string role(const Node &n){
+    const auto t=n.attr("type");
+    if(t.find("X Axis")!=std::string::npos)return "X";
+    if(t.find("Y Axis")!=std::string::npos)return "Y";
+    if(t.empty()){const auto name=n.attr("name");if(name=="X"||name=="Y")return name;}
+    return "";
+}
 inline bool sameChild(const Node &a,const Node &b,const std::string &parent){
     if(a.tag!=b.tag)return false;
     if(a.tag=="table"){
@@ -125,7 +142,15 @@ inline Node merge(Node inherited,const Node &child){
     if (child.staticPrefix) inherited.staticPrefix=true;
     if (!child.conflict.empty()) inherited.conflict=child.conflict;
     inherited.tag=child.tag;
-    for(const auto &a:child.attributes)inherited.attributes[a.first]=a.second;
+    for(const auto &a:child.attributes){
+        // A positional axis override supplies an ADDRESS, never a label. Its name is the
+        // slot it fills ("X"/"Y"); the base holds the real one ("Engine Speed"). Copying it
+        // over would relabel the axis in the map window, which reads Table::x.name -- on
+        // RomRaider's standard set that is 24,304 tables shown with axes named "X" and "Y".
+        if(a.first=="name" && (a.second=="X"||a.second=="Y") && child.attr("type").empty()
+           && !inherited.attr("name").empty() && inherited.attr("name")!=a.second) continue;
+        inherited.attributes[a.first]=a.second;
+    }
     if(!child.text.empty()||child.children.empty())inherited.text=child.text;
     for(const auto &tag:{std::string("data"),std::string("state"),std::string("bit")}){
         if(child.child(tag))inherited.children.erase(std::remove_if(inherited.children.begin(),inherited.children.end(),[&](const Node &n){return n.tag==tag;}),inherited.children.end());
