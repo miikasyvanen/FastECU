@@ -1,5 +1,11 @@
 #include "ecu_logger_definitions.h"
-#include <QCoreApplication>
+#include "ecu_logger_graph.h"
+#include "ecu_log_viewer.h"
+#include <QApplication>
+#include <QCheckBox>
+#include <QElapsedTimer>
+#include <QPixmap>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QFile>
 #ifdef NDEBUG
@@ -9,7 +15,8 @@
 #include <iostream>
 
 int main(int argc,char **argv) {
-    QCoreApplication app(argc,argv);
+    if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))qputenv("QT_QPA_PLATFORM","offscreen");
+    QApplication app(argc,argv);
     using namespace ecu_logger;
     QTemporaryDir directory; assert(directory.isValid());
     const QString fileName=directory.filePath("logger.xml");
@@ -64,5 +71,28 @@ int main(int argc,char **argv) {
     assert(ids.size()==3&&ids.contains("J01")&&ids.contains("E2")&&ids.contains("S01")&&!ids.contains("E99"));
     assert(savedLoggerSelection(fileName,"92045C7007","OBD").isEmpty());
     assert(savedLoggerSelection(fileName,"1122334455","SSM").isEmpty());
+    LoggerGraph graph(true);
+    graph.resize(800,500);
+    graph.reset({"RPM","Boost"});
+    graph.append({0,{800,0}});
+    auto *pause=graph.findChild<QCheckBox*>();
+    assert(pause);
+    pause->setChecked(true);
+    graph.append({0.1,{1024,0.2}});
+    assert(graph.points().size()==2&&!graph.grab().isNull());
+    pause->setChecked(false);
+    assert(!graph.grab().isNull());
+
+    EcuLogViewer viewer(directory.path(),nullptr);
+    auto *table=viewer.findChild<QTableView*>();
+    assert(table&&table->model());
+    write("Time (msec),RPM,Boost\n0,800,\n125,1024,0.2\n");
+    viewer.load(fileName);
+    QElapsedTimer timeout;timeout.start();
+    while(!table->model()->rowCount()&&timeout.elapsed()<2000)app.processEvents();
+    assert(table->model()->rowCount()==2&&table->model()->columnCount()==3);
+    assert(table->model()->index(1,0).data().toString()=="0.125");
+    assert(table->model()->index(0,2).data().toString().isEmpty());
+    std::cout<<"PASS native graph, CSV viewer and SUBUDS mappings\n";
     std::cout<<"PASS Qt XML fixture: SSM, OBD, conversions, exact ECU mappings, duplicate IDs, saved selections, wrong transport and malformed XML\n";
 }

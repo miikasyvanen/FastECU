@@ -13,6 +13,7 @@ public:
     explicit LoggerGraph(bool live,QWidget *parent=nullptr);
     void reset(const QStringList &names,ecu_logger::History points={});
     void append(ecu_logger::LogPoint point);
+    const ecu_logger::History &points() const { return data_; }
 private:
     class Canvas;
     Canvas *canvas_;

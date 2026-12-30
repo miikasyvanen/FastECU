@@ -1,5 +1,6 @@
 #include "ecu_logger_window.h"
 #include "ecu_logger_graph.h"
+#include "ecu_log_viewer.h"
 #include <QTabWidget>
 #include "serial_port_actions.h"
 #include <QCloseEvent>
@@ -40,7 +41,15 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     protocol_=new QComboBox(this);protocol_->setObjectName("loggerProtocol");tools->addWidget(new QLabel(tr("Protocol:"),this));tools->addWidget(protocol_);
     start_=new QPushButton(tr("Start"),this);stop_=new QPushButton(tr("Stop"),this);record_=new QPushButton(tr("Start file log"),this);reset_=new QPushButton(tr("Reset Data"),this);
     for(auto *button:{start_,stop_,record_,reset_})tools->addWidget(button);
-    tools->addStretch();layout->addLayout(tools);
+    tools->addStretch();
+    auto *viewer=new QPushButton(tr("Open log..."),this);
+    tools->addWidget(viewer);
+    connect(viewer,&QPushButton::clicked,this,[this]{
+        auto *window=new EcuLogViewer(datalogDirectory_,this);
+        window->show();
+        window->browse();
+    });
+    layout->addLayout(tools);
     sourceLabel_=new QLabel(this);sourceLabel_->setTextFormat(Qt::PlainText);sourceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);sourceLabel_->setWordWrap(true);layout->addWidget(sourceLabel_);
     identityLabel_=new QLabel(tr("ECU ID: -- | CAL ID: --"),this);identityLabel_->setTextFormat(Qt::PlainText);identityLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(identityLabel_);
     auto *split=new QSplitter(Qt::Horizontal,this);auto *left=new QWidget(split);auto *leftLayout=new QVBoxLayout(left);leftLayout->setContentsMargins(0,0,0,0);

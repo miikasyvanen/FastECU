@@ -1,5 +1,6 @@
 #include "ecu_logger_subuds.h"
 #include "ecu_logger_history.h"
+#include "ecu_logger_csv.h"
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -66,5 +67,19 @@ int main() {
     ChannelStats stats;
     stats.add(std::numeric_limits<double>::quiet_NaN());stats.add(-1);stats.add(3);
     check(stats.count==2&&stats.low==-1&&stats.high==3&&stats.mean==1);
+    LogReader csv;
+    check(csv.read("\xef\xbb\xbfTime (s),\"Speed, RPM\",\"A\"\"B\"\r\n")&&csv.names[1]=="A\"B");
+    check(csv.read("0.125,1200,")&&csv.points.front().seconds==0.125&&std::isnan(csv.points[0].values[1]));
+    check(!csv.read("0.100,1300,1")&&!csv.read("0.150,1300")&&!csv.read("0.150,inf,2"));
+    check(!csv.read("0.15,\"unclosed,1")&&csv.points.size()==1);
+    LogReader rr;
+    check(rr.read("Time (msec);RPM;Boost")&&rr.read("125;1234;-0,34"));
+    check(rr.points.front().seconds==0.125&&rr.points.front().values[1]==-0.34);
+    LogReader clock;
+    check(clock.read("Time\tRPM")&&clock.read("23:59:59.950\t1000")&&clock.read("00:00:00.050\t1024"));
+    check(std::abs(clock.points.back().seconds-0.1)<1e-8);
+    check(!clock.read("25:10:01.000\t50"));
+    LogReader invalidCsv;
+    check(!invalidCsv.read("Time (minutes),RPM")&&!invalidCsv.read(std::string(65537,'z')));
     std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap and CSV assertions\n";
 }

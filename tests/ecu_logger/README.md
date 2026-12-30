@@ -72,6 +72,18 @@ and mean. Full range restores the visible history. Pause graph freezes a
 snapshot while acquisition and CSV recording continue. The rolling buffer is
 limited to 120 seconds, 3000 cycles and 500000 cells. Start resets the graph.
 
+## Offline viewer
+
+Open F3 > Open log... without starting the adapter. Pick a CSV or drop a
+local file into the viewer. Graph and Samples use the same parsed rows.
+Supported time headers are FastECU `Time (s)`, RomRaider `Time (msec)`,
+`Time (ms)` and `Time` with HH:mm:ss.SSS timestamps. Clock values become
+elapsed seconds from the first row, including midnight rollover. Comma,
+semicolon and tab delimiters are accepted. Use numeric channels. Empty cells,
+`--` and `NaN` appear as gaps. Invalid rows stop import with a line number.
+Limits are 64 MiB per file, 64 KiB per record, 512 channels, 500000 rows
+and 8 million cells. The viewer reads in small batches on the event loop.
+
 ## Definition scope
 
 Generic RomRaider SSM2 parameters/switches (CAN ISO15765 and K-Line),
