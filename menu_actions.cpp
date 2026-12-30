@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "ecu_logger_window.h"
+#include "ecu_log_viewer.h"
 #include "appearance.h"
 #include "ui_mainwindow.h"
 #include "serial_port_actions.h"
@@ -20,6 +21,11 @@ void MainWindow::menu_action_triggered(QString action)
         qDebug() << action;}
     if (action == "open_calibration")
         open_calibration_file(NULL);
+    if (action == "open_log_file" || action == "ecu_open_log_file")
+    {
+        EcuLogViewer::openFile(configValues->datalog_files_directory, this);
+        return;
+    }
     if (action == "save_calibration")
         save_calibration_file();
     if (action == "save_calibration_as")

@@ -28,7 +28,20 @@ check(ids.count('open_logger') == 1, 'single logger action')
 check(len(ids) == len(set(ids)), 'unique action IDs')
 ecu = menu.find("menu[@name='Ecu']")
 check([x.get('id') for x in ecu.findall('menuitem') if x.get('id') != 'separator'] ==
-      ['open_logger', 'read_rom_from_ecu', 'test_write_rom_to_ecu', 'write_rom_to_ecu'], 'ECU menu entries')
+      ['open_logger', 'ecu_open_log_file', 'read_rom_from_ecu', 'test_write_rom_to_ecu', 'write_rom_to_ecu'], 'ECU menu entries')
+file_log = menu.find("menu[@name='File']/menuitem[@id='open_log_file']")
+ecu_log = ecu.find("menuitem[@id='ecu_open_log_file']")
+for item in (file_log, ecu_log):
+    check(item is not None and item.get('name') == 'Open Log File' and
+          item.get('checkable') == 'false', 'offline log viewer entry')
+check(file_log.get('toolbar') == 'false', 'no duplicate File toolbar button')
+toolbar = [x.get('id') for x in items if x.get('toolbar') == 'true']
+pos = toolbar.index('open_logger')
+check(toolbar[pos:pos+3] == ['open_logger', 'ecu_open_log_file', 'read_rom_from_ecu'],
+      'log viewer button between logger and ECU read')
+log_icon = ecu_log.get('icon').removeprefix(':/')
+check(file_log.get('icon') == ecu_log.get('icon') and (root / log_icon).is_file() and
+      log_icon in [x.text for x in ET.parse(root / 'icons.qrc').iter('file')], 'embedded log viewer icon')
 entry = ecu.find("menuitem[@id='open_logger']")
 check(entry.get('name') == 'Open logger' and entry.get('checkable') == 'false', 'open-only label and action state')
 check(entry.get('toolbar') == 'true' and entry.get('shortcut') == 'F3', 'single toolbar action and F3')
@@ -40,6 +53,15 @@ check(icon in [x.text for x in ET.parse(root / 'icons.qrc').iter('file')] and (r
 main, actions, header = map(read, ['mainwindow.cpp', 'menu_actions.cpp', 'mainwindow.h'])
 dispatch = method(actions, 'void MainWindow::menu_action_triggered(')
 check(re.search(r'if \(action == "open_logger"\)\s*\{\s*show_ecu_logger\(\);\s*return;\s*\}', dispatch), 'open-only dispatcher')
+route = 'if (action == "open_log_file" || action == "ecu_open_log_file")'
+check(dispatch.index('if (terminal_active || terminal_requested)') < dispatch.index(route),
+      'log file action respects main window guards')
+check(dispatch.split(route, 1)[1].split('}', 1)[0].split() ==
+      '{ EcuLogViewer::openFile(configValues->datalog_files_directory, this); return;'.split(),
+      'direct offline route without logger startup')
+open_log = method(read('ecu_log_viewer.cpp'), 'void EcuLogViewer::openFile(')
+check(open_log.index('&QFileDialog::fileSelected') < open_log.index('new EcuLogViewer(') <
+      open_log.index('viewer->load(path)'), 'only create a viewer after choosing a file')
 check(not any('"'+x+'"' in dispatch for x in retired), 'no hidden retired dispatch')
 check(dispatch.index('if (documentDialogActive || workspaceClosing)') < dispatch.index('action == "open_logger"'), 'workspace guard')
 check(dispatch.index('if (terminal_active || terminal_requested)') < dispatch.index('action == "open_logger"'), 'terminal guard')

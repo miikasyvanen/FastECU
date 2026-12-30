@@ -75,12 +75,30 @@ EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent)
     connect(timer_,&QTimer::timeout,this,&EcuLogViewer::readChunk);
 }
 
-void EcuLogViewer::browse()
+static QFileDialog *logFileDialog(const QString &directory,QWidget *parent)
 {
-    auto *dialog=new QFileDialog(this,tr("Open log"),directory_,tr("CSV files (*.csv *.CSV)"));
+    auto *dialog=new QFileDialog(parent,EcuLogViewer::tr("Open Log File"),directory,
+                                 EcuLogViewer::tr("CSV files (*.csv *.CSV)"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setFileMode(QFileDialog::ExistingFile);
     dialog->setWindowModality(Qt::NonModal);
+    return dialog;
+}
+
+void EcuLogViewer::openFile(const QString &directory,QWidget *parent)
+{
+    auto *dialog=logFileDialog(directory,parent);
+    connect(dialog,&QFileDialog::fileSelected,parent,[parent](const QString &path){
+        auto *viewer=new EcuLogViewer(QFileInfo(path).absolutePath(),parent);
+        viewer->show();
+        viewer->load(path);
+    });
+    dialog->show();
+}
+
+void EcuLogViewer::browse()
+{
+    auto *dialog=logFileDialog(directory_,this);
     connect(dialog,&QFileDialog::fileSelected,this,&EcuLogViewer::load);
     dialog->show();
 }

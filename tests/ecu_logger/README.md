@@ -74,7 +74,11 @@ limited to 120 seconds, 3000 cycles and 500000 cells. Start resets the graph.
 
 ## Offline viewer
 
-Open F3 > Open log... without starting the adapter. Pick a CSV or drop a
+Choose File > Open Log File, Ecu > Open Log File, or the folder with a graph
+between Open logger and Read from ecu on the toolbar. All three open a CSV
+picker in the configured datalog directory without starting the ECU Logger
+or acquiring the adapter. Cancel leaves the workspace unchanged.
+F3 > Open log... also remains available. Pick a CSV or drop a
 local file into the viewer. Graph and Samples use the same parsed rows.
 subaruEdit SSM CSV files with a trailing comma on every line and a numeric
 `Time` column are read as elapsed milliseconds. The final separator does
@@ -123,7 +127,8 @@ and existing adapter-ownership guards remain unchanged.
 
 The default embedded menu is used without profile changes. If you explicitly
 launch with `--external-resources` and a custom `config/menu.cfg`, update that
-catalog to the new action ID `open_logger` and remove the retired logger action
+catalog to include `open_logger`, `open_log_file` (File, toolbar off) and
+`ecu_open_log_file` (Ecu, toolbar on). Remove the retired logger action
 IDs. The existing strict catalog validation rejects stale IDs; the application
 will not silently overwrite your custom menu.
 
