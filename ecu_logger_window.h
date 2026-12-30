@@ -55,7 +55,7 @@ private:
     SerialPortActions *serial_;
     std::function<QString()> acquireGuard_;
     QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
-    QString logTablesFile_,cvn_,lastCanReason_;
+    QString logTablesFile_,cvn_,vin_,lastCanReason_;
     QPlainTextEdit *console_;
     QElapsedTimer lastCanWarning_;
     int suppressedWarnings_=0;
@@ -63,7 +63,7 @@ private:
     void logEvent(const QString &message);
     void logStart();
     void logCanProblem(const QString &reason,const ecu_logger::Bytes &payload);
-    bool readCalibration(QString &error);
+    bool readVehicleInfo(QString &error);
     QStringList sources_;
     QVector<QDateTime> modified_;
     unsigned revision_=0;
@@ -77,7 +77,8 @@ private:
     ecu_logger::Bytes rx_;
     int cursor_=0;
     bool awaiting_=false,pending_=false,skipCsvCycle_=false,stopRequested_=false;
-    int requestSid_=0,expected_=0,expectedPid_=-1;
+    int requestSid_=0,expected_=0,expectedPid_=-1,expectedDidLow_=-1;
+    std::uint32_t requestRx_=0;
     QElapsedTimer requestClock_;
     bool owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,selectionEdited_=false;
     QComboBox *protocol_,*sort_;
@@ -127,11 +128,11 @@ private:
     void pollOne();
     bool stopRecording(bool writeFailed=false);
     void appendCsvRow();
-    bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error);
+    bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error,bool obdPair=false);
     Reply receiveStep(ecu_logger::Bytes &response,QString &error);
     ecu_logger::Bytes valueRequest(int row) const;
     bool convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
-    Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error);
+    Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,bool obdPair=false);
     void updateAvailability();
     void clearIdentity();
     bool initializeEcu(QString &error);

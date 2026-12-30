@@ -1132,6 +1132,18 @@ QByteArray SerialPortActionsDirect::write_serial_data_echo_check(QByteArray outp
     return STATUS_SUCCESS;
 }
 
+// Optional 11-bit ISO15765 route. Never clear or replace the active logger filter.
+bool SerialPortActionsDirect::add_iso15765_filter_checked(uint32_t tx, uint32_t rx)
+{
+    if (!is_serial_port_open() || !use_openport2_adapter || !J2534_open_ok || !J2534_connect_ok ||
+        j2534_read_active || !is_iso15765_connection || protocol != ISO15765 || is_29_bit_id ||
+        tx > 0x7ff || rx > 0x7ff || tx == rx)
+        return false;
+    if (iso15765_flow_filters.contains(rx))
+        return iso15765_flow_filters.value(rx) == tx;
+    return iso15765_flow_filters.size() < 10 && start_iso15765_flow_filter(tx, rx) == STATUS_SUCCESS;
+}
+
 // One prepared frame per checked send. No implicit transport header or retry.
 bool SerialPortActionsDirect::write_serial_frame_checked(const QByteArray &frame)
 {

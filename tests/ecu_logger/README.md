@@ -12,8 +12,9 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    Ecu > Open logger (F3) opens or raises the window without acquiring the port.
    Select SSM, OBD or SUBUDS from the loaded XML and choose parameters and units.
 3. Start acquires the free local interface, initializes the ECU, filters the
-   definitions and automatically starts reading. SSM CAN obtains the ECU ID
-   and CAL ID; K-Line SSM2 obtains the ECU ID. OBD checks supported PID bitmaps.
+   definitions and automatically starts reading. SSM CAN and SUBUDS request
+   ECU ID, CAL ID, CVN and VIN. K-Line SSM2 obtains the ECU ID only.
+   OBD checks supported PID bitmaps.
    Exact SSM ecuparams mappings, advertised capability bits and saved legacy
    selections are honored. Generic XML-only candidates are identified as such.
    Start refuses an adapter owned by another operation without resetting it.
@@ -61,7 +62,10 @@ The CSV viewer's file and sample limits also apply when reopening exports.
 
 The Console tab keeps the last 2,000 lines in memory, including across Stop
 and Retry. Copy selected text with Ctrl+C. Each successful polling start
-records local time, logger type, CAL ID, ECU ID and CVN. When automatic
+records local time, logger type, CAL ID, ECU ID and CVN. The SSM and SUBUDS
+console also shows the VIN or "not available". The full VIN is visible
+to anyone viewing or copying the console. It is omitted from logger CSV
+files, profiles and CAN warning payloads. When automatic
 recording is disabled the console explicitly reports that file logging is off.
 
 Start file log and End file log are independent of polling. The console
@@ -69,13 +73,22 @@ reports the saved CSV path only after successful finalization, including
 when Stop or a polling fault closes the CSV. Save session reports its own
 path. Console messages are not inserted into CSV files.
 
-On CAN, Mode 09 PID 04 returns calibration identifiers and PID 06 returns
-four-byte verification numbers displayed as eight hexadecimal digits per
-record. SUBUDS on 7E0/7E8 requests them before entering the extended
-session. No Mode 09 lookup is made on 7A2/7AA or K-Line. The logger
-never substitutes a ROM ID or data from a different endpoint. A missing
-optional response is shown as unavailable. A failed transport, unresolved
-Response Pending or invalid mandatory SSM handshake blocks polling.
+SSM CAN reads ECU ID using AA. SUBUDS enters session 10 03 and reads
+ECU ID using 22 F1 82. Both use the selected XML route for these requests
+and for polling. Only that ECU ID selects ECU-specific parameter mappings.
+
+Before polling, SSM CAN and SUBUDS request CAL ID (09 04), CVN (09 06)
+and VIN (09 02) via 7E0/7E8. For SUBUDS these requests precede 10 03.
+A CVN is displayed as eight hexadecimal digits per four-byte record.
+A VIN must contain 17 valid characters. On missing values, SUBUDS also
+tries 22 F1 94 for RH850 CAL ID and 22 F1 90 for VIN on the OBD pair.
+
+When logging on 7A2/7AA, the logger adds a second ISO15765 flow control
+filter for 7E0/7E8. If the adapter refuses it, the console reports this
+and startup proceeds on the original route without the OBD fields.
+A missing optional reply leaves that field unavailable. Transport errors,
+unresolved Response Pending and a failed mandatory SSM handshake block
+polling. K-Line uses the original SSM2 BF handshake without CAN requests.
 
 Unexpected CAN replies include the expected receive ID, request service
 and up to 24 bytes of the response. For frames outside the configured

@@ -73,6 +73,7 @@ struct DriverMap : std::map<QString,QString> {
 constexpr long STATUS_NOERROR=0,STATUS_SUCCESS=0,STATUS_ERROR=1;
 constexpr long ERR_INVALID_DEVICE_ID=0x1a,ERR_DEVICE_IN_USE=0x0e,ERR_CHANNEL_IN_USE=0x14,ERR_DEVICE_NOT_CONNECTED=8,ERR_FAILED=7,ERR_TIMEOUT=9,ERR_BUFFER_EMPTY=16;
 constexpr unsigned CAN=5,ISO15765=6,ISO9141=3,ISO14230=4,DSTI_ISO9141=0x8001;
+constexpr unsigned FLOW_CONTROL_FILTER=3;
 constexpr unsigned CAN_29BIT_ID=0x100,ISO9141_NO_CHECKSUM=0x200,CAN_ID_BOTH=0x800,ISO9141_K_LINE_ONLY=0x1000,ISO15765_FRAME_PAD=0x40;
 constexpr unsigned TX_MSG_TYPE=1,START_OF_MESSAGE=2,RX_BREAK=4,TX_DONE=8,ISO15765_PADDING_ERROR=16;
 constexpr int PASSTHRU_MSG_DATA_SIZE=4128;
@@ -101,6 +102,14 @@ struct J2534 {
     bool stopBridgeAndConfirm(){if(f.exited)f.device=f.channel=false;return f.exited;}
     bool init(){f.calls.push_back("load");return f.load;}
     bool is_serial_port_open()const{return J2534_init_ok;}
+    long PassThruStartMsgFilter(unsigned long channel,unsigned kind,PASSTHRU_MSG *mask,PASSTHRU_MSG *pattern,PASSTHRU_MSG *flow,unsigned long *id){
+        assert(f.channel&&channel==73&&kind==FLOW_CONTROL_FILTER);
+        assert(mask->ProtocolID==ISO15765&&mask->DataSize==4&&pattern->DataSize==4&&flow->DataSize==4);
+        assert(!memcmp(mask->Data,"\xff\xff\xff\xff",4)&&!memcmp(pattern->Data,"\0\0\x07\xe8",4));
+        assert(!memcmp(flow->Data,"\0\0\x07\xe0",4)&&flow->TxFlags==ISO15765_FRAME_PAD);
+        f.calls.push_back("extraFilter");if(f.filters!=STATUS_SUCCESS)return ERR_FAILED;
+        *id=1;return 0;
+    }
     long PassThruOpen(const void*,unsigned long *id){
         f.calls.push_back("open");if(f.openStatus)return f.openStatus;
         assert(!f.device);f.device=true;*id=41;return 0;
@@ -160,7 +169,14 @@ struct SerialPortActionsDirect {
     bool J2534_init_ok=false,J2534_is_denso_dsti=false,J2534_get_version_ok=false,J2534_timing_ok=false,J2534_filters_ok=false;
     bool is_can_connection=false,is_iso15765_connection=true,is_iso14230_connection=false,use_openport2_adapter=false;
     unsigned serial_port_parity=0,protocol=ISO9141,flags=0;unsigned long devID=0,chanID=0,baudrate=0;
-    bool extended=false;
+    bool extended=false,is_29_bit_id=false;
+    struct Filters:std::map<uint32_t,uint32_t>{
+        bool contains(uint32_t k)const{return count(k)!=0;}
+        uint32_t value(uint32_t k)const{return at(k);}
+        void insert(uint32_t k,uint32_t v){(*this)[k]=v;}
+    }iso15765_flow_filters;
+    int start_iso15765_flow_filter(uint32_t,uint32_t);
+    bool add_iso15765_filter_checked(uint32_t,uint32_t);
     bool j2534_read_active=false; // also support the independent #170 guard when merged
     ~SerialPortActionsDirect(){delete j2534;}
     bool is_serial_port_open(){return serial->isOpen()||(J2534_init_ok&&j2534->is_serial_port_open());}
@@ -188,6 +204,8 @@ struct SerialPortActionsDirect {
 # No generic raw-driver interface is duplicated in the test. The complete
 # production connection methods, including status forwarding, are compiled.
 methods = [
+    'int SerialPortActionsDirect::start_iso15765_flow_filter(',
+    'bool SerialPortActionsDirect::add_iso15765_filter_checked(',
     'QString SerialPortActionsDirect::checked_open_error(',
     'bool SerialPortActionsDirect::open_serial_port_checked(',
     'bool SerialPortActionsDirect::release_serial_port_checked(',
@@ -203,6 +221,23 @@ cases = r'''
 int main(){
  int count=0;
  auto test=[&](const char *name,void(*fn)()){f=Fixture();fn();++count;std::cout<<name<<" PASS\n";};
+ test("OBD flow filter is additive and idempotent",[]{
+    SerialPortActionsDirect s;QString e;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));
+    assert(s.open_serial_port_checked(e));s.iso15765_flow_filters.insert(0x7aa,0x7a2);
+    assert(s.add_iso15765_filter_checked(0x7e0,0x7e8)&&s.add_iso15765_filter_checked(0x7e0,0x7e8));
+    assert(!s.add_iso15765_filter_checked(0x7e0,0x7aa)&&s.iso15765_flow_filters.value(0x7aa)==0x7a2);
+    assert(s.iso15765_flow_filters.size()==2&&f.n("extraFilter")==1&&s.release_serial_port_checked());
+ });
+ test("Filter rejection preserves main channel",[]{
+    SerialPortActionsDirect s;QString e;assert(s.open_serial_port_checked(e));
+    s.iso15765_flow_filters.insert(0x7aa,0x7a2);f.filters=STATUS_ERROR;
+    assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8)&&s.iso15765_flow_filters.size()==1);
+    assert(f.n("extraFilter")==1&&f.n("report")==1&&s.is_serial_port_open());
+    s.is_29_bit_id=true;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));
+    s.is_29_bit_id=false;s.j2534_read_active=true;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));
+    s.j2534_read_active=false;s.is_iso15765_connection=false;
+    assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8)&&f.n("extraFilter")==1&&s.release_serial_port_checked());
+ });
  test("No adapter selected", []{SerialPortActionsDirect s;QString e;s.serial_port_list.clear();assert(!s.open_serial_port_checked(e)&&f.calls.empty());});
  test("Existing local session not reset", []{SerialPortActionsDirect s;QString e;s.device.opened=true;assert(!s.open_serial_port_checked(e)&&f.calls.empty());});
  test("DLL path validation", []{SerialPortActionsDirect s;QString e;s.installed_drivers["OpenPort"]=string(256,'a');assert(!s.open_serial_port_checked(e)&&f.calls.empty());});

@@ -147,7 +147,7 @@ int main(int argc,char **argv){
                 const auto text=console->toPlainText();
                 assert(text.contains("Logger type: SUBUDS / SH725XX"));
                 assert(text.contains("CAL ID: LF9B200U")&&text.contains("ECU ID: 92045C7007"));
-                assert(text.contains("CVN: 0123ABCD"));
+                assert(text.contains("CVN: 0123ABCD")&&text.contains("VIN: TESTABC1234567890"));
                 button(w,"Start file log")->click();
                 wait([&]{return adapter.batches>=2;});
                 button(w,"End file log")->click();
@@ -155,7 +155,46 @@ int main(int argc,char **argv){
                 assert(console->toPlainText().contains("End write log file"));
                 assert(console->toPlainText().contains("Save log file: "));
                 button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+                const int before=adapter.batches;
+                protocol->setCurrentIndex(2);
+                button(w,"Select All")->click();
+                console->clear();
+                button(w,"Start")->click();
+                assert(w.polling()&&adapter.extraFilters==1);
+                const auto alternate=console->toPlainText();
+                assert(alternate.contains("CAL ID: LF9B200U")&&alternate.contains("ECU ID: 92045C7007"));
+                assert(alternate.contains("CVN: 0123ABCD")&&alternate.contains("VIN: TESTABC1234567890"));
+                wait([&]{return adapter.batches>before;});
+                button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
             }
+        }
+    }
+    {
+        for(const auto &name:QDir(tmp.path()).entryList({"*.csv"})){
+            QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
+            assert(!csv.readAll().contains("TESTABC1234567890"));
+        }
+        QFile ssm(tmp.filePath("ssm.xml"));assert(ssm.open(QIODevice::WriteOnly));
+        ssm.write(R"xml(<logger><protocols><protocol id="SSM">
+          <transports><transport id="iso15765"><module id="ecu"/></transport></transports>
+          <parameters><parameter id="rpm" name="Speed"><address length="2">0x0E</address>
+          <conversions><conversion units="rpm" expr="x/4"/></conversions>
+          </parameter></parameters></protocol></protocols></logger>)xml");
+        ssm.close();
+        EcuLoggerWindow w(&adapter);w.setAcquireGuard([]{return QString();});
+        w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
+        for(bool bad:{false,true}){
+            adapter.badVin=bad;console->clear();const int before=adapter.reads;
+            button(w,"Start")->click();assert(w.polling());
+            const auto text=console->toPlainText();
+            assert(text.contains("ECU ID: 92045C7007")&&text.contains("CVN: 0123ABCD")&&text.contains("CAL ID: LF9B200U"));
+            if(bad){
+                assert(text.contains("VIN: not available")&&text.contains("Invalid VIN response"));
+                assert(!text.contains("TESTABC")&&!text.contains("54 45 53 54"));
+            }else assert(text.contains("VIN: TESTABC1234567890"));
+            wait([&]{return adapter.reads>before;});
+            button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         }
     }
     {
@@ -183,7 +222,7 @@ int main(int argc,char **argv){
         assert(history.startSave(tmp.filePath("fresh.csv"))&&history.saveChunk());
         QFile fresh(tmp.filePath("fresh.csv"));assert(fresh.open(QIODevice::ReadOnly));
         csv=fresh.readAll();assert(csv.count('\n')==2&&csv.endsWith(",10\n"));
-        std::cout<<"PASS logger console, calibration IDs, CVN, CAN warnings and CSV paths\n";
+        std::cout<<"PASS logger console, calibration IDs, CVN, VIN, CAN warnings and CSV paths\n";
         std::cout<<"PASS isolated SUBUDS endpoints, 20000 x 98 snapshot, continued polling and session reset\n";
     }
     std::cout<<"PASS native logger UI, settings, auto recording, retry and full session CSV (mock adapter)\n";

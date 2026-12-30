@@ -198,6 +198,7 @@ public:
     bool open_serial_port_checked(QString &error);
     bool release_serial_port_checked();
     // Checked direct-transport I/O of already framed bytes; no implicit logging or battery poll.
+    bool add_iso15765_filter_checked(uint32_t tx, uint32_t rx);
     bool write_serial_frame_checked(const QByteArray &frame);
     bool read_serial_frame_checked(uint16_t timeout, QByteArray &frame);
 

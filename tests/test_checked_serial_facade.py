@@ -8,7 +8,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'serial_port/serial_port_actions.cpp').read_text(encoding='latin1')
-methods = ('open_serial_port_checked', 'release_serial_port_checked',
+methods = ('add_iso15765_filter_checked', 'open_serial_port_checked', 'release_serial_port_checked',
            'write_serial_frame_checked', 'read_serial_frame_checked')
 
 def extract(name):
@@ -39,6 +39,7 @@ struct Direct {
     bool *busy=nullptr;
     std::function<void()> during;
     void check(){assert(*busy);if(during){auto callback=std::move(during);callback();}}
+    bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){check();return tx==0x7e0&&rx==0x7e8&&ioOk;}
     bool open_serial_port_checked(QString &error){++opens;check();if(!openOk){error="busy";return false;}return open=true;}
     bool release_serial_port_checked(){++releases;check();if(releaseOk)open=false;return releaseOk;}
     bool write_serial_frame_checked(const QByteArray &frame){++writes;check();assert(!frame.empty());return ioOk;}
@@ -51,6 +52,7 @@ struct SerialPortActions {
     bool isDirectConnection(){return local;}
     bool is_serial_port_open(){return direct.open;}
     void set_comm_busy(bool v){is_comm_busy=v;}
+    bool add_iso15765_filter_checked(uint32_t,uint32_t);
     bool open_serial_port_checked(QString &);
     bool release_serial_port_checked();
     bool write_serial_frame_checked(const QByteArray &);
@@ -61,6 +63,13 @@ cases = r'''
 int main(){
  int n=0;
  auto test=[&](const char* name,void(*fn)()){fn();++n;std::cout<<name<<" PASS\n";};
+ test("Additional filter requires an open local interface and rejects reentry",[]{
+    SerialPortActions s;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));
+    s.direct.open=true;s.local=false;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));
+    s.local=true;s.direct.during=[&]{assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8)&&!s.release_serial_port_checked());};
+    assert(s.add_iso15765_filter_checked(0x7e0,0x7e8)&&!s.is_comm_busy&&!s.checked_operation_active);
+    s.direct.ioOk=false;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8)&&!s.is_comm_busy);
+ });
  test("Facade owns one checked acquisition",[]{SerialPortActions s;QString e;assert(s.open_serial_port_checked(e)&&e.empty()&&s.direct.opens==1&&!s.is_comm_busy&&!s.checked_operation_active);});
  test("Facade forwards driver failure",[]{SerialPortActions s;s.direct.openOk=false;QString e;assert(!s.open_serial_port_checked(e)&&e=="busy"&&s.direct.opens==1&&!s.is_comm_busy&&!s.checked_operation_active);});
  test("Active interface is not opened again",[]{SerialPortActions s;s.direct.open=true;QString e;assert(!s.open_serial_port_checked(e)&&s.direct.opens==0);});

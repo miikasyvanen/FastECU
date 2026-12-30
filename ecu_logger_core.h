@@ -148,6 +148,21 @@ inline std::string ssmEcuId(const Bytes &payload,bool can) {
 inline bool validEcuId(const std::string &id) {
     return id.size()==10&&std::all_of(id.begin(),id.end(),[](char c){return (c>='0'&&c<='9')||(c>='A'&&c<='F');})&&id!="0000000000"&&id!="FFFFFFFFFF";
 }
+// ISO15765 supplies an assembled reply, without the four-byte CAN ID here.
+inline std::string vehicleVin(const Bytes &payload,bool uds=false) {
+    if(payload.size()!=20)return {};
+    if(uds){
+        if(payload[0]!=0x62||payload[1]!=0xf1||payload[2]!=0x90)return {};
+    }else if(payload[0]!=0x49||payload[1]!=2||payload[2]!=1)return {};
+    std::string vin;
+    for(std::size_t i=3;i<payload.size();++i){
+        const auto c=payload[i];
+        if(!((c>='0'&&c<='9')||(c>='A'&&c<='Z'&&c!='I'&&c!='O'&&c!='Q')))return {};
+        vin+=static_cast<char>(c);
+    }
+    return vin=="00000000000000000"?std::string():vin;
+}
+
 // Mode 09: each additional CAL ID occupies a complete 16-byte record.
 inline std::string obdCalId(const Bytes &payload) {
     if(payload.size()>=3&&payload[0]==0x49&&payload[1]==4&&payload[2]>1){

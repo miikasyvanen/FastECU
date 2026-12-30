@@ -17,7 +17,7 @@ methods=''.join(extract(sig) for sig in (
  'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
  'bool EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
- 'bool EcuLoggerWindow::readCalibration(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
+ 'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::startPolling(',
  'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
  'void EcuLoggerWindow::updateControls(', 'void EcuLoggerWindow::resetData(',
@@ -73,6 +73,8 @@ struct Table{Item items[16][2];bool enabled=true;Item*item(int row,int col){retu
 struct SerialPortActions{
     struct RawIso15765Replies{SerialPortActions&s;bool old;RawIso15765Replies(SerialPortActions&v):s(v),old(v.raw){s.raw=true;}~RawIso15765Replies(){s.raw=old;}};
     struct Input{bool ok;Bytes data;};
+    bool filterOk=true;int extraFilters=0;
+    bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){assert(open&&tx==0x7e0&&rx==0x7e8);++extraFilters;return filterOk;}
     bool direct=true,open=false,busy=false,raw=false,openOk=true,releaseOk=true,sendOk=true;
     int opens=0,releases=0,sets=0,reads=0;std::vector<Bytes> sent;std::deque<Input> incoming;
     bool isDirectConnection(){return direct;}bool is_serial_port_open(){return open;}bool get_is_comm_busy(){return busy;}
@@ -106,10 +108,10 @@ struct EcuLoggerWindow:QDialog{
     void updateSessionControls(){}
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
-    QString cvn_,events;bool timedOut_=false;
+    QString cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
     void logStart(){}void logEvent(const QString &message){events+=message;}
     void logCanProblem(const QString &reason,const Bytes &){events+=reason;}
-    bool readCalibration(QString&);
+    bool readVehicleInfo(QString&);
     int graphs=0;void startGraph(){graphs=0;}void appendGraph(){++graphs;}
     SubudsPlan subudsPlan_;int subudsInterval_=33;unsigned revision_=0;
     Definition def;bool hasDefinition=true,owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,awaiting_=false,pending_=false,skipCsvCycle_=false,selectionEdited_=false,stopRequested_=false;
@@ -121,15 +123,19 @@ struct EcuLoggerWindow:QDialog{
     void stateChanged(){}void setStatus(const QString&s){statusText_=s;}
     void LOG_I(const QString&,bool,bool){}void LOG_W(const QString&,bool,bool){}
     void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(){++rows;}
-    bool beginExchange(const Bytes&,uint8_t,int,QString&);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&);
+    bool beginExchange(const Bytes&,uint8_t,int,QString&,bool=false);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,bool=false);
     Bytes valueRequest(int)const;bool convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
     bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();void disconnectEcu();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
     void tick(){assert(timer.active);timer.active=false;now+=timer.delay;pollOne();}
     void drain(int max=1000){while(timer.active&&max--)tick();assert(!timer.active||max>0);}
+    void vin(bool uds=false){
+        Bytes p=uds?Bytes{0x62,0xf1,0x90}:Bytes{0x49,2,1};
+        const std::string id="TESTABC1234567890";p.insert(p.end(),id.begin(),id.end());adapter.reply(p);
+    }
     void subuds(bool known=true){
         def.id="SH725XX";def.subuds=true;
         def.parameters[0].byEcu["92045C7007"]={0xfff8ab2a,0xfff8ab2b};
-        if(def.tester==0x7e0)calibration();
+        if(adapter.filterOk||def.tester==0x7e0){calibration();vin();}
         adapter.reply({0x50,3,0,50,1,244},def.ecu);
         adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,uint8_t(known?7:8)},def.ecu);
     }
@@ -142,7 +148,7 @@ struct EcuLoggerWindow:QDialog{
         adapter.reply({0x49,6,1,0x01,0x23,0xab,0xcd});
     }
     void connectOk(){adapter.reply({0x41,0,0,0x10,0,0});calibration();assert(connectEcu());assert(owned_&&connected_&&!busy_&&adapter.opens==1&&adapter.releases==0&&polling_&&timer.active);stopPolling();adapter.sent.clear();}
-    void ssmIdentity(){adapter.reply({0xea,0xa3,0x10,0x0f,0x92,0x04,0x5c,0x70,0x07,0xf3,0xfa,0xc9,0x8c,0x0b,0x83,0xfe});adapter.reply({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0});adapter.reply({0x49,6,1,0x01,0x23,0xab,0xcd});}
+    void ssmIdentity(){adapter.reply({0xea,0xa3,0x10,0x0f,0x92,0x04,0x5c,0x70,0x07,0xf3,0xfa,0xc9,0x8c,0x0b,0x83,0xfe});adapter.reply({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0});adapter.reply({0x49,6,1,0x01,0x23,0xab,0xcd});vin();}
     void addParameter(const Parameter&p){def.parameters.append(p);selected_.append(0);units_.append(0);available_.append(true);samples_.resize(def.parameters.size());}
     void beginPoll(){startPolling();tick();assert(adapter.sent.size()==1&&awaiting_&&busy_);}
 };
@@ -171,7 +177,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Release failure keeps ownership",[]{EcuLoggerWindow w;w.connectOk();w.adapter.releaseOk=false;w.disconnectEcu();assert(w.owned_&&w.fault_&&!w.connected_&&w.adapter.releases==1);assert(!w.connectEcu()&&w.adapter.opens==1);});
  test("Close and Escape cannot release active adapter",[]{EcuLoggerWindow w;w.connectOk();QCloseEvent e;w.closeEvent(&e);w.reject();assert(e.ignored&&w.closed==0&&w.owned_&&w.adapter.releases==0);w.disconnectEcu();QCloseEvent done;w.closeEvent(&done);w.reject();assert(!done.ignored&&w.closed==2);});
  test("CSV skips a cycle already in progress",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.record=true;w.skipCsvCycle_=true;w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.rows==0&&!w.skipCsvCycle_);w.tick();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.rows==1);w.stopPolling();assert(!w.record);});
- test("SSM CAN Connect identifies ECU and CAL before starting automatically",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_=="LF6A200A"&&w.polling_&&w.timer.active&&w.adapter.sent.size()==3&&w.cvn_=="0123ABCD");assert(w.adapter.sent[0]==canFrame(0x7e0,{0xaa})&&w.adapter.sent[1]==canFrame(0x7e0,{9,4}));assert(!w.samples_[0].valid);w.adapter.sent.clear();w.beginPoll();assert(w.adapter.sent[0]==canFrame(0x7e0,{0xa8,0,0,0,0xe,0,0,0xf}));w.adapter.reply({0xe8,0x1f,0x40});w.tick();assert(w.samples_[0].value==2000&&w.samples_[0].valid);w.stopPolling();w.disconnectEcu();assert(w.ecuId_.empty()&&w.calId_.empty()&&!w.samples_[0].valid);});
+ test("SSM CAN Connect identifies ECU and CAL before starting automatically",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_=="LF6A200A"&&w.polling_&&w.timer.active&&w.adapter.sent.size()==4&&w.cvn_=="0123ABCD"&&w.vin_=="TESTABC1234567890"&&w.adapter.sent[3]==canFrame(0x7e0,{9,2}));assert(w.adapter.sent[0]==canFrame(0x7e0,{0xaa})&&w.adapter.sent[1]==canFrame(0x7e0,{9,4}));assert(!w.samples_[0].valid);w.adapter.sent.clear();w.beginPoll();assert(w.adapter.sent[0]==canFrame(0x7e0,{0xa8,0,0,0,0xe,0,0,0xf}));w.adapter.reply({0xe8,0x1f,0x40});w.tick();assert(w.samples_[0].value==2000&&w.samples_[0].valid);w.stopPolling();w.disconnectEcu();assert(w.ecuId_.empty()&&w.calId_.empty()&&!w.samples_[0].valid);});
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});
  test("SSM A8 reply alone cannot identify ECU",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xe8,0x1f,0x40});assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);});
  test("Truncated EA cannot establish connected state",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,1,2,3,4});assert(!w.connectEcu()&&w.ecuId_.empty()&&!w.polling_&&w.adapter.sent.size()==1);});
@@ -181,8 +187,8 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("ECU capability bitmap and exact mapping determine pollable rows",[]{EcuLoggerWindow w;w.def.id="SSM";auto &p=w.def.parameters[0];p.ecuByte=8;p.ecuBit=7;Parameter blocked=p;blocked.id="P2";blocked.ecuBit=2;w.addParameter(blocked);Parameter match=p;match.id="E1";match.ecuByte=match.ecuBit=-1;match.ecuIds={"92045C7007","1122334455"};match.addresses={0x100,0x101};w.addParameter(match);Parameter foreign=match;foreign.id="E2";foreign.ecuIds={"C000A04007"};w.addParameter(foreign);w.selected_={1,1,1,1};w.ssmIdentity();assert(w.connectEcu());assert(w.available_[0]&&!w.available_[1]&&w.available_[2]&&!w.available_[3]&&w.cycle_==Vec<int>({0,2}));assert(w.valueRequest(1).empty()&&w.valueRequest(3).empty());assert(w.valueRequest(2)==ssmRequest({0x100,0x101}));w.stopPolling();});
  test("Legacy saved ECU selection applies only to matching ECU and available IDs",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);p.id="E2";p.ecuIds={"C000A04007"};w.addParameter(p);savedEcu="92045C7007";savedProtocol="SSM";savedIds={};savedIds.insert("E1");savedIds.insert("E2");w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({1}));w.stopPolling();});
  test("Explicit operator selection overrides legacy preset",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);savedEcu="92045C7007";savedProtocol="SSM";savedIds.insert("E1");w.selectionEdited_=true;w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({0}));w.stopPolling();});
- test("No matching ECU mapping never sends a parameter request",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.parameters[0].ecuIds={"C000A04007"};w.ssmIdentity();assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.adapter.sent.size()==3&&!w.available_[0]);});
- test("Restart revalidates last ECU availability",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);w.ssmIdentity();assert(w.connectEcu()&&w.available_[1]);w.stopPolling();w.disconnectEcu();assert(w.available_[1]&&w.ecuId_.empty()&&w.identityLabel.text.find("Last ECU ID")!=QString::npos);w.adapter.reply({0xea,0xa3,0x10,0xf,0xc0,0x00,0xa0,0x40,0x07});w.adapter.reply({0x49,4,1,'L','F','9','D','0','0','0','d'});w.adapter.reply({0x7f,9,0x12});assert(w.connectEcu()&&w.cvn_.empty()&&w.ecuId_=="C000A04007"&&!w.available_[1]&&w.cycle_==Vec<int>({0}));w.stopPolling();});
+ test("No matching ECU mapping never sends a parameter request",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.parameters[0].ecuIds={"C000A04007"};w.ssmIdentity();assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.adapter.sent.size()==4&&!w.available_[0]);});
+ test("Restart revalidates last ECU availability",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);w.ssmIdentity();assert(w.connectEcu()&&w.available_[1]);w.stopPolling();w.disconnectEcu();assert(w.available_[1]&&w.ecuId_.empty()&&w.identityLabel.text.find("Last ECU ID")!=QString::npos);w.adapter.reply({0xea,0xa3,0x10,0xf,0xc0,0x00,0xa0,0x40,0x07});w.adapter.reply({0x49,4,1,'L','F','9','D','0','0','0','d'});w.adapter.reply({0x7f,9,0x12});assert(w.connectEcu()&&w.cvn_.empty()&&w.vin_.empty()&&w.ecuId_=="C000A04007"&&!w.available_[1]&&w.cycle_==Vec<int>({0}));w.stopPolling();});
  test("OBD Connect starts polling after supported bitmap only",[]{EcuLoggerWindow w;w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();assert(w.connectEcu()&&w.polling_&&w.timer.active&&w.ecuId_.empty()&&w.adapter.sent.size()==3&&w.cvn_=="0123ABCD");w.stopPolling();});
  test("Reset button remains enabled during polling and Pending",[]{EcuLoggerWindow w;w.connectOk();const int transitions=w.resetButton.transitions;w.beginPoll();assert(w.resetButton.enabled);w.adapter.reply({0x7f,1,0x78});w.tick();assert(w.resetButton.enabled);w.adapter.empty();w.tick();assert(w.resetButton.enabled);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();for(int i=0;i<20;++i){w.tick();assert(w.resetButton.enabled);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.resetButton.enabled);}w.stopPolling();assert(w.resetButton.enabled&&w.resetButton.transitions==transitions);});
  test("Reset only extrema while an exchange and CSV are active",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();w.tick();w.adapter.reply({0x41,0xc,0x0f,0xa0});w.tick();w.tick();w.record=true;w.skipCsvCycle_=false;const int sent=w.adapter.sent.size(),rows=w.rows,updates=w.currentLabel.updates,cursor=w.cursor_,reads=w.adapter.reads;const auto status=w.statusText_;assert(w.currentLabel.text=="1000"&&w.minLabel.text=="Min: 1000"&&w.maxLabel.text=="Max: 2000");w.resetData();auto &sample=w.samples_[0];assert(sample.valid&&sample.value==1000&&!sample.seen&&sample.minimum==0&&sample.maximum==0);assert(w.currentLabel.text=="1000"&&w.currentLabel.updates==updates&&w.minLabel.text=="Min: --"&&w.maxLabel.text=="Max: --");assert(w.owned_&&w.connected_&&w.busy_&&w.awaiting_&&w.polling_&&w.record&&w.timer.active&&w.cursor_==cursor&&w.rows==rows&&w.statusText_==status&&int(w.adapter.sent.size())==sent&&w.adapter.reads==reads&&w.adapter.releases==0&&w.selected_[0]&&w.units_[0]==0);w.adapter.reply({0x41,0xc,0x17,0x70});w.tick();assert(sample.valid&&sample.seen&&sample.value==1500&&sample.minimum==1500&&sample.maximum==1500&&w.rows==rows+1);w.stopPolling();});
@@ -219,49 +225,87 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     assert(!w.connectEcu()&&!w.adapter.opens&&w.adapter.sent.empty());
  });
  test("Unknown SUBUDS ID sends no dynamic definitions",[]{
-    EcuLoggerWindow w;w.subuds(false);assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==4);
-    assert(w.adapter.sent[2]==canFrame(0x7e0,{0x10,3})&&w.adapter.sent[3]==canFrame(0x7e0,{0x22,0xf1,0x82}));
+    EcuLoggerWindow w;w.subuds(false);assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==5);
+    assert(w.adapter.sent[3]==canFrame(0x7e0,{0x10,3})&&w.adapter.sent[4]==canFrame(0x7e0,{0x22,0xf1,0x82}));
     w.disconnectEcu();assert(!w.owned_&&w.available_[0]&&w.selected_[0]);
     w.subudsOk();w.disconnectEcu();
  });
  test("Unavailable explicit channel never substituted",[]{
     EcuLoggerWindow w;w.subuds();w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;
-    assert(!w.connectEcu()&&w.adapter.sent.size()==4&&!w.selected_[1]&&w.selected_[0]);
+    assert(!w.connectEcu()&&w.adapter.sent.size()==5&&!w.selected_[1]&&w.selected_[0]);
  });
  test("Wrong DID acknowledgement stops setup",[]{
     EcuLoggerWindow w;w.subuds();w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,1});
-    assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==6);
+    assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==7);
  });
  test("SUBUDS batch reorders two channels, handles pending and CSV",[]{
     EcuLoggerWindow w;auto p=w.def.parameters[0];p.byEcu["92045C7007"]={0xfff8ab28,0xfff8ab29};
     p.conversions[0].type.littleEndian=true;w.addParameter(p);w.selected_[1]=1;w.subudsOk();
+    assert(w.vin_=="TESTABC1234567890"&&w.adapter.sent[2]==canFrame(0x7e0,{9,2}));
     assert(w.calId_=="LF9B200U"&&w.cvn_=="0123ABCD");
     assert(w.adapter.sent[0]==canFrame(0x7e0,{9,4})&&w.adapter.sent[1]==canFrame(0x7e0,{9,6}));
-    assert(w.adapter.sent[4]==canFrame(0x7e0,{0x2c,3}));
-    assert(w.adapter.sent[5]==canFrame(0x7e0,{0x2c,2,0xf3,0,0x14,0xff,0xf8,0xab,0x28,4}));
-    w.record=true;w.tick();assert(w.adapter.sent[6]==canFrame(0x7e0,{0x22,0xf3,0}));
+    assert(w.adapter.sent[5]==canFrame(0x7e0,{0x2c,3}));
+    assert(w.adapter.sent[6]==canFrame(0x7e0,{0x2c,2,0xf3,0,0x14,0xff,0xf8,0xab,0x28,4}));
+    w.record=true;w.tick();assert(w.adapter.sent[7]==canFrame(0x7e0,{0x22,0xf3,0}));
     w.adapter.reply({0x7f,0x22,0x78});w.tick();assert(w.awaiting_&&!w.rows);
     w.adapter.reply({0x62,0xf3,0,8,0,0x1f,0x40});w.tick();
     assert(w.samples_[0].value==2000&&w.samples_[1].value==2&&w.rows==1&&w.graphs==1&&w.timer.delay==33);
     w.tick();w.disconnectEcu();w.adapter.reply({0x62,0xf3,0,8,0,0x1f,0x40});w.drain();
-    assert(w.adapter.sent.size()==8&&w.rows==1&&!w.owned_);
+    assert(w.adapter.sent.size()==9&&w.rows==1&&!w.owned_);
  });
- test("No Mode 09 request on alternate SUBUDS endpoint",[]{
+ test("SUBUDS reads identity on 7E0 then accepts only selected 7AA polling replies",[]{
     EcuLoggerWindow w;w.def.tester=0x7a2;w.def.ecu=0x7aa;w.subuds();
     w.adapter.reply({0x6c,3},0x7aa);w.adapter.reply({0x6c,2,0xf3,0},0x7aa);
-    assert(w.connectEcu()&&w.calId_.empty()&&w.cvn_.empty());
+    assert(w.connectEcu()&&w.adapter.extraFilters==1&&w.adapter.sent.size()==7);
+    assert(w.vin_=="TESTABC1234567890"&&w.calId_=="LF9B200U"&&w.cvn_=="0123ABCD"&&w.ecuId_=="92045C7007");
+    assert(w.adapter.sent[0]==canFrame(0x7e0,{9,4})&&w.adapter.sent[1]==canFrame(0x7e0,{9,6}));
+    assert(w.adapter.sent[2]==canFrame(0x7e0,{9,2})&&w.adapter.sent[3]==canFrame(0x7a2,{0x10,3}));
+    assert(w.adapter.sent[4]==canFrame(0x7a2,{0x22,0xf1,0x82})&&w.adapter.sent[5]==canFrame(0x7a2,{0x2c,3}));
+    w.tick();assert(w.adapter.sent[7]==canFrame(0x7a2,{0x22,0xf3,0}));
+    w.adapter.reply({0x62,0xf3,0,0,4});w.tick();assert(w.awaiting_&&!w.samples_[0].valid);
+    w.adapter.reply({0x62,0xf3,0,0x1f,0x40},0x7aa);w.tick();assert(w.samples_[0].value==2000);
+    w.stopPolling();
+ });
+ test("RH850 falls back to F194 and F190 on OBD route",[]{
+    EcuLoggerWindow w;w.def.id="RH850";w.def.subuds=true;w.def.tester=0x7a2;w.def.ecu=0x7aa;
+    w.owned_=w.adapter.open=true;QString error;
+    w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x49,2,1});
+    w.adapter.reply({0x62,0xf1,0x94,'L','F','9','B','2','0','0','U'});w.vin(true);
+    assert(w.readVehicleInfo(error)&&w.vin_=="TESTABC1234567890"&&w.calId_=="LF9B200U"&&w.cvn_.empty());
+    assert(w.adapter.sent[3]==canFrame(0x7e0,{0x22,0xf1,0x94})&&w.adapter.sent[4]==canFrame(0x7e0,{0x22,0xf1,0x90}));
+ });
+ test("No VIN from either service leaves SUBUDS polling available",[]{
+    EcuLoggerWindow w;w.def.id="SH725XX";w.def.subuds=true;
+    w.def.parameters[0].byEcu["92045C7007"]={0xfff8ab2a,0xfff8ab2b};
+    w.calibration();w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x7f,0x22,0x31});
+    w.adapter.reply({0x50,3});w.adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,7});
+    w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,0});
+    assert(w.connectEcu()&&w.polling_&&w.vin_.empty()&&w.ecuId_=="92045C7007");
+    w.stopPolling();
+ });
+ test("Late VIN reply cannot become ECU ID",[]{
+    EcuLoggerWindow w;w.owned_=w.adapter.open=true;QString error;Bytes reply;
+    w.vin(true);w.adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,7});
+    assert(w.exchange({0x22,0xf1,0x82},0x62,0xf1,reply,error)==EcuLoggerWindow::Reply::Positive);
+    assert(subudsEcuId(reply)=="92045C7007"&&w.adapter.reads==2);
+ });
+ test("No extra filter available leaves original SUBUDS endpoint usable",[]{
+    EcuLoggerWindow w;w.adapter.filterOk=false;w.def.tester=0x7a2;w.def.ecu=0x7aa;w.subuds();
+    w.adapter.reply({0x6c,3},0x7aa);w.adapter.reply({0x6c,2,0xf3,0},0x7aa);
+    assert(w.connectEcu()&&w.calId_.empty()&&w.cvn_.empty()&&w.vin_.empty()&&w.adapter.extraFilters==1);
     assert(w.adapter.sent.size()==4&&w.adapter.sent[0]==canFrame(0x7a2,{0x10,3}));
+    w.stopPolling();
  });
  test("Optional Mode 09 silence must not block logging, pending and adapter faults must",[]{
     EcuLoggerWindow w;w.owned_=w.adapter.open=true;QString error;
-    assert(w.readCalibration(error)&&error.empty()&&w.calId_.empty()&&w.cvn_.empty());
-    w.adapter.reply({0x7f,9,0x78});assert(!w.readCalibration(error)&&w.pending_);
-    w.adapter.fail();assert(!w.readCalibration(error)&&!w.timedOut_);
+    assert(w.readVehicleInfo(error)&&error.empty()&&w.calId_.empty()&&w.cvn_.empty());
+    w.adapter.reply({0x7f,9,0x78});assert(!w.readVehicleInfo(error)&&w.pending_);
+    w.adapter.fail();assert(!w.readVehicleInfo(error)&&!w.timedOut_);
  });
  test("Unsupported or damaged Mode 09 never supplies guessed IDs",[]{
     EcuLoggerWindow w;w.owned_=w.adapter.open=true;QString error;
     w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x49,6,1,1});
-    assert(w.readCalibration(error)&&w.calId_.empty()&&w.cvn_.empty());
+    assert(w.readVehicleInfo(error)&&w.calId_.empty()&&w.cvn_.empty());
     assert(w.events.find("Invalid CVN")!=QString::npos);
  });
  test("SUBUDS rejects malformed, wrong DID and negative replies without CSV",[]{

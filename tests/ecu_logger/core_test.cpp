@@ -35,6 +35,19 @@ int main() {
     for(const Bytes &invalid:std::vector<Bytes>{{},{0x49,6,0},{0x49,6,1,1,2,3},{0x49,6,2,1,2,3,4},{0x49,4,1,1,2,3,4}})
         check(obdCvn(invalid).empty());
     Bytes pair{0x49,4,2,'A'};pair.resize(19,0);pair.push_back('B');pair.resize(35,0);
+    const std::string vinText="TESTABC1234567890";
+    Bytes vin{0x49,2,1};vin.insert(vin.end(),vinText.begin(),vinText.end());
+    check(vehicleVin(vin)==vinText&&vehicleVin(vin,true).empty());
+    for(auto c:Bytes{0,0xff,'I','O','Q',' ','a'}){
+        Bytes bad=vin;bad[7]=c;check(vehicleVin(bad).empty());
+    }
+    Bytes blank(20,'0');blank[0]=0x49;blank[1]=2;blank[2]=1;check(vehicleVin(blank).empty());
+    vin[2]=2;check(vehicleVin(vin).empty());
+    vin[0]=0x62;vin[1]=0xf1;vin[2]=0x90;
+    check(vehicleVin(vin,true)==vinText&&vehicleVin(vin).empty());
+    vin[2]=0x82;check(vehicleVin(vin,true).empty());vin[2]=0x90;
+    vin.push_back(0);check(vehicleVin(vin,true).empty());
+    vin.resize(19);check(vehicleVin(vin,true).empty());
     check(obdCalId(pair)=="A, B");
     check(obdCalId({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0})=="LF6A200A");
     check(obdCalId({0x49,4,1,'L','F','9','D','0','0','0','d',' ',' '})=="LF9D000d");

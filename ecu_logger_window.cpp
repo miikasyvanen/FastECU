@@ -194,6 +194,8 @@ void EcuLoggerWindow::logStart()
     logEvent(tr("CAL ID: %1").arg(shown(calId_)));
     logEvent(tr("ECU ID: %1").arg(shown(ecuId_)));
     logEvent(tr("CVN: %1").arg(shown(cvn_)));
+    const auto *d=definition();
+    if(d->subuds||d->id=="SSM")logEvent(tr("VIN: %1").arg(shown(vin_)));
     if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start file log or Save session."));
 }
 
@@ -208,9 +210,12 @@ void EcuLoggerWindow::logCanProblem(const QString &reason,const Bytes &payload)
     lastCanReason_=reason;
     lastCanWarning_.start();
     QString text=tr("incorrect CAN answer: %1 | expected RX 0x%2 | request SID 0x%3")
-        .arg(reason).arg(d->ecu,3,16,QLatin1Char('0')).arg(requestSid_,2,16,QLatin1Char('0'));
+        .arg(reason).arg(requestRx_,3,16,QLatin1Char('0')).arg(requestSid_,2,16,QLatin1Char('0'));
     if(expectedPid_>=0)text+=tr(" | expected byte 2: 0x%1").arg(expectedPid_,2,16,QLatin1Char('0'));
-    if(!payload.empty()){
+    const bool vinReply=payload.size()>=2&&((payload[0]==0x49&&payload[1]==2)||
+        (payload[0]==0x62&&payload[1]==0xf1&&payload.size()>=3&&payload[2]==0x90));
+    const bool vinRequest=(requestSid_==9&&expectedPid_==2)||(requestSid_==0x22&&expectedDidLow_==0x90);
+    if(!payload.empty()&&!vinReply&&!vinRequest){
         text+=" | "+QString::fromLatin1(array(payload).left(24).toHex(' ').toUpper());
         if(payload.size()>24)text+=" ...";
     }
@@ -340,12 +345,16 @@ void EcuLoggerWindow::updateControls(){
     record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End file log"):tr("Start file log"));reset_->setEnabled(!samples_.isEmpty());
     parameters_->setEnabled(!busy_&&!polling_&&!recording());emit stateChanged();
 }
-bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error)
+bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,bool obdPair)
 {
     timedOut_=false;error.clear();
     const auto *d=definition();
     if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
-    const auto frame=d->can?canFrame(d->tester,request):ssmFrame(static_cast<uint8_t>(d->ecu),static_cast<uint8_t>(d->tester),request);
+    // A second flow filter leaves the primary XML route intact. Bind each
+    // request to its own receive ID, including pending and delayed replies.
+    requestRx_=obdPair?0x7e8:d->ecu;
+    expectedDidLow_=request.size()==3&&request[0]==0x22&&request[1]==0xf1?request[2]:-1;
+    const auto frame=d->can?canFrame(obdPair?0x7e0:d->tester,request):ssmFrame(static_cast<uint8_t>(d->ecu),static_cast<uint8_t>(d->tester),request);
     if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error. Press Retry or Stop.");return false;}
     rx_.clear();pending_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
     requestClock_.start();awaiting_=true;
@@ -374,7 +383,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     if(requestClock_.elapsed()>(pending_?5000:1200))return timeout();
     Bytes payload;
     if(d->can){
-        if(received.size()!=0&&!canPayload(bytes(received),d->ecu,payload)){
+        if(received.size()!=0&&!canPayload(bytes(received),requestRx_,payload)){
             const auto frame=bytes(received);
             logCanProblem(tr("Unexpected CAN ID or short frame"),Bytes(frame.begin(),frame.begin()+std::min<std::size_t>(4,frame.size())));
             return Reply::Waiting;
@@ -389,7 +398,8 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
         if(payload[2]==0x78){pending_=true;return Reply::Waiting;}
         awaiting_=false;error=tr("ECU refused request (NRC 0x%1).").arg(payload[2],2,16,QLatin1Char('0'));return Reply::Negative;
     }
-    if(!payload.empty()&&payload[0]==expected_&&(expectedPid_<0||(payload.size()>=2&&payload[1]==expectedPid_))){
+    if(!payload.empty()&&payload[0]==expected_&&(expectedPid_<0||(payload.size()>=2&&payload[1]==expectedPid_))&&
+       (expectedDidLow_<0||(payload.size()>=3&&payload[2]==expectedDidLow_))){
         awaiting_=false;response=std::move(payload);return Reply::Positive;
     }
     if(d->can&&!payload.empty())logCanProblem(tr("Unexpected service or PID"),payload);
@@ -398,9 +408,9 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
 
 // Connection initialization only. Polling uses the same bounded receiver one
 // timer tick at a time, without nested user-input event loops.
-EcuLoggerWindow::Reply EcuLoggerWindow::exchange(const Bytes &request,std::uint8_t expected,int pid,Bytes &response,QString &error)
+EcuLoggerWindow::Reply EcuLoggerWindow::exchange(const Bytes &request,std::uint8_t expected,int pid,Bytes &response,QString &error,bool obdPair)
 {
-    if(!beginExchange(request,expected,pid,error))return Reply::Fault;
+    if(!beginExchange(request,expected,pid,error,obdPair))return Reply::Fault;
     while(awaiting_){
         const auto result=receiveStep(response,error);
         if(result!=Reply::Waiting)return result;
@@ -436,7 +446,7 @@ bool EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,Q
 
 void EcuLoggerWindow::clearIdentity()
 {
-    ecuId_.clear();calId_.clear();cvn_.clear();
+    ecuId_.clear();calId_.clear();cvn_.clear();vin_.clear();
     identityLabel_->setText(tr("ECU ID: -- | CAL ID: --"));
 }
 
@@ -458,41 +468,57 @@ void EcuLoggerWindow::updateAvailability()
     rebuilding_=false;filterParameters();rebuildGauges();
 }
 
-bool EcuLoggerWindow::readCalibration(QString &error)
+bool EcuLoggerWindow::readVehicleInfo(QString &error)
 {
     const auto *d=definition();
     if(!d||!d->can)return true;
-    // Do not probe a different module or switch the configured CAN filter.
-    if(d->subuds&&(d->tester!=0x7e0||d->ecu!=0x7e8)){
-        logEvent(tr("Mode 09 not requested on this SUBUDS endpoint."));
-        return true;
+    const bool engine=d->subuds||d->id=="SSM";
+    const bool alternate=engine&&(d->tester!=0x7e0||d->ecu!=0x7e8);
+    if(alternate){
+        if(!serial_->add_iso15765_filter_checked(0x7e0,0x7e8)){
+            logEvent(tr("OBD filter unavailable. Continuing on the selected ECU route."));
+            return true;
+        }
+        logEvent(tr("CAL ID, CVN and VIN source: OBD 7E0/7E8. ECU ID uses the selected logger route."));
     }
-    for(const uint8_t pid:{0x04,0x06}){
+    // A transport failure or unresolved Response Pending cannot be followed
+    // by a new exchange. A missing optional identifier is not an ECU ID.
+    auto query=[&](const Bytes &request,const QString &label,QString &field){
+        const bool uds=request[0]==0x22;
         Bytes response;
-        const auto result=exchange({0x09,pid},0x49,pid,response,error);
-        const bool required=d->id=="SSM"&&pid==4;
-        if(result==Reply::Fault){
-            // Preserve the existing SSM handshake and all I/O and pending deadlines.
-            if(required||!timedOut_||pending_)return false;
-            logEvent(pid==4?tr("CAL ID request timed out."):tr("CVN request timed out."));
+        const auto result=exchange(request,uds?0x62:0x49,request[1],response,error,alternate);
+        const bool required=d->id=="SSM"&&!alternate&&request[1]==4;
+        if(result==Reply::Fault&&(required||!timedOut_||pending_))return false;
+        if(result!=Reply::Positive){
+            logEvent(tr("%1 unavailable: %2").arg(label).arg(result==Reply::Fault?tr("timeout"):error));
             error.clear();
-            if(pid==4)break;
-            continue;
+            return true;
         }
-        if(result==Reply::Negative){
-            logEvent((pid==4?tr("CAL ID unavailable: %1"):tr("CVN unavailable: %1")).arg(error));
-            error.clear();
-            continue;
-        }
-        const auto value=pid==4?obdCalId(response):obdCvn(response);
+        std::string value;
+        if(uds&&request[2]==0x94){
+            // RH850 identifies the calibration using DID F194 on the OBD pair.
+            if(response.size()>=9&&response.size()<=19){
+                value.assign(response.begin()+3,response.end());
+                while(!value.empty()&&(value.back()==0||value.back()==' '))value.pop_back();
+                if(value.size()<6||value.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")!=std::string::npos)value.clear();
+            }
+        }else if(uds||request[1]==2)value=vehicleVin(response,uds);
+        else if(request[1]==4)value=obdCalId(response);
+        else value=obdCvn(response);
         if(value.empty()){
-            const auto reason=pid==4?tr("Invalid CAL ID response."):tr("Invalid CVN response.");
+            const auto reason=tr("Invalid %1 response.").arg(label);
             logCanProblem(reason,response);
             if(required){error=reason;return false;}
-            continue;
-        }
-        (pid==4?calId_:cvn_)=QString::fromStdString(value);
-    }
+        }else field=QString::fromStdString(value);
+        return true;
+    };
+    if(!query({9,4},tr("CAL ID"),calId_))return false;
+    if(!engine&&timedOut_)return true; // Keep standalone OBD's timeout behavior.
+    if(!query({9,6},tr("CVN"),cvn_))return false;
+    if(!engine)return true;
+    if(!query({9,2},tr("VIN"),vin_))return false;
+    if(d->subuds&&d->id=="RH850"&&calId_.isEmpty()&&!query({0x22,0xf1,0x94},tr("CAL ID"),calId_))return false;
+    if(d->subuds&&vin_.isEmpty()&&!query({0x22,0xf1,0x90},tr("VIN"),vin_))return false;
     return true;
 }
 
@@ -502,7 +528,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
     available_.fill(false,d->parameters.size());
     if(d->subuds){
         // Read legislated OBD information before entering the extended UDS session.
-        if(!readCalibration(error))return false;
+        if(!readVehicleInfo(error))return false;
         Bytes response;
         if(exchange({0x10,0x03},0x50,0x03,response,error)!=Reply::Positive)return false;
         if(exchange({0x22,0xf1,0x82},0x62,0xf1,response,error)!=Reply::Positive)return false;
@@ -533,7 +559,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
             for(int i=0;i<d->parameters.size();++i)if(obdSupported(map,unsigned(base),unsigned(d->parameters[i].pid)))available_[i]=true;
             if(!obdSupported(map,unsigned(base),unsigned(base+32)))break;
         }
-        if(available_.indexOf(true)>=0&&!readCalibration(error))return false;
+        if(available_.indexOf(true)>=0&&!readVehicleInfo(error))return false;
     }else{
         // Both actual SSM initialization and identity filtering precede any A8
         // parameter request. The CAN response is EA, K-Line is FF.
@@ -542,7 +568,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         const auto id=ssmEcuId(init,d->can);
         if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
         ecuId_=QString::fromStdString(id);
-        if(d->can&&!readCalibration(error))return false;
+        if(d->can&&!readVehicleInfo(error))return false;
         const auto shownCal=calId_.isEmpty()?tr("not available"):calId_;
         identityLabel_->setText(tr("ECU ID: %1 | CAL ID: %2").arg(ecuId_).arg(shownCal));
         emit LOG_I(tr("ECU Logger: ECU ID %1 | CAL ID %2").arg(ecuId_).arg(shownCal),true,true);
