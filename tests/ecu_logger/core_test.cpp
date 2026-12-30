@@ -1,4 +1,5 @@
 #include "ecu_logger_subuds.h"
+#include "ecu_logger_history.h"
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -56,5 +57,14 @@ int main() {
     check(plan.build(channels,false)&&plan.definitions.size()==12);
     channels.clear();for(unsigned i=0;i<101;++i)channels.push_back({i});
     check(plan.build(channels,false)&&plan.definitions[0][9]==100&&plan.definitions[0][14]==1);
+    History history;
+    for(int i=0;i<3500;++i)appendLive(history,{i/100.,{double(i)}});
+    check(history.size()==3000&&history.front().seconds==5);
+    check(nearest(history,6.001)==100&&nearest(history,-1)==0&&nearest(history,40)==2999);
+    appendLive(history,{150,{42}});
+    check(history.front().seconds==30&&history.size()==501);
+    ChannelStats stats;
+    stats.add(std::numeric_limits<double>::quiet_NaN());stats.add(-1);stats.add(3);
+    check(stats.count==2&&stats.low==-1&&stats.high==3&&stats.mean==1);
     std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap and CSV assertions\n";
 }

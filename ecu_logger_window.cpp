@@ -1,4 +1,6 @@
 #include "ecu_logger_window.h"
+#include "ecu_logger_graph.h"
+#include <QTabWidget>
 #include "serial_port_actions.h"
 #include <QCloseEvent>
 #include <QComboBox>
@@ -44,7 +46,11 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     auto *split=new QSplitter(Qt::Horizontal,this);auto *left=new QWidget(split);auto *leftLayout=new QVBoxLayout(left);leftLayout->setContentsMargins(0,0,0,0);
     filter_=new QLineEdit(left);filter_->setPlaceholderText(tr("Filter parameters"));leftLayout->addWidget(filter_);
     parameters_=new QTableWidget(left);parameters_->setObjectName("loggerParameters");parameters_->setColumnCount(3);parameters_->setHorizontalHeaderLabels({tr("Select"),tr("Parameter"),tr("Units")});parameters_->verticalHeader()->hide();parameters_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);parameters_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);parameters_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);parameters_->setEditTriggers(QAbstractItemView::NoEditTriggers);parameters_->setSelectionBehavior(QAbstractItemView::SelectRows);leftLayout->addWidget(parameters_);
-    auto *scroll=new QScrollArea(split);scroll->setWidgetResizable(true);auto *panel=new QWidget(scroll);gauges_=new QGridLayout(panel);gauges_->setAlignment(Qt::AlignTop);gauges_->setContentsMargins(8,8,8,8);gauges_->setSpacing(8);scroll->setWidget(panel);split->addWidget(left);split->addWidget(scroll);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});layout->addWidget(split,1);
+    auto *tabs=new QTabWidget(split);
+    auto *scroll=new QScrollArea(tabs);scroll->setWidgetResizable(true);auto *panel=new QWidget(scroll);gauges_=new QGridLayout(panel);gauges_->setAlignment(Qt::AlignTop);gauges_->setContentsMargins(8,8,8,8);gauges_->setSpacing(8);scroll->setWidget(panel);tabs->addTab(scroll,tr("Gauges"));
+    graph_=new LoggerGraph(true,tabs);
+    tabs->addTab(graph_,tr("Live graph"));
+    split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});layout->addWidget(split,1);
     status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(status_);
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
     connect(pollTimer_,&QTimer::timeout,this,&EcuLoggerWindow::pollOne);
@@ -109,6 +115,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
 }
 void EcuLoggerWindow::setStatus(const QString &s) {statusText_=s;status_->setText(s);}
 void EcuLoggerWindow::populateParameters() {
+    graph_->reset({});
     rebuilding_=true;selectionEdited_=false;parameters_->clearContents();parameters_->setRowCount(0);samples_.clear();available_.clear();selected_.clear();units_.clear();cycle_.clear();
     const auto *d=definition();
     if(d){
@@ -424,11 +431,29 @@ void EcuLoggerWindow::disconnectEcu()
     updateControls();
     if(!released)QMessageBox::warning(this,tr("ECU Logger"),statusText_);
 }
+void EcuLoggerWindow::startGraph()
+{
+    QStringList names;
+    for(int row:cycle_){
+        const auto &p=definition()->parameters[row];
+        names.append(p.name+" ("+p.conversions[units_[row]].units+")");
+    }
+    graph_->reset(names);
+    graphClock_.start();
+}
+void EcuLoggerWindow::appendGraph()
+{
+    LogPoint point{graphClock_.elapsed()/1000.0,{}};
+    for(int row:cycle_)
+        point.values.push_back(samples_[row].valid?samples_[row].value:std::numeric_limits<double>::quiet_NaN());
+    graph_->append(std::move(point));
+}
 void EcuLoggerWindow::startPolling()
 {
     if(!connected_||fault_||busy_||polling_)return;
     cycle_.clear();for(int i=0;i<selected_.size();++i)if(selected_[i]&&available_[i])cycle_.append(i);
     if(cycle_.isEmpty()){setStatus(tr("Select at least one parameter."));return;}
+    startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();pollTimer_->start(0);
 }
 void EcuLoggerWindow::stopPolling()
@@ -496,6 +521,7 @@ void EcuLoggerWindow::pollOne()
     cursor_+=count;
     if(cursor_==cycle_.size()){
         cursor_=0;
+        if(polling_)appendGraph();
         if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow();}
     }
     if(!polling_)setStatus(tr("Polling stopped."));

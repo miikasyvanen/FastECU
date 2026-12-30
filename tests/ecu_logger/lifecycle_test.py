@@ -102,6 +102,7 @@ struct EcuLoggerWindow:QDialog{
     Button *start_=&startButton,*stop_=&stopButton,*record_=&recordButton,*reset_=&resetButton,*protocol_=&protocolButton;
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
+    int graphs=0;void startGraph(){graphs=0;}void appendGraph(){++graphs;}
     SubudsPlan subudsPlan_;int subudsInterval_=33;unsigned revision_=0;
     Definition def;bool hasDefinition=true,owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,awaiting_=false,pending_=false,skipCsvCycle_=false,selectionEdited_=false,stopRequested_=false;
     int requestSid_=0,expected_=0,expectedPid_=-1,cursor_=0;QElapsedTimer requestClock_;Bytes rx_;
@@ -207,14 +208,14 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     w.record=true;w.tick();assert(w.adapter.sent[4]==canFrame(0x7e0,{0x22,0xf3,0}));
     w.adapter.reply({0x7f,0x22,0x78});w.tick();assert(w.awaiting_&&!w.rows);
     w.adapter.reply({0x62,0xf3,0,8,0,0x1f,0x40});w.tick();
-    assert(w.samples_[0].value==2000&&w.samples_[1].value==2&&w.rows==1&&w.timer.delay==33);
+    assert(w.samples_[0].value==2000&&w.samples_[1].value==2&&w.rows==1&&w.graphs==1&&w.timer.delay==33);
     w.tick();w.disconnectEcu();w.adapter.reply({0x62,0xf3,0,8,0,0x1f,0x40});w.drain();
     assert(w.adapter.sent.size()==6&&w.rows==1&&!w.owned_);
  });
  test("SUBUDS rejects malformed, wrong DID and negative replies without CSV",[]{
     for(const auto &reply:std::vector<Bytes>{{0x62,0xf3,0,3},{0x62,0xf3,1,3,2},{0x7f,0x22,0x31}}){
         EcuLoggerWindow w;w.subudsOk();w.record=true;w.tick();w.adapter.reply(reply);w.tick();
-        assert(w.fault_&&!w.rows&&!w.polling_&&!w.record&&!w.samples_[0].seen);w.disconnectEcu();
+        assert(w.fault_&&!w.rows&&!w.graphs&&!w.polling_&&!w.record&&!w.samples_[0].seen);w.disconnectEcu();
     }
  });
  std::cout<<"PASS "<<n<<" logger ownership, initialization, response, Stop and statistics reset scenarios (Qt/adapter doubles)\n";

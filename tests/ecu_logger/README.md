@@ -63,6 +63,15 @@ with a separate reference recording, then add a second channel, record CSV,
 stop during polling, and reconnect. Verify the correct ECU ID and ensure a
 mismatched XML cannot start a batch. Hardware validation is pending.
 
+## Live graph
+
+Open the Live graph tab to plot complete acquisition cycles. Choose visible
+channels below the graph. Each trace uses its own vertical scale and shares
+the time cursor. Drag across a region to zoom and inspect minimum, maximum
+and mean. Full range restores the visible history. Pause graph freezes a
+snapshot while acquisition and CSV recording continue. The rolling buffer is
+limited to 120 seconds, 3000 cycles and 500000 cells. Start resets the graph.
+
 ## Definition scope
 
 Generic RomRaider SSM2 parameters/switches (CAN ISO15765 and K-Line),
@@ -76,7 +85,7 @@ edited the selection; no saved configuration is overwritten.
 The restricted conversion parser supports arithmetic, parentheses and integer
 bit masks/shifts. Other formulas, unsupported storage and unavailable parameters
 are not fabricated as zero. SSM1, remote interfaces, TCU, 29-bit CAN,
-graphs and external sensors are not included. Native Qt XML parsing and live
+and external sensors are not included. Native Qt XML parsing and live
 ECU compatibility are not confirmed in this environment.
 
 ## Settings pages (Fix3)

@@ -11,6 +11,7 @@
 #include <QVector>
 #include <functional>
 
+class LoggerGraph;
 class SerialPortActions;
 class QComboBox;
 class QTableWidget;
@@ -72,6 +73,10 @@ private:
     QLabel *status_,*sourceLabel_,*identityLabel_;
     QPushButton *start_,*stop_,*record_,*reset_;
     QTimer *pollTimer_;
+    LoggerGraph *graph_;
+    QElapsedTimer graphClock_;
+    void startGraph();
+    void appendGraph();
     QFile csv_;
     QTextStream csvStream_;
     QElapsedTimer csvClock_;
