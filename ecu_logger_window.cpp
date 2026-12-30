@@ -355,6 +355,9 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
     const int first=available_.indexOf(true);
     if(first>=0){
         bool selected=false;for(int i=0;i<selected_.size();++i)if(available_[i]&&selected_[i])selected=true;
+        if(!selected&&d->subuds&&selectionEdited_){
+            error=tr("No selected channels are available for this ECU.");return false;
+        }
         if(!selected)selected_[first]=1;
     }
     updateAvailability();
@@ -399,11 +402,23 @@ bool EcuLoggerWindow::connectEcu(){
     if(!serial_->isDirectConnection()){QMessageBox::warning(this,tr("ECU Logger"),tr("This logger requires a local interface. The remote transport has no exclusive ownership contract."));return false;}
     if(serial_->is_serial_port_open()||serial_->get_is_comm_busy()){QMessageBox::warning(this,tr("Adapter busy"),tr("Disconnect the current adapter owner first. No connection was changed."));return false;}
     const auto *d=definition();if(!d||port_.isEmpty()){QMessageBox::warning(this,tr("ECU Logger"),tr("Select an interface and logger XML first."));return false;}
+    if(d->subuds&&selected_.indexOf(1)<0){
+        setStatus(tr("Select at least one SUBUDS parameter before starting."));return false;
+    }
     busy_=true;fault_=false;connected_=false;updateControls();setStatus(tr("Opening interface..."));
     // No reset or release of an existing connection, even if opening fails.
     serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
     QString error;owned_=serial_->open_serial_port_checked(error);
-    if(owned_){clearIdentity();clearSamples();connected_=initializeEcu(error);fault_=!connected_;if(!connected_&&!d->subuds){available_.fill(false,available_.size());updateAvailability();}}
+    if(owned_){
+        clearIdentity();clearSamples();
+        connected_=initializeEcu(error);fault_=!connected_;
+        if(!connected_){
+            // A failed handshake has no matching list. Restore editable SUBUDS
+            // candidates for the next attempt without borrowing any address.
+            if(!d->subuds||available_.indexOf(true)<0)available_.fill(d->subuds,available_.size());
+            updateAvailability();
+        }
+    }
     busy_=false;
     if(connected_){
         int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].ecuByte<0)++candidates;

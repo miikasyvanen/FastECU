@@ -187,10 +187,15 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Stop available after failed initialization and no polling",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&w.owned_&&!w.startButton.enabled&&w.stopButton.enabled);w.disconnectEcu();assert(!w.owned_&&w.startButton.enabled&&w.adapter.releases==1);});
  test("Last identified ECU rows selectable while stopped and checked on restart",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);w.ssmIdentity();assert(w.connectEcu()&&w.available_[1]);w.disconnectEcu();assert(w.available_[1]&&w.table.enabled);w.selectionEdited_=true;w.selected_={0,1};w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({1}));w.disconnectEcu();});
  test("Changed source cannot acquire adapter",[]{EcuLoggerWindow w;w.acquireGuard_=[&]{++w.revision_;return QString();};assert(!w.connectEcu()&&!w.adapter.opens);});
+ test("Empty SUBUDS selection never opens the port",[]{
+    EcuLoggerWindow w;w.subuds();w.selected_[0]=0;w.selectionEdited_=true;
+    assert(!w.connectEcu()&&!w.adapter.opens&&w.adapter.sent.empty());
+ });
  test("Unknown SUBUDS ID sends no dynamic definitions",[]{
     EcuLoggerWindow w;w.subuds(false);assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==2);
     assert(w.adapter.sent[0]==canFrame(0x7e0,{0x10,3})&&w.adapter.sent[1]==canFrame(0x7e0,{0x22,0xf1,0x82}));
-    w.disconnectEcu();assert(!w.owned_);
+    w.disconnectEcu();assert(!w.owned_&&w.available_[0]&&w.selected_[0]);
+    w.subudsOk();w.disconnectEcu();
  });
  test("Unavailable explicit channel never substituted",[]{
     EcuLoggerWindow w;w.subuds();w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;

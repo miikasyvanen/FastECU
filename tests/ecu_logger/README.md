@@ -137,11 +137,12 @@ The first command runs actual C++ core logic and extracted production lifecycle
 methods against synthetic Qt/adapter doubles, plus static menu, settings and
 transport-integration guards.
 Omit --no-sanitizers to use UBSan where supported. The second runs a native Qt
-XML fixture test (not run in the current environment). It does not open a port.
+XML, graph and viewer test with the offscreen platform. It does not open a port.
 The third builds the full application with the established UCRT64 dependencies.
 
-Native acceptance: verify Settings initially opens UI; Files contains only
-external definitions and the original XML picker; Folders contains the active
+Native acceptance: verify Settings initially opens UI; Files contains the
+original XML picker, SUBUDS file list and reply delay. Confirm both SUBUDS
+settings persist after a restart. Folders contains the active
 FastECU directories with working Browse/Open and persisted custom paths.
 Verify F3 and the toolbar icon only open or raise one logger window;
 load a compatible logger XML and choose units; verify a real ECU value against
