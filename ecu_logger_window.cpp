@@ -2,6 +2,8 @@
 #include "ecu_logger_graph.h"
 #include "ecu_log_viewer.h"
 #include <QTabWidget>
+#include <QPlainTextEdit>
+#include <QFontDatabase>
 #include <QCheckBox>
 #include <QSettings>
 #include <QShowEvent>
@@ -94,6 +96,12 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     auto *scroll=new QScrollArea(tabs);scroll->setWidgetResizable(true);auto *panel=new QWidget(scroll);gauges_=new QGridLayout(panel);gauges_->setAlignment(Qt::AlignTop);gauges_->setContentsMargins(8,8,8,8);gauges_->setSpacing(8);scroll->setWidget(panel);tabs->addTab(scroll,tr("Gauges"));
     graph_=new LoggerGraph(true,tabs);
     tabs->addTab(graph_,tr("Live graph"));
+    console_=new QPlainTextEdit(tabs);
+    console_->setObjectName("loggerConsole");
+    console_->setReadOnly(true);
+    console_->setMaximumBlockCount(2000);
+    console_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    tabs->addTab(console_,tr("Console"));
     split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});layout->addWidget(split,1);
     status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(status_);
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
@@ -172,6 +180,45 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Files. SUBUDS requires ISO15765 CAN."));
     setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters and Start."):errors.join(" | "));
 }
+void EcuLoggerWindow::logEvent(const QString &message)
+{
+    console_->appendPlainText(QDateTime::currentDateTime().toString("[HH:mm:ss.zzz] ")+message);
+}
+
+void EcuLoggerWindow::logStart()
+{
+    const auto now=QDateTime::currentDateTime();
+    console_->appendPlainText(tr("Log started at: %1").arg(now.toString("dd.MM.yyyy HH:mm:ss")));
+    logEvent(tr("Logger type: %1 (%2)").arg(protocol_->currentText(),transport_));
+    const auto shown=[](const QString &value){return value.isEmpty()?tr("not available"):value;};
+    logEvent(tr("CAL ID: %1").arg(shown(calId_)));
+    logEvent(tr("ECU ID: %1").arg(shown(ecuId_)));
+    logEvent(tr("CVN: %1").arg(shown(cvn_)));
+    if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start file log or Save session."));
+}
+
+void EcuLoggerWindow::logCanProblem(const QString &reason,const Bytes &payload)
+{
+    const auto *d=definition();
+    if(!d||!d->can)return;
+    // Keep a noisy bus from flooding the UI. Never log the entire data batch.
+    if(reason==lastCanReason_&&lastCanWarning_.isValid()&&lastCanWarning_.elapsed()<250){
+        ++suppressedWarnings_;return;
+    }
+    lastCanReason_=reason;
+    lastCanWarning_.start();
+    QString text=tr("incorrect CAN answer: %1 | expected RX 0x%2 | request SID 0x%3")
+        .arg(reason).arg(d->ecu,3,16,QLatin1Char('0')).arg(requestSid_,2,16,QLatin1Char('0'));
+    if(expectedPid_>=0)text+=tr(" | expected byte 2: 0x%1").arg(expectedPid_,2,16,QLatin1Char('0'));
+    if(!payload.empty()){
+        text+=" | "+QString::fromLatin1(array(payload).left(24).toHex(' ').toUpper());
+        if(payload.size()>24)text+=" ...";
+    }
+    if(suppressedWarnings_)text+=tr(" (%1 previous messages suppressed)").arg(suppressedWarnings_);
+    suppressedWarnings_=0;
+    logEvent(text);
+}
+
 void EcuLoggerWindow::setStatus(const QString &s) {statusText_=s;status_->setText(s);}
 QString EcuLoggerWindow::group() const {return profileGroup(*definition());}
 void EcuLoggerWindow::saveSelection()
@@ -295,7 +342,7 @@ void EcuLoggerWindow::updateControls(){
 }
 bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error)
 {
-    error.clear();
+    timedOut_=false;error.clear();
     const auto *d=definition();
     if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
     const auto frame=d->can?canFrame(d->tester,request):ssmFrame(static_cast<uint8_t>(d->ecu),static_cast<uint8_t>(d->tester),request);
@@ -311,7 +358,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     const auto *d=definition();
     if(!awaiting_||!d){error=tr("No request in progress.");return Reply::Fault;}
     const auto timeout=[&] {
-        awaiting_=false;
+        awaiting_=false;timedOut_=true;
         error=pending_?tr("Response Pending deadline expired. Press Retry or Stop."):tr("No ECU response. Press Retry or Stop.");
         return Reply::Fault;
     };
@@ -326,7 +373,13 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     }
     if(requestClock_.elapsed()>(pending_?5000:1200))return timeout();
     Bytes payload;
-    if(d->can)canPayload(bytes(received),d->ecu,payload);
+    if(d->can){
+        if(received.size()!=0&&!canPayload(bytes(received),d->ecu,payload)){
+            const auto frame=bytes(received);
+            logCanProblem(tr("Unexpected CAN ID or short frame"),Bytes(frame.begin(),frame.begin()+std::min<std::size_t>(4,frame.size())));
+            return Reply::Waiting;
+        }
+    }
     else {
         const auto chunk=bytes(received);rx_.insert(rx_.end(),chunk.begin(),chunk.end());
         if(rx_.size()>8192){awaiting_=false;error=tr("Invalid SSM frame stream.");return Reply::Fault;}
@@ -339,6 +392,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     if(!payload.empty()&&payload[0]==expected_&&(expectedPid_<0||(payload.size()>=2&&payload[1]==expectedPid_))){
         awaiting_=false;response=std::move(payload);return Reply::Positive;
     }
+    if(d->can&&!payload.empty())logCanProblem(tr("Unexpected service or PID"),payload);
     return Reply::Waiting;
 }
 
@@ -382,7 +436,8 @@ bool EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,Q
 
 void EcuLoggerWindow::clearIdentity()
 {
-    ecuId_.clear();calId_.clear();identityLabel_->setText(tr("ECU ID: -- | CAL ID: --"));
+    ecuId_.clear();calId_.clear();cvn_.clear();
+    identityLabel_->setText(tr("ECU ID: -- | CAL ID: --"));
 }
 
 void EcuLoggerWindow::updateAvailability()
@@ -403,16 +458,56 @@ void EcuLoggerWindow::updateAvailability()
     rebuilding_=false;filterParameters();rebuildGauges();
 }
 
+bool EcuLoggerWindow::readCalibration(QString &error)
+{
+    const auto *d=definition();
+    if(!d||!d->can)return true;
+    // Do not probe a different module or switch the configured CAN filter.
+    if(d->subuds&&(d->tester!=0x7e0||d->ecu!=0x7e8)){
+        logEvent(tr("Mode 09 not requested on this SUBUDS endpoint."));
+        return true;
+    }
+    for(const uint8_t pid:{0x04,0x06}){
+        Bytes response;
+        const auto result=exchange({0x09,pid},0x49,pid,response,error);
+        const bool required=d->id=="SSM"&&pid==4;
+        if(result==Reply::Fault){
+            // Preserve the existing SSM handshake and all I/O and pending deadlines.
+            if(required||!timedOut_||pending_)return false;
+            logEvent(pid==4?tr("CAL ID request timed out."):tr("CVN request timed out."));
+            error.clear();
+            if(pid==4)break;
+            continue;
+        }
+        if(result==Reply::Negative){
+            logEvent((pid==4?tr("CAL ID unavailable: %1"):tr("CVN unavailable: %1")).arg(error));
+            error.clear();
+            continue;
+        }
+        const auto value=pid==4?obdCalId(response):obdCvn(response);
+        if(value.empty()){
+            const auto reason=pid==4?tr("Invalid CAL ID response."):tr("Invalid CVN response.");
+            logCanProblem(reason,response);
+            if(required){error=reason;return false;}
+            continue;
+        }
+        (pid==4?calId_:cvn_)=QString::fromStdString(value);
+    }
+    return true;
+}
+
 bool EcuLoggerWindow::initializeEcu(QString &error)
 {
     const auto *d=definition();if(!d)return false;
     available_.fill(false,d->parameters.size());
     if(d->subuds){
+        // Read legislated OBD information before entering the extended UDS session.
+        if(!readCalibration(error))return false;
         Bytes response;
         if(exchange({0x10,0x03},0x50,0x03,response,error)!=Reply::Positive)return false;
         if(exchange({0x22,0xf1,0x82},0x62,0xf1,response,error)!=Reply::Positive)return false;
         const auto id=subudsEcuId(response);
-        if(id.empty()){error=tr("Invalid SUBUDS ECU ID reply.");return false;}
+        if(id.empty()){error=tr("Invalid SUBUDS ECU ID reply.");logCanProblem(error,response);return false;}
         ecuId_=QString::fromStdString(id);
         identityLabel_->setText(tr("ECU ID: %1").arg(ecuId_));
         bool unavailable=false;
@@ -433,30 +528,21 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         int maxPid=0;for(const auto &p:d->parameters)maxPid=qMax(maxPid,p.pid);
         for(int base=0;base<maxPid&&base<=224;base+=32){
             Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error);
-            if(result!=Reply::Positive||map.size()!=6){if(error.isEmpty())error=tr("Invalid OBD supported-PID response.");return false;}
+            if(result!=Reply::Positive)return false;
+            if(map.size()!=6){error=tr("Invalid OBD supported-PID response.");logCanProblem(error,map);return false;}
             for(int i=0;i<d->parameters.size();++i)if(obdSupported(map,unsigned(base),unsigned(d->parameters[i].pid)))available_[i]=true;
             if(!obdSupported(map,unsigned(base),unsigned(base+32)))break;
         }
-        identityLabel_->setText(tr("ECU ID: not supplied by OBD | CAL ID: --"));
+        if(available_.indexOf(true)>=0&&!readCalibration(error))return false;
     }else{
         // Both actual SSM initialization and identity filtering precede any A8
         // parameter request. The CAN response is EA, K-Line is FF.
         Bytes init;const auto result=exchange(Bytes{static_cast<uint8_t>(d->can?0xaa:0xbf)},d->can?0xea:0xff,-1,init,error);
         if(result!=Reply::Positive)return false;
         const auto id=ssmEcuId(init,d->can);
-        if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");return false;}
+        if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
         ecuId_=QString::fromStdString(id);
-        if(d->can){
-            Bytes cal;const auto resultCal=exchange(Bytes{0x09,0x04},0x49,0x04,cal,error);
-            if(resultCal==Reply::Fault)return false;
-            if(resultCal==Reply::Positive){
-                const auto parsed=obdCalId(cal);
-                if(parsed.empty()){error=tr("Invalid CAL ID response.");return false;}
-                calId_=QString::fromStdString(parsed);
-            }else{
-                emit LOG_W(tr("ECU Logger: CAL ID not available (%1)").arg(error),true,true);error.clear();
-            }
-        }
+        if(d->can&&!readCalibration(error))return false;
         const auto shownCal=calId_.isEmpty()?tr("not available"):calId_;
         identityLabel_->setText(tr("ECU ID: %1 | CAL ID: %2").arg(ecuId_).arg(shownCal));
         emit LOG_I(tr("ECU Logger: ECU ID %1 | CAL ID %2").arg(ecuId_).arg(shownCal),true,true);
@@ -501,11 +587,11 @@ bool EcuLoggerWindow::configureSubuds(QString &error)
     // Clear temporary logger definitions only after the ECU and plan match.
     Bytes response;
     if(exchange({0x2c,0x03},0x6c,0x03,response,error)!=Reply::Positive)return false;
-    if(response.size()!=2){error=tr("Invalid clear-DID response.");return false;}
+    if(response.size()!=2){error=tr("Invalid clear-DID response.");logCanProblem(error,response);return false;}
     for(const auto &frame:subudsPlan_.definitions){
         if(exchange(frame,0x6c,0x02,response,error)!=Reply::Positive)return false;
         if(response!=Bytes{0x6c,0x02,frame[2],frame[3]}){
-            error=tr("Unexpected SUBUDS definition acknowledgement.");return false;
+            error=tr("Unexpected SUBUDS definition acknowledgement.");logCanProblem(error,response);return false;
         }
     }
     return true;
@@ -527,6 +613,7 @@ bool EcuLoggerWindow::connectEcu(){
     if((d->subuds||selectionEdited_)&&selected_.indexOf(1)<0){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
+    logEvent(tr("Connecting: %1").arg(d->id));
     busy_=true;fault_=false;connected_=false;updateControls();setStatus(tr("Opening interface..."));
     // No reset or release of an existing connection, even if opening fails.
     serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
@@ -548,13 +635,16 @@ bool EcuLoggerWindow::connectEcu(){
         int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].ecuByte<0)++candidates;
         if(candidates)emit LOG_W(tr("ECU Logger: %1 generic XML candidates without an ECU capability bit; check definition compatibility.").arg(candidates),true,true);
         const QString info=tr("Connected | %1 | %2 applicable parameters (%3 XML-only) | %4 skipped definitions").arg(d->id).arg(available_.count(true)).arg(candidates).arg(d->skipped);
-        const QString identity=(d->subuds||d->id=="SSM")?tr("ECU ID: %1 | CAL ID: %2").arg(ecuId_).arg(calId_.isEmpty()?tr("not available"):calId_):tr("ECU ID: not supplied by OBD | CAL ID: --");
+        const QString identity=tr("ECU ID: %1 | CAL ID: %2 | CVN: %3")
+            .arg(ecuId_.isEmpty()?tr("not available"):ecuId_)
+            .arg(calId_.isEmpty()?tr("not available"):calId_)
+            .arg(cvn_.isEmpty()?tr("not available"):cvn_);
         identityLabel_->setText(identity+tr(" | XML-only: %1").arg(candidates));
         identityLabel_->setToolTip(info);setStatus(info);emit LOG_I(tr("ECU Logger: ")+info,true,true);
     }
     else{if(error.isEmpty())error=tr("ECU initialization failed.");setStatus(error+(owned_?tr(" Press Retry to reconnect or Stop to release the adapter."):QString()));}
     updateControls();
-    if(!connected_){emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
+    if(!connected_){logEvent(statusText_);emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
     else startPolling();
     return connected_;
 }
@@ -568,15 +658,20 @@ void EcuLoggerWindow::disconnectEcu()
     }
     busy_=true;updateControls();
     const bool released=serial_->release_serial_port_checked();
-    const QString lastId=ecuId_,lastCal=calId_;
+    const QString lastId=ecuId_,lastCal=calId_,lastCvn=cvn_;
     connected_=false;owned_=!released;fault_=!released;busy_=false;stopRequested_=false;
     clearIdentity();clearSamples();
     // Keep the last ECU's available rows editable while stopped. Otherwise
     // ECU-specific parameters could never be selected with only Start/Stop.
     // The next Start revalidates every row against the fresh ECU response.
-    if(!lastId.isEmpty())identityLabel_->setText(tr("Last ECU ID: %1 | CAL ID: %2").arg(lastId).arg(lastCal.isEmpty()?tr("not available"):lastCal));
+    if(!lastId.isEmpty()||!lastCal.isEmpty()||!lastCvn.isEmpty())
+        identityLabel_->setText(tr("Last ECU ID: %1 | CAL ID: %2 | CVN: %3")
+            .arg(lastId.isEmpty()?tr("not available"):lastId)
+            .arg(lastCal.isEmpty()?tr("not available"):lastCal)
+            .arg(lastCvn.isEmpty()?tr("not available"):lastCvn));
     setStatus(released?tr("Stopped. Adapter released."):tr("Adapter release failed. Check the interface, then press Retry or Stop."));
     updateControls();
+    logEvent(statusText_);
     if(!released)QMessageBox::warning(this,tr("ECU Logger"),statusText_);
 }
 void EcuLoggerWindow::startGraph()
@@ -603,6 +698,7 @@ void EcuLoggerWindow::startPolling()
     if(!connected_||fault_||busy_||polling_)return;
     cycle_.clear();for(int i=0;i<selected_.size();++i)if(selected_[i]&&available_[i])cycle_.append(i);
     if(cycle_.isEmpty()){setStatus(tr("Select at least one parameter."));return;}
+    logStart();
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
     startAutoRecording();
@@ -611,6 +707,7 @@ void EcuLoggerWindow::startPolling()
 void EcuLoggerWindow::stopPolling()
 {
     polling_=false;
+    logEvent(tr("Polling stopped."));
     // A reply already in flight must be consumed before another request can
     // start. In particular SSM A8 does not echo the requested address.
     if(!awaiting_)pollTimer_->stop();
@@ -637,7 +734,7 @@ void EcuLoggerWindow::pollOne()
     if(d->subuds){
         if(result==Reply::Negative)result=Reply::Fault;
         if(result==Reply::Positive&&(!subudsPlan_.unpack(response,batch)||batch.size()!=std::size_t(cycle_.size()))){
-            error=tr("Invalid SUBUDS batch length or DID order.");result=Reply::Fault;
+            error=tr("Invalid SUBUDS batch length or DID order.");logCanProblem(error,response);result=Reply::Fault;
         }
     }
     const int count=d->subuds?cycle_.size():1;
@@ -645,6 +742,7 @@ void EcuLoggerWindow::pollOne()
     if(result==Reply::Positive){
         for(int i=0;i<count;++i){
             if(!convertValue(cycle_[cursor_+i],d->subuds?batch[i]:response,values[i],error)){
+                if(!d->subuds)logCanProblem(error,response);
                 result=Reply::Fault;break;
             }
         }
@@ -664,11 +762,11 @@ void EcuLoggerWindow::pollOne()
     if(result==Reply::Fault){
         fault_=true;connected_=false;
         for(int i=0;i<samples_.size();++i){samples_[i].valid=false;refreshSample(i);}
-        stopPolling();setStatus(error);emit LOG_W(tr("ECU Logger: ")+error,true,true);
+        logEvent(error);stopPolling();setStatus(error);emit LOG_W(tr("ECU Logger: ")+error,true,true);
         if(stopRequested_){disconnectEcu();if(!owned_)setStatus(tr("Stopped: %1").arg(error));}
         updateControls();return;
     }
-    if(result==Reply::Negative)setStatus(error);
+    if(result==Reply::Negative){setStatus(error);logEvent(error);}
     if(stopRequested_){disconnectEcu();return;}
     cursor_+=count;
     if(cursor_==cycle_.size()){
@@ -694,12 +792,13 @@ void EcuLoggerWindow::toggleRecording()
     }
     if(!polling_||cycle_.isEmpty())return;
     if(datalogDirectory_.isEmpty()||!QDir().mkpath(datalogDirectory_)){
+        logEvent(tr("Cannot access datalog directory."));
         QMessageBox::warning(this,tr("File log"),tr("Cannot access datalog directory."));return;
     }
     const QString name=QStringLiteral("fastecu_logger_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";
     csv_.setFileName(QDir(datalogDirectory_).filePath(name));
     if(!csv_.open(QIODevice::WriteOnly|QIODevice::NewOnly|QIODevice::Text)){
-        setStatus(tr("Cannot open CSV: %1").arg(csv_.fileName()));
+        setStatus(tr("Cannot open CSV: %1").arg(csv_.fileName()));logEvent(statusText_);
         QMessageBox::warning(this,tr("File log"),csv_.errorString());return;
     }
     csvStream_.setDevice(&csv_);csvStream_.resetStatus();csvClock_.start();
@@ -707,15 +806,16 @@ void EcuLoggerWindow::toggleRecording()
     for(int row:cycle_)csvStream_<<","<<csvQuoted(d->parameters[row].name+" ("+d->parameters[row].conversions[units_[row]].units+")");
     csvStream_<<"\n";csvStream_.flush();
     if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){
-        stopRecording();setStatus(tr("Cannot write CSV header."));
+        stopRecording(true);setStatus(tr("Cannot write CSV header."));
         QMessageBox::warning(this,tr("File log"),statusText_);
     }else{
         skipCsvCycle_=cursor_!=0||awaiting_;setStatus(tr("Recording: %1").arg(csv_.fileName()));
+        logEvent(tr("Start write log file"));
     }
     updateControls();
 }
-void EcuLoggerWindow::appendCsvRow(){csvStream_<<QString::number(csvClock_.elapsed()/1000.0,'f',3);const auto *d=definition();for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}csvStream_<<"\n";csvStream_.flush();if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){stopRecording();setStatus(tr("CSV write failed. Polling continues without file logging."));}}
-bool EcuLoggerWindow::stopRecording()
+void EcuLoggerWindow::appendCsvRow(){csvStream_<<QString::number(csvClock_.elapsed()/1000.0,'f',3);const auto *d=definition();for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}csvStream_<<"\n";csvStream_.flush();if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){stopRecording(true);setStatus(tr("CSV write failed. Polling continues without file logging."));}}
+bool EcuLoggerWindow::stopRecording(bool writeFailed)
 {
     if(!recording())return true;
     const QString fileName=csv_.fileName();
@@ -724,7 +824,9 @@ bool EcuLoggerWindow::stopRecording()
     const bool fileOk=csv_.flush();
     csvStream_.setDevice(nullptr);
     csv_.close();
-    const bool saved=streamOk&&fileOk&&csv_.error()==QFileDevice::NoError;
+    const bool saved=!writeFailed&&streamOk&&fileOk&&csv_.error()==QFileDevice::NoError;
+    logEvent(tr("End write log file"));
+    logEvent((saved?tr("Save log file: %1"):tr("CSV save failed: %1")).arg(fileName));
     if(!saved)emit LOG_W(tr("ECU Logger: CSV finalization failed: %1").arg(fileName),true,true);
     return saved;
 }
@@ -784,7 +886,7 @@ void EcuLoggerWindow::captureSession()
     }
     if(!session_.append(values)){
         saveSession_->setText(tr("Save partial session"));
-        setStatus(tr("Temporary storage failed. Session history is incomplete."));
+        setStatus(tr("Temporary storage failed. Session history is incomplete."));logEvent(statusText_);
         emit LOG_W(statusText_,true,true);
     }
 }
@@ -795,7 +897,7 @@ void EcuLoggerWindow::saveSession()
     const auto file=QStringLiteral("fastecu_session_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";
     snapshotPath_=QDir(datalogDirectory_).filePath(file);
     if(datalogDirectory_.isEmpty()||!QDir().mkpath(datalogDirectory_)||!session_.startSave(snapshotPath_)){
-        setStatus(tr("Cannot start session export. Check the datalog directory and disk space."));return;
+        setStatus(tr("Cannot start session export. Check the datalog directory and disk space."));logEvent(statusText_);return;
     }
     saveSession_->setEnabled(false);
     saveSession_->setText(tr("Saving…"));
@@ -812,10 +914,11 @@ void EcuLoggerWindow::saveSessionChunk()
     saveSession_->setText(session_.failed()?tr("Save partial session"):tr("Save session"));
     updateSessionControls();
     if(!ok){
-        setStatus(tr("Session export failed: %1").arg(snapshotPath_));
+        setStatus(tr("Session export failed: %1").arg(snapshotPath_));logEvent(statusText_);
         emit LOG_W(statusText_,true,true);
         return;
     }
     setStatus((session_.failed()?tr("Partial session saved: %1"):tr("Session saved: %1")).arg(snapshotPath_));
+    logEvent(session_.failed()?statusText_:tr("Save log file: %1").arg(snapshotPath_));
     emit LOG_I(statusText_,true,true);
 }

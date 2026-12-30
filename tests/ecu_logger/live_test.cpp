@@ -64,7 +64,15 @@ int main(int argc,char **argv){
         auto *units=qobject_cast<QComboBox*>(table->cellWidget(0,2));
         assert(units->currentText()=="psi");
         button(w,"Start")->click();assert(w.polling()&&w.recording());
+        auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
+        assert(console&&console->isReadOnly()&&console->maximumBlockCount()==2000);
+        const auto text=[&]{return console->toPlainText();};
+        assert(text().contains("Log started at: ")&&text().contains("Logger type: OBD"));
+        assert(text().contains("CAL ID: LF9B200U")&&text().contains("CVN: 0123ABCD"));
+        assert(text().contains("ECU ID: not available")&&text().contains("Start write log file"));
+        adapter.wrongPid=true;
         wait([&]{return adapter.reads>=4;});
+        assert(text().contains("incorrect CAN answer:")&&text().contains("41 0D 00"));
         adapter.readError=true;wait([&]{return !w.polling();});
         assert(!w.recording()&&w.ownsTransport());
         adapter.readError=false;button(w,"Retry")->click();
@@ -73,7 +81,10 @@ int main(int argc,char **argv){
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         auto files=QDir(tmp.path()).entryList({"fastecu_logger_*.csv"});
         assert(files.size()==2);
+        assert(text().count("Log started at: ")==2&&text().count("End write log file")==2);
+        assert(text().count("Save log file: ")==2&&text().contains("Receive/transport error"));
         for(const auto &name:files){
+            assert(text().contains("Save log file: "+tmp.filePath(name)));
             QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
             assert(csv.readLine().contains("Pressure (psi)")&&csv.readLine().trimmed().endsWith(",14.5"));
         }
@@ -81,10 +92,13 @@ int main(int argc,char **argv){
         units->setCurrentText("kPa");
         button(w,"Start")->click();assert(w.polling()&&!w.recording());
         wait([&]{return adapter.reads>=10;});
+        assert(text().count("Start write log file")==2);
         button(w,"Save session")->click();assert(w.polling()&&!w.recording());
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         files=QDir(tmp.path()).entryList({"fastecu_session_*.csv"});
         assert(files.size()==1);
+        assert(text().contains("Save log file: "+tmp.filePath(files.first())));
+        assert(text().contains("File logging is off."));
         QFile csv(tmp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
         ecu_logger::LogReader reader;
         while(!csv.atEnd())assert(reader.read(csv.readLine().toStdString()));
@@ -124,6 +138,24 @@ int main(int argc,char **argv){
                 protocol->setCurrentIndex(2);
             }
             assert(protocol->currentIndex()==2&&unit()->currentText()=="psi"&&!table->item(0,0)->checkState());
+            if(pass==1){
+                protocol->setCurrentIndex(1);
+                w.setAcquireGuard([]{return QString();});
+                button(w,"Start")->click();
+                assert(w.polling()&&!w.recording());
+                auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
+                const auto text=console->toPlainText();
+                assert(text.contains("Logger type: SUBUDS / SH725XX"));
+                assert(text.contains("CAL ID: LF9B200U")&&text.contains("ECU ID: 92045C7007"));
+                assert(text.contains("CVN: 0123ABCD"));
+                button(w,"Start file log")->click();
+                wait([&]{return adapter.batches>=2;});
+                button(w,"End file log")->click();
+                assert(w.polling()&&!w.recording());
+                assert(console->toPlainText().contains("End write log file"));
+                assert(console->toPlainText().contains("Save log file: "));
+                button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+            }
         }
     }
     {
@@ -151,6 +183,7 @@ int main(int argc,char **argv){
         assert(history.startSave(tmp.filePath("fresh.csv"))&&history.saveChunk());
         QFile fresh(tmp.filePath("fresh.csv"));assert(fresh.open(QIODevice::ReadOnly));
         csv=fresh.readAll();assert(csv.count('\n')==2&&csv.endsWith(",10\n"));
+        std::cout<<"PASS logger console, calibration IDs, CVN, CAN warnings and CSV paths\n";
         std::cout<<"PASS isolated SUBUDS endpoints, 20000 x 98 snapshot, continued polling and session reset\n";
     }
     std::cout<<"PASS native logger UI, settings, auto recording, retry and full session CSV (mock adapter)\n";

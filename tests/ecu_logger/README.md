@@ -57,6 +57,31 @@ Closing the logger discards this history. Save before closing. A temporary
 storage failure is reported and any available prefix is marked partial.
 The CSV viewer's file and sample limits also apply when reopening exports.
 
+### Console
+
+The Console tab keeps the last 2,000 lines in memory, including across Stop
+and Retry. Copy selected text with Ctrl+C. Each successful polling start
+records local time, logger type, CAL ID, ECU ID and CVN. When automatic
+recording is disabled the console explicitly reports that file logging is off.
+
+Start file log and End file log are independent of polling. The console
+reports the saved CSV path only after successful finalization, including
+when Stop or a polling fault closes the CSV. Save session reports its own
+path. Console messages are not inserted into CSV files.
+
+On CAN, Mode 09 PID 04 returns calibration identifiers and PID 06 returns
+four-byte verification numbers displayed as eight hexadecimal digits per
+record. SUBUDS on 7E0/7E8 requests them before entering the extended
+session. No Mode 09 lookup is made on 7A2/7AA or K-Line. The logger
+never substitutes a ROM ID or data from a different endpoint. A missing
+optional response is shown as unavailable. A failed transport, unresolved
+Response Pending or invalid mandatory SSM handshake blocks polling.
+
+Unexpected CAN replies include the expected receive ID, request service
+and up to 24 bytes of the response. For frames outside the configured
+endpoint only the header is shown. Repeated identical warnings are
+rate-limited. ECU refusals, timeouts and adapter errors are logged separately.
+
 ## SUBUDS telemetry (experimental)
 
 In Settings > Files > SUBUDS Logger, use Add XML to register one or more
@@ -74,7 +99,7 @@ CB18_Logger_SUBUDS_Experimental.xml (MPC574XR). Use only a trusted XML for
 your ECU. The adapter must be dedicated to this session. Use the correct
 endpoint from the XML (7E0/7E8 or 7A2/7AA, 500 kbit/s). No endpoint scanning.
 
-Start enters the extended diagnostic session and checks the five-byte F182
+After the optional calibration lookup, Start enters the extended diagnostic session and checks the five-byte F182
 ECU ID against the selected ecuparams. Only an exact match is used. Each
 successful setup clears all temporary dynamic DIDs (2C 03), defines logging
 DIDs and reads them in one 22 request per cycle. This changes temporary

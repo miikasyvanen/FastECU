@@ -108,7 +108,9 @@ struct EcuLoggerWindow{
     bool recording()const{return csv_.isOpen();}const Definition*definition()const{return &def;}
     void updateControls(){++controls;}void setStatus(const QString&s){statusText_=s;}
     void LOG_I(const QString&,bool,bool){++infos;}void LOG_W(const QString&,bool,bool){++warnings;}
-    void toggleRecording();void appendCsvRow();bool stopRecording();
+    QString events;
+    void logEvent(const QString&s){events+=s;events+="|";}
+    void toggleRecording();void appendCsvRow();bool stopRecording(bool=false);
 };
 '''
 cases=r'''
@@ -134,13 +136,13 @@ int main(){
  test("Empty path never launches cwd",[]{assert(!openExistingFolder("")&&shellCalls==0&&desktopCalls==0);});
  test("Relative path never launches cwd",[]{existing.insert("syslogs");assert(!openExistingFolder("syslogs")&&shellCalls==0&&desktopCalls==0);});
  test("Missing directory or regular file never launches",[&]{assert(!openExistingFolder(root+"/missing")&&!openExistingFolder(root+"/file.txt")&&shellCalls==0&&desktopCalls==0);});
- test("End file log reports exact saved path and preserves polling",[]{EcuLoggerWindow w;w.toggleRecording();auto p=w.csv_.fileName();assert(w.recording()&&w.statusText_=="Recording: "+p);w.appendCsvRow();auto content=w.csv_.content;w.awaiting_=true;w.toggleRecording();assert(!w.recording()&&w.csvStream_.device==nullptr&&w.csv_.closes==1&&w.statusText_=="Saved to file: "+p&&w.polling_&&w.owned_&&w.awaiting_&&w.samples_[0].value==1500&&w.csv_.content==content&&w.infos==1&&w.warnings==0);assert(content=="Time (s),\"Engine Speed (rpm)\"\n1.234,1500\n");});
+ test("End file log reports exact saved path and preserves polling",[]{EcuLoggerWindow w;w.toggleRecording();auto p=w.csv_.fileName();assert(w.recording()&&w.statusText_=="Recording: "+p);w.appendCsvRow();auto content=w.csv_.content;w.awaiting_=true;w.toggleRecording();assert(!w.recording()&&w.csvStream_.device==nullptr&&w.csv_.closes==1&&w.events=="Start write log file|End write log file|Save log file: "+p+"|"&&w.statusText_=="Saved to file: "+p&&w.polling_&&w.owned_&&w.awaiting_&&w.samples_[0].value==1500&&w.csv_.content==content&&w.infos==1&&w.warnings==0);assert(content=="Time (s),\"Engine Speed (rpm)\"\n1.234,1500\n");});
  test("Stream flush failure must not report Saved",[]{EcuLoggerWindow w;w.toggleRecording();w.csvStream_.flushOk=false;w.toggleRecording();assert(!w.recording()&&w.polling_&&w.statusText_.find("CSV save failed:")==0&&w.warnings==1&&QMessageBox::warnings==1&&w.infos==0);});
  test("File flush failure must not report Saved",[]{EcuLoggerWindow w;w.toggleRecording();w.csv_.flushOk=false;w.toggleRecording();assert(!w.recording()&&w.polling_&&w.statusText_.find("CSV save failed:")==0&&w.warnings==1&&QMessageBox::warnings==1&&w.infos==0);});
  test("Close error must not report Saved",[]{EcuLoggerWindow w;w.toggleRecording();w.csv_.closeOk=false;w.toggleRecording();assert(!w.recording()&&w.polling_&&w.statusText_.find("CSV save failed:")==0&&w.warnings==1&&w.infos==0);});
- test("Header failure stops CSV but not acquisition",[]{EcuLoggerWindow w;w.csvStream_.flushOk=false;w.toggleRecording();assert(!w.recording()&&w.polling_&&w.statusText_=="Cannot write CSV header."&&QMessageBox::warnings==1&&w.infos==0);});
+ test("Header failure stops CSV but not acquisition",[]{EcuLoggerWindow w;w.csvStream_.flushOk=false;w.toggleRecording();assert(!w.recording()&&w.polling_&&w.events.find("Save log file:")==std::string::npos&&w.statusText_=="Cannot write CSV header."&&QMessageBox::warnings==1&&w.infos==0);});
  test("CSV open failure has no success status",[]{EcuLoggerWindow w;w.csv_.openOk=false;w.toggleRecording();assert(!w.recording()&&w.polling_&&w.statusText_.find("Cannot open CSV:")==0&&QMessageBox::warnings==1&&w.infos==0);});
- test("Row failure closes file and retains polling",[]{EcuLoggerWindow w;w.toggleRecording();w.csv_.flushOk=false;w.appendCsvRow();assert(!w.recording()&&w.polling_&&w.statusText_.find("CSV write failed.")==0&&w.warnings==1&&w.infos==0);});
+ test("Row failure closes file and retains polling",[]{EcuLoggerWindow w;w.toggleRecording();w.csv_.flushOk=false;w.appendCsvRow();assert(!w.recording()&&w.polling_&&w.events.find("Save log file:")==std::string::npos&&w.statusText_.find("CSV write failed.")==0&&w.warnings==1&&w.infos==0);});
  test("New CSV replaces status and uses a new path",[]{EcuLoggerWindow w;w.toggleRecording();auto old=w.csv_.fileName();w.toggleRecording();w.toggleRecording();assert(w.recording()&&w.csv_.fileName()!=old&&w.statusText_=="Recording: "+w.csv_.fileName());w.toggleRecording();assert(w.statusText_=="Saved to file: "+w.csv_.fileName());});
  test("No file to finalize has no side effects",[]{EcuLoggerWindow w;assert(w.stopRecording()&&w.csv_.closes==0&&w.statusText_=="Reading data"&&w.warnings==0);});
  std::cout<<"PASS "<<count<<" folder launch and CSV lifecycle scenarios (API doubles)\n";

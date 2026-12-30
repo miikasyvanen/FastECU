@@ -148,11 +148,35 @@ inline std::string ssmEcuId(const Bytes &payload,bool can) {
 inline bool validEcuId(const std::string &id) {
     return id.size()==10&&std::all_of(id.begin(),id.end(),[](char c){return (c>='0'&&c<='9')||(c>='A'&&c<='F');})&&id!="0000000000"&&id!="FFFFFFFFFF";
 }
-// Mode 09 PID 04, one calibration ID record, with optional trailing padding.
+// Mode 09: each additional CAL ID occupies a complete 16-byte record.
 inline std::string obdCalId(const Bytes &payload) {
+    if(payload.size()>=3&&payload[0]==0x49&&payload[1]==4&&payload[2]>1){
+        if(payload.size()!=3u+16u*payload[2])return {};
+        std::string result;
+        for(std::size_t offset=3;offset<payload.size();offset+=16){
+            Bytes record{0x49,4,1};
+            record.insert(record.end(),payload.begin()+offset,payload.begin()+offset+16);
+            const auto id=obdCalId(record);
+            if(id.empty())return {};
+            if(!result.empty())result+=", ";
+            result+=id;
+        }
+        return result;
+    }
     if(payload.size()<4||payload.size()>19||payload[0]!=0x49||payload[1]!=4||payload[2]!=1)return {};
     std::size_t end=payload.size();while(end>3&&(payload[end-1]==0||payload[end-1]==' '||payload[end-1]==0xff))--end;
     std::string id;for(std::size_t i=3;i<end;++i){const auto c=payload[i];if(c<0x21||c>0x7e)return {};id+=static_cast<char>(c);}return id;
+}
+// Mode 09 PID 06: record count followed by four binary bytes per CVN.
+inline std::string obdCvn(const Bytes &payload) {
+    if(payload.size()<7||payload[0]!=0x49||payload[1]!=6||payload.size()!=3u+4u*payload[2])return {};
+    static const char digits[]="0123456789ABCDEF";
+    std::string result;
+    for(std::size_t i=3;i<payload.size();++i){
+        if(i>3&&(i-3)%4==0)result+=", ";
+        result+=digits[payload[i]>>4];result+=digits[payload[i]&15];
+    }
+    return result;
 }
 inline bool ssmAdvertised(const Bytes &init,int byte,int bit) {
     // XML index is relative to the byte after the response service (legacy

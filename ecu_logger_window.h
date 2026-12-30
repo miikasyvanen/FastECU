@@ -23,6 +23,7 @@ class QLineEdit;
 class QLabel;
 class QPushButton;
 class QTimer;
+class QPlainTextEdit;
 class QCloseEvent;
 
 // One read-only diagnostic owner. MainWindow is responsible for preventing
@@ -54,7 +55,15 @@ private:
     SerialPortActions *serial_;
     std::function<QString()> acquireGuard_;
     QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
-    QString logTablesFile_;
+    QString logTablesFile_,cvn_,lastCanReason_;
+    QPlainTextEdit *console_;
+    QElapsedTimer lastCanWarning_;
+    int suppressedWarnings_=0;
+    bool timedOut_=false;
+    void logEvent(const QString &message);
+    void logStart();
+    void logCanProblem(const QString &reason,const ecu_logger::Bytes &payload);
+    bool readCalibration(QString &error);
     QStringList sources_;
     QVector<QDateTime> modified_;
     unsigned revision_=0;
@@ -116,7 +125,7 @@ private:
     void clearSamples();
     void filterParameters();
     void pollOne();
-    bool stopRecording();
+    bool stopRecording(bool writeFailed=false);
     void appendCsvRow();
     bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error);
     Reply receiveStep(ecu_logger::Bytes &response,QString &error);
