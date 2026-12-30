@@ -55,25 +55,65 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     updateControls();
 }
 const Definition *EcuLoggerWindow::definition() const {const int i=protocol_->currentIndex();return i>=0&&i<definitions_.size()?&definitions_[i]:nullptr;}
-void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,const QString &preferred,const QString &port,const QString &directory,const QString &profileFile) {
+void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,const QString &preferred,const QString &port,const QString &directory,const QString &profileFile,
+                                const QStringList &subudsFiles,int subudsInterval) {
     if(ownsTransport())return;
+    if(port_!=port)++revision_;
     port_=port;datalogDirectory_=directory;profileFile_=profileFile;
-    sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport,xml));
-    // Keep selections while reopening an unchanged window. Reload a changed
-    // definition on the next explicit connection/open, not during acquisition.
-    const QDateTime modified=QFileInfo(xml).lastModified();
-    if(xml_==xml&&transport_==transport&&xmlModified_==modified&&!definitions_.isEmpty())return;
-    xml_=xml;transport_=transport;xmlModified_=modified;QString error;
-    loadDefinitions(xml_,transport_,definitions_,error,unsupported_);
-    {const QSignalBlocker block(protocol_);protocol_->clear();for(const auto &d:definitions_)protocol_->addItem(d.id);const int i=protocol_->findText(preferred.toUpper());if(i>=0)protocol_->setCurrentIndex(i);}
+    subudsInterval_=qBound(10,subudsInterval,1000);
+    QStringList files;
+    if(!xml.isEmpty())files.append(xml);
+    if(isCanTransport(transport))files.append(subudsFiles);
+    files.removeDuplicates();
+    QVector<QDateTime> modified;
+    for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
+    if(xml_==xml&&transport_==transport&&sources_==files&&modified_==modified&&!definitions_.isEmpty()){
+        if(definition())sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,definition()->source));
+        return;
+    }
+    ++revision_;
+    const auto *old=definition();
+    const QString oldFile=old?old->source:QString(),oldId=old?old->id:QString();
+    const auto oldTester=old?old->tester:0;
+    xml_=xml;transport_=transport;sources_=files;modified_=modified;
+    definitions_.clear();unsupported_.clear();
+    QStringList errors;
+    for(const auto &file:files){
+        QVector<Definition> loaded;
+        QString error;QStringList unsupported;
+        if(!loadDefinitions(file,transport_,loaded,error,unsupported))errors.append(QFileInfo(file).fileName()+": "+error);
+        unsupported_.append(unsupported);
+        const auto before=definitions_.size();
+        for(const auto &d:loaded)if(file==xml||d.subuds)definitions_.append(d);
+        if(before==definitions_.size()&&error.isEmpty())errors.append(QFileInfo(file).fileName()+tr(": no SUBUDS channels."));
+    }
+    {
+        const QSignalBlocker block(protocol_);
+        protocol_->clear();
+        int match=-1;
+        for(const auto &d:definitions_){
+            QString name=d.id;
+            if(d.subuds)name=tr("SUBUDS / %1 / %2 / %3").arg(d.id,QString::number(d.tester,16).toUpper(),QFileInfo(d.source).fileName());
+            protocol_->addItem(name);
+            const int index=protocol_->count()-1;
+            protocol_->setItemData(index,d.source,Qt::ToolTipRole);
+            if(d.source==oldFile&&d.id==oldId&&d.tester==oldTester)match=index;
+        }
+        if(match<0)match=protocol_->findText(preferred.toUpper());
+        if(match>=0)protocol_->setCurrentIndex(match);
+    }
+    sourceLabel_->clear();
     populateParameters();
-    setStatus(error.isEmpty()?tr("Disconnected. Choose parameters and Start."):error);
+    if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Files. SUBUDS requires ISO15765 CAN."));
+    setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters and Start."):errors.join(" | "));
 }
 void EcuLoggerWindow::setStatus(const QString &s) {statusText_=s;status_->setText(s);}
 void EcuLoggerWindow::populateParameters() {
     rebuilding_=true;selectionEdited_=false;parameters_->clearContents();parameters_->setRowCount(0);samples_.clear();available_.clear();selected_.clear();units_.clear();cycle_.clear();
     const auto *d=definition();
-    if(d){const int count=d->parameters.size();parameters_->setRowCount(count);samples_.resize(count);available_.fill(true,count);selected_.fill(0,count);units_.fill(0,count);
+    if(d){
+        sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,d->source));
+        const int count=d->parameters.size();parameters_->setRowCount(count);samples_.resize(count);available_.fill(true,count);selected_.fill(0,count);units_.fill(0,count);
         for(int i=0;i<count;++i){const auto &p=d->parameters[i];auto *check=new QTableWidgetItem;check->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);available_[i]=p.ecuIds.empty();check->setCheckState(i==0&&available_[i]?Qt::Checked:Qt::Unchecked);selected_[i]=i==0&&available_[i];if(!available_[i])check->setFlags(Qt::NoItemFlags);parameters_->setItem(i,0,check);
             auto *name=new QTableWidgetItem(p.name);name->setToolTip(p.id+"\n"+p.description);parameters_->setItem(i,1,name);
             auto *unit=new QComboBox(parameters_);for(const auto &v:p.conversions)unit->addItem(v.units);parameters_->setCellWidget(i,2,unit);
@@ -196,8 +236,11 @@ bool EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,Q
     if(!d||row<0||row>=d->parameters.size())return false;
     const auto &p=d->parameters[row];const auto &c=p.conversions[units_[row]];
     Bytes data;double raw=0;
-    if(!valueBytes(response,d->id=="OBD",unsigned(qMax(0,p.pid)),c.type.width,data)||
-       !decode(data,c.type,raw)||!evaluate(c.expression.toStdString(),raw,value)){
+    if(d->subuds)data=response;
+    else if(!valueBytes(response,d->id=="OBD",unsigned(qMax(0,p.pid)),c.type.width,data)){
+        error=tr("Invalid length for %1.").arg(p.name);return false;
+    }
+    if(!decode(data,c.type,raw)||!evaluate(c.expression.toStdString(),raw,value)){
         error=tr("Invalid length, storage type or conversion for %1.").arg(p.name);return false;
     }
     return true;
@@ -219,6 +262,7 @@ void EcuLoggerWindow::updateAvailability()
         if(available_[i])parameters_->item(i,0)->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);
         else parameters_->item(i,0)->setFlags(Qt::NoItemFlags);
         const QString qualification=!available_[i]?tr("Not applicable to this ECU."):
+            d->subuds?tr("Exact ECU ID mapping in XML."):
             (d->id=="SSM"&&p.ecuByte<0?(p.ecuIds.empty()?tr("XML candidate: no ECU-specific capability bit; verify the definition against the ECU."):tr("Exact ECU ID mapping in XML.")):tr("ECU reports support."));
         parameters_->item(i,1)->setToolTip(p.id+"\n"+p.description+"\n"+qualification);
     }
@@ -229,7 +273,29 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
 {
     const auto *d=definition();if(!d)return false;
     available_.fill(false,d->parameters.size());
-    if(d->id=="OBD"){
+    if(d->subuds){
+        Bytes response;
+        if(exchange({0x10,0x03},0x50,0x03,response,error)!=Reply::Positive)return false;
+        if(exchange({0x22,0xf1,0x82},0x62,0xf1,response,error)!=Reply::Positive)return false;
+        const auto id=subudsEcuId(response);
+        if(id.empty()){error=tr("Invalid SUBUDS ECU ID reply.");return false;}
+        ecuId_=QString::fromStdString(id);
+        identityLabel_->setText(tr("ECU ID: %1").arg(ecuId_));
+        bool unavailable=false;
+        for(int i=0;i<available_.size();++i){
+            available_[i]=d->parameters[i].byEcu.count(id)!=0;
+            if(!available_[i]&&selected_[i])unavailable=true;
+        }
+        if(available_.indexOf(true)<0){
+            error=tr("No SUBUDS definitions for ECU ID %1.").arg(ecuId_);
+            return false;
+        }
+        if(selectionEdited_&&unavailable){
+            updateAvailability();
+            error=tr("Selected channels unavailable for this ECU. Stop and review selection.");
+            return false;
+        }
+    }else if(d->id=="OBD"){
         int maxPid=0;for(const auto &p:d->parameters)maxPid=qMax(maxPid,p.pid);
         for(int base=0;base<maxPid&&base<=224;base+=32){
             Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error);
@@ -277,13 +343,43 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
     }
     updateAvailability();
     if(first<0){error=tr("No applicable parameters for the connected ECU in this XML.");return false;}
+    return !d->subuds||configureSubuds(error);
+}
+
+bool EcuLoggerWindow::configureSubuds(QString &error)
+{
+    const auto *d=definition();
+    const auto id=ecuId_.toStdString();
+    std::vector<std::vector<std::uint32_t>> channels;
+    for(int i=0;i<selected_.size();++i){
+        if(!selected_[i]||!available_[i])continue;
+        const auto &mapping=d->parameters[i].byEcu;
+        const auto it=mapping.find(id);
+        if(it==mapping.end()){error=tr("Missing SUBUDS address.");return false;}
+        channels.push_back(it->second);
+    }
+    if(!subudsPlan_.build(channels,d->id=="MPC574XR")){
+        error=tr("SUBUDS request exceeds ECU limits. Select fewer channels.");return false;
+    }
+    // Clear temporary logger definitions only after the ECU and plan match.
+    Bytes response;
+    if(exchange({0x2c,0x03},0x6c,0x03,response,error)!=Reply::Positive)return false;
+    if(response.size()!=2){error=tr("Invalid clear-DID response.");return false;}
+    for(const auto &frame:subudsPlan_.definitions){
+        if(exchange(frame,0x6c,0x02,response,error)!=Reply::Positive)return false;
+        if(response!=Bytes{0x6c,0x02,frame[2],frame[3]}){
+            error=tr("Unexpected SUBUDS definition acknowledgement.");return false;
+        }
+    }
     return true;
 }
 bool EcuLoggerWindow::connectEcu(){
     if(owned_)return connected_&&!fault_;
     if(busy_)return false;
+    const auto revision=revision_;
     const QString blocked=acquireGuard_?acquireGuard_():tr("Transport ownership is unavailable.");
     if(!blocked.isEmpty()){QMessageBox::warning(this,tr("Adapter busy"),blocked);return false;}
+    if(revision_!=revision){setStatus(tr("Source changed. Review the protocol and parameters, then press Start again."));return false;}
     if(!serial_->isDirectConnection()){QMessageBox::warning(this,tr("ECU Logger"),tr("This logger requires a local interface. The remote transport has no exclusive ownership contract."));return false;}
     if(serial_->is_serial_port_open()||serial_->get_is_comm_busy()){QMessageBox::warning(this,tr("Adapter busy"),tr("Disconnect the current adapter owner first. No connection was changed."));return false;}
     const auto *d=definition();if(!d||port_.isEmpty()){QMessageBox::warning(this,tr("ECU Logger"),tr("Select an interface and logger XML first."));return false;}
@@ -291,13 +387,13 @@ bool EcuLoggerWindow::connectEcu(){
     // No reset or release of an existing connection, even if opening fails.
     serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
     QString error;owned_=serial_->open_serial_port_checked(error);
-    if(owned_){clearIdentity();clearSamples();connected_=initializeEcu(error);fault_=!connected_;if(!connected_){available_.fill(false,available_.size());updateAvailability();}}
+    if(owned_){clearIdentity();clearSamples();connected_=initializeEcu(error);fault_=!connected_;if(!connected_&&!d->subuds){available_.fill(false,available_.size());updateAvailability();}}
     busy_=false;
     if(connected_){
         int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].ecuByte<0)++candidates;
         if(candidates)emit LOG_W(tr("ECU Logger: %1 generic XML candidates without an ECU capability bit; check definition compatibility.").arg(candidates),true,true);
         const QString info=tr("Connected | %1 | %2 applicable parameters (%3 XML-only) | %4 skipped definitions").arg(d->id).arg(available_.count(true)).arg(candidates).arg(d->skipped);
-        const QString identity=d->id=="SSM"?tr("ECU ID: %1 | CAL ID: %2").arg(ecuId_).arg(calId_.isEmpty()?tr("not available"):calId_):tr("ECU ID: not supplied by OBD | CAL ID: --");
+        const QString identity=(d->subuds||d->id=="SSM")?tr("ECU ID: %1 | CAL ID: %2").arg(ecuId_).arg(calId_.isEmpty()?tr("not available"):calId_):tr("ECU ID: not supplied by OBD | CAL ID: --");
         identityLabel_->setText(identity+tr(" | XML-only: %1").arg(candidates));
         identityLabel_->setToolTip(info);setStatus(info);emit LOG_I(tr("ECU Logger: ")+info,true,true);
     }
@@ -348,20 +444,46 @@ void EcuLoggerWindow::stopPolling()
 void EcuLoggerWindow::pollOne()
 {
     if((!polling_&&!awaiting_)||!owned_||fault_||cycle_.isEmpty())return;
+    const auto *d=definition();
     const int row=cycle_[cursor_];QString error;Bytes response;
     Reply result=Reply::Waiting;
     if(!awaiting_){
         if(!polling_)return;
         busy_=true;updateControls();
-        const auto *d=definition();const bool obd=d->id=="OBD";
-        if(!beginExchange(valueRequest(row),obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))result=Reply::Fault;
+        const bool obd=d->id=="OBD";
+        if(d->subuds){
+            if(!beginExchange(subudsPlan_.request,0x62,-1,error))result=Reply::Fault;
+        }else if(!beginExchange(valueRequest(row),obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))result=Reply::Fault;
     } else result=receiveStep(response,error);
     if(result==Reply::Waiting){pollTimer_->start(5);return;}
-    double value=0;
-    if(result==Reply::Positive&&!convertValue(row,response,value,error))result=Reply::Fault;
-    auto &sample=samples_[row];sample.valid=result==Reply::Positive;
-    if(sample.valid){sample.value=value;if(!sample.seen){sample.minimum=sample.maximum=value;sample.seen=true;}else{sample.minimum=qMin(sample.minimum,value);sample.maximum=qMax(sample.maximum,value);}}
-    refreshSample(row);busy_=false;
+    std::vector<Bytes> batch;
+    if(d->subuds){
+        if(result==Reply::Negative)result=Reply::Fault;
+        if(result==Reply::Positive&&(!subudsPlan_.unpack(response,batch)||batch.size()!=std::size_t(cycle_.size()))){
+            error=tr("Invalid SUBUDS batch length or DID order.");result=Reply::Fault;
+        }
+    }
+    const int count=d->subuds?cycle_.size():1;
+    std::vector<double> values(count);
+    if(result==Reply::Positive){
+        for(int i=0;i<count;++i){
+            if(!convertValue(cycle_[cursor_+i],d->subuds?batch[i]:response,values[i],error)){
+                result=Reply::Fault;break;
+            }
+        }
+    }
+    if(result!=Reply::Fault)for(int i=0;i<count;++i){
+        const int index=cycle_[cursor_+i];
+        auto &sample=samples_[index];sample.valid=result==Reply::Positive;
+        if(sample.valid){
+            const auto value=values[i];
+            sample.value=value;
+            if(!sample.seen){sample.minimum=sample.maximum=value;sample.seen=true;}
+            else{sample.minimum=qMin(sample.minimum,value);sample.maximum=qMax(sample.maximum,value);}
+        }
+        refreshSample(index);
+    }
+    busy_=false;
     if(result==Reply::Fault){
         fault_=true;connected_=false;
         for(int i=0;i<samples_.size();++i){samples_[i].valid=false;refreshSample(i);}
@@ -371,13 +493,13 @@ void EcuLoggerWindow::pollOne()
     }
     if(result==Reply::Negative)setStatus(error);
     if(stopRequested_){disconnectEcu();return;}
-    ++cursor_;
+    cursor_+=count;
     if(cursor_==cycle_.size()){
         cursor_=0;
         if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow();}
     }
     if(!polling_)setStatus(tr("Polling stopped."));
-    updateControls();if(polling_)pollTimer_->start(10);
+    updateControls();if(polling_)pollTimer_->start(d->subuds?subudsInterval_:10);
 }
 void EcuLoggerWindow::toggleRecording()
 {

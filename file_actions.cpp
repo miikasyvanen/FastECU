@@ -99,6 +99,10 @@ static void normalizeConfigPaths(FileActions::ConfigValuesStructure *configValue
     configValues->ecuflash_definition_files_directory = user_paths::directoryPath(
         user_paths::importedPath(configValues->ecuflash_definition_files_directory, sourceBase, movedFrom), sourceBase);
     configValues->romraider_logger_definition_file = user_paths::importedPath(configValues->romraider_logger_definition_file, sourceBase, movedFrom);
+    for (QString &file : configValues->subuds_logger_definition_files)
+        file = user_paths::importedPath(file, sourceBase, movedFrom);
+    configValues->subuds_logger_definition_files.removeAll(QString());
+    configValues->subuds_logger_definition_files.removeDuplicates();
     for (QString &file : configValues->romraider_definition_files)
         file = user_paths::importedPath(file, sourceBase, movedFrom);
     for (QString &file : configValues->calibration_files)
@@ -176,6 +180,8 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
     QXmlStreamReader reader(&file);
     bool canonicalDatalog = false;
     configValues->calibration_files.clear();
+    configValues->subuds_logger_definition_files.clear();
+    configValues->subuds_poll_interval_ms = 10;
     configValues->romraider_definition_files.clear();
 
     if (reader.readNextStartElement())
@@ -411,6 +417,24 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                             }
                             emit LOG_D("Use EcuFlash definitions: " + configValues->use_ecuflash_definitions, true, true);
                         }
+                        else if (reader.name().toUtf8() == "setting" &&
+                                 (reader.attributes().value("name").toUtf8() == "subuds_logger_definition_files" ||
+                                  reader.attributes().value("name").toUtf8() == "subuds_poll_interval_ms"))
+                        {
+                            const bool files = reader.attributes().value("name").toUtf8() == "subuds_logger_definition_files";
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name().toUtf8() == "value")
+                                {
+                                    const QString data = reader.attributes().value("data").toString().trimmed();
+                                    if (files && !data.isEmpty() && !configValues->subuds_logger_definition_files.contains(data))
+                                        configValues->subuds_logger_definition_files.append(data);
+                                    if (!files && data.toInt() >= 10 && data.toInt() <= 1000)
+                                        configValues->subuds_poll_interval_ms = data.toInt();
+                                }
+                                reader.skipCurrentElement();
+                            }
+                        }
                         else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "logger_definition_file")
                         {
                             while(reader.readNextStartElement())
@@ -623,6 +647,19 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
     stream.writeEndElement();
 
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "subuds_logger_definition_files");
+    for (const QString &file : configValues->subuds_logger_definition_files)
+    {
+        stream.writeEmptyElement("value");
+        stream.writeAttribute("data", file);
+    }
+    stream.writeEndElement();
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "subuds_poll_interval_ms");
+    stream.writeEmptyElement("value");
+    stream.writeAttribute("data", QString::number(configValues->subuds_poll_interval_ms));
+    stream.writeEndElement();
     stream.writeStartElement("setting");
     stream.writeAttribute("name", "logger_definition_file");
     stream.writeStartElement("value");

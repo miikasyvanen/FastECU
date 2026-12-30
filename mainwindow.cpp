@@ -2320,7 +2320,8 @@ void MainWindow::refresh_logger_source()
     ecuLoggerWindow->setSource(configValues->romraider_logger_definition_file,
         configValues->flash_protocol_selected_log_transport,
         configValues->flash_protocol_selected_log_protocol, port,
-        configValues->datalog_files_directory, configValues->logger_file);
+        configValues->datalog_files_directory, configValues->logger_file,
+        configValues->subuds_logger_definition_files, configValues->subuds_poll_interval_ms);
 }
 
 EcuLoggerWindow *MainWindow::show_ecu_logger()

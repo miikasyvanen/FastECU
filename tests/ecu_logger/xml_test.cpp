@@ -25,12 +25,12 @@ int main(int argc,char **argv) {
     <protocol id="OBD"><transports><transport id="iso15765"><module id="ecu" address="0x7E8" tester="0x7E0"/></transport></transports>
     <parameters><parameter id="O24" name="Lambda"><address>0x24</address><conversions><conversion units="lambda" expr="(x&gt;&gt;16)/32768" format="0.000" storagetype="uint32"/></conversions></parameter>
     <parameter id="O0F" name="IAT"><address>0x0F</address><conversions><conversion units="C" expr="x-40" format="0" storagetype="uint8"/><conversion units="F" expr="(x-40)*1.8+32" format="0" storagetype="uint8"/></conversions></parameter></parameters></protocol>
-    <protocol id="SUBUDS"/></protocols></logger>)xml";
+    <protocol id="OTHER"/></protocols></logger>)xml";
     auto write=[&](const QByteArray &v){QFile f(fileName);assert(f.open(QIODevice::WriteOnly|QIODevice::Truncate));assert(f.write(v)==v.size());};
     QVector<Definition> definitions;QString error;QStringList unsupported;
     write(fixture);
     assert(loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
-    assert(definitions.size()==2&&unsupported.contains("SUBUDS"));
+    assert(definitions.size()==2&&unsupported.contains("OTHER"));
     assert(definitions[0].id=="SSM"&&definitions[0].parameters.size()==3&&definitions[0].skipped==5);
     assert(definitions[0].parameters[0].addresses==std::vector<std::uint32_t>({0xe,0xf}));
     assert(definitions[0].parameters[1].ecuIds==std::vector<std::string>({"92045C7007","1122334455"}));
@@ -40,6 +40,23 @@ int main(int argc,char **argv) {
     assert(definitions[1].id=="OBD"&&definitions[1].parameters.size()==2);
     assert(definitions[1].parameters[0].conversions[0].type.width==4&&definitions[1].parameters[0].conversions[0].expression=="(x>>16)/32768");
     assert(definitions[1].parameters[1].conversions.size()==2);
+    assert(!loadDefinitions(fileName,"K-Line",definitions,error,unsupported));
+    write(R"xml(<logger><protocols><protocol id="MPC574XR" baud="500000">
+    <transports><transport id="iso15765">
+    <module id="ecu" tester="7A2" address="7AA"/><module id="ecu (7E0)" tester="7E0" address="7E8"/>
+    </transport></transports><ecuparams>
+    <ecuparam id="A" name="RPM"><ecu id="BB2CA07107,BB2CA07207"><address length="2">0xF8AB2A</address></ecu>
+    <ecu id="92045c7007"><address length="2">0x51802394</address></ecu>
+    <conversions><conversion storagetype="uint16" endian="little" expr="x/4"/></conversions></ecuparam>
+    <ecuparam id="B" name="Overflow"><ecu id="92045C7007"><address length="2">0xFFFFFFFF</address></ecu>
+    <conversions><conversion storagetype="uint16"/></conversions></ecuparam>
+    </ecuparams></protocol></protocols></logger>)xml");
+    assert(loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
+    assert(definitions.size()==2&&definitions[0].tester==0x7a2&&definitions[1].tester==0x7e0);
+    assert(definitions[0].parameters.size()==1&&definitions[0].skipped==1);
+    const auto channel=definitions[0].parameters[0];
+    assert(channel.byEcu.size()==3&&channel.byEcu.at("BB2CA07207")[1]==0xfff8ab2b);
+    assert(channel.byEcu.at("92045C7007")[0]==0x51802394&&channel.conversions.first().type.littleEndian);
     assert(!loadDefinitions(fileName,"K-Line",definitions,error,unsupported));
     write("<logger><protocols>");assert(!loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
     write(R"xml(<config><logger><ecu id="92045C7007"><protocol id="SSM"><parameters><gauges><parameter id="J01"/></gauges><lower_panel><parameter id="E2"/></lower_panel></parameters><switches><switch id="S01"/></switches></protocol></ecu><ecu id="C000A04007"><protocol id="SSM"><parameters><gauges><parameter id="E99"/></gauges></parameters></protocol></ecu></logger></config>)xml");

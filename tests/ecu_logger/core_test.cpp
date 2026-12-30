@@ -1,4 +1,4 @@
-#include "ecu_logger_core.h"
+#include "ecu_logger_subuds.h"
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -36,5 +36,25 @@ int main() {
     check(ssmAvailable(init,"92045C7007",{},-1,-1));check(ssmAvailable(init,"92045C7007",{"C000A04007","92045C7007"},-1,-1));
     check(!ssmAvailable(init,"92045C7007",{"C000A04007"},-1,-1));check(!ssmAvailable(init,"",{},-1,-1));check(!ssmAvailable(init,"92045C7007",{},8,-1));check(!ssmAvailable(init,"92045C7007",{},8,2));check(ssmAvailable(init,"92045C7007",{},8,7));
     check(csvCell("a,b\"c")=="\"a,b\"\"c\"");
+    check(subudsEcuId({0x62,0xf1,0x82,0xbb,0x2c,0xa0,0x71,7,0})=="BB2CA07107");
+    check(subudsEcuId({0x62,0xf1,0x82,0,0,0,0,0}).empty());
+    check(subudsEcuId({0x62,0xf1,0x81,1,2,3,4,5}).empty());
+    auto le=storage("float",4);le.littleEndian=true;
+    check(decode({0,0,0x80,0x3f},le,v)&&v==1);
+    SubudsPlan plan;
+    std::vector<Bytes> out;
+    check(plan.build({{0xffffffff},{0x51802394,0x51802395},{0x51802395}},false));
+    check(plan.unpack({0x62,0xf3,0,0xaa,0xbb,0xcc},out)&&out==std::vector<Bytes>{{0xcc},{0xaa,0xbb},{0xbb}});
+    std::vector<std::vector<uint32_t>> channels;
+    for(unsigned i=0;i<11;++i)channels.push_back({i*4});
+    check(plan.build(channels,false)&&plan.request==Bytes{0x22,0xf3,0,0xf3,1});
+    Bytes batchReply={0x62,0xf3,0,0,1,2,3,4,5,6,7,8,9,0xf3,1,10};
+    check(plan.unpack(batchReply,out)&&out[10]==Bytes{10});
+    batchReply[14]=0;check(!plan.unpack(batchReply,out)&&out.empty());
+    for(unsigned i=11;i<111;++i)channels.push_back({i*4});
+    check(!plan.build(channels,true)&&plan.request.empty());
+    check(plan.build(channels,false)&&plan.definitions.size()==12);
+    channels.clear();for(unsigned i=0;i<101;++i)channels.push_back({i});
+    check(plan.build(channels,false)&&plan.definitions[0][9]==100&&plan.definitions[0][14]==1);
     std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap and CSV assertions\n";
 }

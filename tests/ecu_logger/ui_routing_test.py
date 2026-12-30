@@ -93,6 +93,16 @@ for field, widget in [('ecuflash_definition_files_directory', 'ecuflash_def_dir_
 check('QFileDialog::getOpenFileName' in method(settings, 'void Settings::set_romraider_logger_file('), 'logger XML still file picker')
 check('connect(this, &QDialog::finished, this, &Settings::save_config_file)' in constructor, 'save when settings closes')
 window = read('ecu_logger_window.cpp')
+cfg = ET.parse(root / 'config/fastecu.cfg')
+actions = read('file_actions.cpp')
+for key in ('subuds_logger_definition_files', 'subuds_poll_interval_ms'):
+    item = cfg.find(".//setting[@name='%s']" % key)
+    check(item is not None, key + ' default present')
+    check(key in actions and 'stream.writeAttribute("name", "' + key + '")' in actions and
+          'reader.attributes().value("name").toUtf8() == "' + key + '"' in actions, key + ' read/write')
+    check(key in method(settings, 'int Settings::save_config_file(') and
+          key in method(main, 'void MainWindow::refresh_logger_source('), key + ' settings and logger wiring')
+check('subuds_files->takeItem' in settings and 'QFileDialog::getOpenFileNames' in settings, 'SUBUDS list edits')
 constructor = method(window, 'EcuLoggerWindow::EcuLoggerWindow(')
 check(re.findall(r'new QPushButton\(tr\("([^"]+)"\),this\)', constructor) == ['Start','Stop','Start file log','Reset Data'], 'exact four logger buttons')
 check('connect(start_,&QPushButton::clicked,this,[this]{connectEcu();});' in constructor, 'Start initializes ECU')

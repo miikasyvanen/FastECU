@@ -17,7 +17,7 @@ methods=''.join(extract(sig) for sig in (
  'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
  'bool EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
- 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::connectEcu(',
+ 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::startPolling(',
  'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
  'void EcuLoggerWindow::updateControls(', 'void EcuLoggerWindow::resetData(',
@@ -25,7 +25,7 @@ methods=''.join(extract(sig) for sig in (
 # closeEvent is a one-line definition in the production file; include exactly that line.
 methods += next(line for line in s.splitlines() if line.startswith('void EcuLoggerWindow::closeEvent('))+'\n'
 stub=r'''
-#include "ecu_logger_core.h"
+#include "ecu_logger_subuds.h"
 #include <cassert>
 #include <deque>
 #include <iostream>
@@ -89,11 +89,11 @@ struct SerialPortActions{
     void empty(){incoming.push_back({true,{}});}void fail(){incoming.push_back({false,{}});}
 };
 struct Conversion{Storage type;QString expression="x/4";int decimals=0;};
-struct Parameter{int pid=0xc,ecuByte=-1,ecuBit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
+struct Parameter{std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
-struct Definition{QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0;int skipped=0;Vec<Parameter> parameters;};
+struct Definition{bool subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0;int skipped=0;Vec<Parameter> parameters;};
 struct EcuLoggerWindow:QDialog{
     enum class Reply{Waiting,Positive,Negative,Fault};
     struct Sample{bool seen=false,valid=false;double value=0,minimum=0,maximum=0;QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr;};
@@ -102,6 +102,7 @@ struct EcuLoggerWindow:QDialog{
     Button *start_=&startButton,*stop_=&stopButton,*record_=&recordButton,*reset_=&resetButton,*protocol_=&protocolButton;
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
+    SubudsPlan subudsPlan_;int subudsInterval_=33;unsigned revision_=0;
     Definition def;bool hasDefinition=true,owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,awaiting_=false,pending_=false,skipCsvCycle_=false,selectionEdited_=false,stopRequested_=false;
     int requestSid_=0,expected_=0,expectedPid_=-1,cursor_=0;QElapsedTimer requestClock_;Bytes rx_;
     Vec<int> selected_{1},units_{0},cycle_;Vec<bool> available_{true};Vec<Sample> samples_{1};bool record=false;int rows=0;
@@ -113,9 +114,19 @@ struct EcuLoggerWindow:QDialog{
     void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(){++rows;}
     bool beginExchange(const Bytes&,uint8_t,int,QString&);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&);
     Bytes valueRequest(int)const;bool convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
-    bool initializeEcu(QString&);bool connectEcu();void disconnectEcu();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
+    bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();void disconnectEcu();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
     void tick(){assert(timer.active);timer.active=false;now+=timer.delay;pollOne();}
     void drain(int max=1000){while(timer.active&&max--)tick();assert(!timer.active||max>0);}
+    void subuds(bool known=true){
+        def.id="SH725XX";def.subuds=true;
+        def.parameters[0].byEcu["92045C7007"]={0xfff8ab2a,0xfff8ab2b};
+        adapter.reply({0x50,3,0,50,1,244});
+        adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,uint8_t(known?7:8)});
+    }
+    void subudsOk(){
+        subuds();adapter.reply({0x6c,3});adapter.reply({0x6c,2,0xf3,0});
+        assert(connectEcu()&&polling_&&ecuId_=="92045C7007");
+    }
     void connectOk(){adapter.reply({0x41,0,0,0x10,0,0});assert(connectEcu());assert(owned_&&connected_&&!busy_&&adapter.opens==1&&adapter.releases==0&&polling_&&timer.active);stopPolling();adapter.sent.clear();}
     void ssmIdentity(){adapter.reply({0xea,0xa3,0x10,0x0f,0x92,0x04,0x5c,0x70,0x07,0xf3,0xfa,0xc9,0x8c,0x0b,0x83,0xfe});adapter.reply({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0});}
     void addParameter(const Parameter&p){def.parameters.append(p);selected_.append(0);units_.append(0);available_.append(true);samples_.resize(def.parameters.size());}
@@ -174,6 +185,38 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Stop never releases another owner",[]{EcuLoggerWindow w;w.adapter.open=true;w.disconnectEcu();assert(w.adapter.open&&w.adapter.releases==0&&w.adapter.sent.empty());});
  test("Stop available after failed initialization and no polling",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&w.owned_&&!w.startButton.enabled&&w.stopButton.enabled);w.disconnectEcu();assert(!w.owned_&&w.startButton.enabled&&w.adapter.releases==1);});
  test("Last identified ECU rows selectable while stopped and checked on restart",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);w.ssmIdentity();assert(w.connectEcu()&&w.available_[1]);w.disconnectEcu();assert(w.available_[1]&&w.table.enabled);w.selectionEdited_=true;w.selected_={0,1};w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({1}));w.disconnectEcu();});
+ test("Changed source cannot acquire adapter",[]{EcuLoggerWindow w;w.acquireGuard_=[&]{++w.revision_;return QString();};assert(!w.connectEcu()&&!w.adapter.opens);});
+ test("Unknown SUBUDS ID sends no dynamic definitions",[]{
+    EcuLoggerWindow w;w.subuds(false);assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==2);
+    assert(w.adapter.sent[0]==canFrame(0x7e0,{0x10,3})&&w.adapter.sent[1]==canFrame(0x7e0,{0x22,0xf1,0x82}));
+    w.disconnectEcu();assert(!w.owned_);
+ });
+ test("Unavailable explicit channel never substituted",[]{
+    EcuLoggerWindow w;w.subuds();w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;
+    assert(!w.connectEcu()&&w.adapter.sent.size()==2&&!w.selected_[1]&&w.selected_[0]);
+ });
+ test("Wrong DID acknowledgement stops setup",[]{
+    EcuLoggerWindow w;w.subuds();w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,1});
+    assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==4);
+ });
+ test("SUBUDS batch reorders two channels, handles pending and CSV",[]{
+    EcuLoggerWindow w;auto p=w.def.parameters[0];p.byEcu["92045C7007"]={0xfff8ab28,0xfff8ab29};
+    p.conversions[0].type.littleEndian=true;w.addParameter(p);w.selected_[1]=1;w.subudsOk();
+    assert(w.adapter.sent[2]==canFrame(0x7e0,{0x2c,3}));
+    assert(w.adapter.sent[3]==canFrame(0x7e0,{0x2c,2,0xf3,0,0x14,0xff,0xf8,0xab,0x28,4}));
+    w.record=true;w.tick();assert(w.adapter.sent[4]==canFrame(0x7e0,{0x22,0xf3,0}));
+    w.adapter.reply({0x7f,0x22,0x78});w.tick();assert(w.awaiting_&&!w.rows);
+    w.adapter.reply({0x62,0xf3,0,8,0,0x1f,0x40});w.tick();
+    assert(w.samples_[0].value==2000&&w.samples_[1].value==2&&w.rows==1&&w.timer.delay==33);
+    w.tick();w.disconnectEcu();w.adapter.reply({0x62,0xf3,0,8,0,0x1f,0x40});w.drain();
+    assert(w.adapter.sent.size()==6&&w.rows==1&&!w.owned_);
+ });
+ test("SUBUDS rejects malformed, wrong DID and negative replies without CSV",[]{
+    for(const auto &reply:std::vector<Bytes>{{0x62,0xf3,0,3},{0x62,0xf3,1,3,2},{0x7f,0x22,0x31}}){
+        EcuLoggerWindow w;w.subudsOk();w.record=true;w.tick();w.adapter.reply(reply);w.tick();
+        assert(w.fault_&&!w.rows&&!w.polling_&&!w.record&&!w.samples_[0].seen);w.disconnectEcu();
+    }
+ });
  std::cout<<"PASS "<<n<<" logger ownership, initialization, response, Stop and statistics reset scenarios (Qt/adapter doubles)\n";
 }
 '''

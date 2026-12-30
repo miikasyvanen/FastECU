@@ -80,7 +80,7 @@ private:
 };
 inline bool evaluate(const std::string &expr, double x, double &out) { return Expression(expr,x).evaluate(out); }
 
-struct Storage { int width=0; bool signedValue=false; bool floatValue=false; };
+struct Storage { int width=0; bool signedValue=false; bool floatValue=false; bool littleEndian=false; };
 inline Storage storage(const std::string &s, int fallback) {
     Storage t;
     if(s.empty()) { t.width=fallback; return t; }
@@ -94,7 +94,8 @@ inline Storage storage(const std::string &s, int fallback) {
 }
 inline bool decode(const Bytes &bytes, Storage type, double &value) {
     if(type.width<1||type.width>4||bytes.size()!=static_cast<std::size_t>(type.width))return false;
-    std::uint32_t raw=0; for(auto b:bytes)raw=(raw<<8)|b;
+    std::uint32_t raw=0; for(std::size_t i=0;i<bytes.size();++i)
+        raw=(raw<<8)|bytes[type.littleEndian?bytes.size()-1-i:i];
     if(type.floatValue) { if(type.width!=4||sizeof(float)!=4||!std::numeric_limits<float>::is_iec559)return false; float f;std::memcpy(&f,&raw,4);value=f; }
     else {value=raw;if(type.signedValue&&(raw&(std::uint32_t(1)<<(type.width*8-1))))value-=double(std::uint64_t(1)<<(type.width*8));}
     return std::isfinite(value);

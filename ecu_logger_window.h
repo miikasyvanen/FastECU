@@ -2,6 +2,7 @@
 #define ECU_LOGGER_WINDOW_H
 
 #include "ecu_logger_definitions.h"
+#include "ecu_logger_subuds.h"
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QDateTime>
@@ -27,7 +28,8 @@ class EcuLoggerWindow : public QDialog {
 public:
     explicit EcuLoggerWindow(SerialPortActions *serial, QWidget *parent=nullptr);
     void setSource(const QString &xml,const QString &transport,const QString &preferred,
-                   const QString &port,const QString &datalogDirectory,const QString &profileFile);
+                   const QString &port,const QString &datalogDirectory,const QString &profileFile,
+                   const QStringList &subudsFiles=QStringList(),int subudsInterval=10);
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
     bool ownsTransport() const { return owned_||busy_; }
     bool connected() const { return connected_; }
@@ -47,7 +49,11 @@ private:
     SerialPortActions *serial_;
     std::function<QString()> acquireGuard_;
     QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
-    QDateTime xmlModified_;
+    QStringList sources_;
+    QVector<QDateTime> modified_;
+    unsigned revision_=0;
+    int subudsInterval_=10;
+    ecu_logger::SubudsPlan subudsPlan_;
     QVector<ecu_logger::Definition> definitions_;
     QStringList unsupported_;
     QVector<Sample> samples_;
@@ -94,5 +100,6 @@ private:
     void updateAvailability();
     void clearIdentity();
     bool initializeEcu(QString &error);
+    bool configureSubuds(QString &error);
 };
 #endif

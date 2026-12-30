@@ -288,6 +288,7 @@ HEADERS += \
     serial_port/serial_port_actions_direct.h \
     serial_port/websocketiodevice.h \
     settings.h \
+    ecu_logger_subuds.h \
     ecu_logger_core.h \
     ecu_logger_definitions.h \
     ecu_logger_window.h \

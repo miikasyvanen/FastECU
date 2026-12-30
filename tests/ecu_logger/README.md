@@ -4,13 +4,13 @@ This update is based on the delivered 7e66efea Hitachi integration archive.
 No ECU programming modules, serial transport implementation, bridge, checksum
 algorithms, or vehicle protocol catalog have been changed by this update.
 
-## Use (Fix4)
+## Use
 
 1. In Settings > Files, select the existing RomRaider logger XML file. The
    existing file picker and configuration key are unchanged.
 2. Select the local adapter, ECU target and logging transport in the main window.
    Ecu > Open logger (F3) opens or raises the window without acquiring the port.
-   Select SSM or OBD from the loaded XML and choose parameters and units.
+   Select SSM, OBD or SUBUDS from the loaded XML and choose parameters and units.
 3. Start acquires the free local interface, initializes the ECU, filters the
    definitions and automatically starts reading. SSM CAN obtains the ECU ID
    and CAL ID; K-Line SSM2 obtains the ECU ID. OBD checks supported PID bitmaps.
@@ -32,6 +32,37 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    Stop and new Start still clear all sample values to avoid retaining stale
    values across acquisitions.
 
+## SUBUDS telemetry (experimental)
+
+In Settings > Files > SUBUDS Logger, use Add XML to register one or more
+RomRaider definitions. Remove only unlinks the selected path. Keep the primary
+logger file for SSM/OBD. FastECU saves the additional paths as repeated
+`value` elements in `subuds_logger_definition_files`. The delay after a batch
+reply is `subuds_poll_interval_ms` (10–1000 ms, default 10). Actual sample
+rate also depends on the adapter, ECU and number of channels.
+
+Select ISO15765 CAN and ECU, open F3 and pick the definition by family,
+request ID and filename. The full path appears below the selector. Examples
+from [Jengacat's profiles](https://github.com/Jengacat/subaru-dit-defs/tree/1ced110335877524f633be653ed855738c99be14/logger)
+are DIT_Logger_SUBUDS.xml (SH725XX and RH850) and
+CB18_Logger_SUBUDS_Experimental.xml (MPC574XR). Use only a trusted XML for
+your ECU. The adapter must be dedicated to this session. Use the correct
+endpoint from the XML (7E0/7E8 or 7A2/7AA, 500 kbit/s). No endpoint scanning.
+
+Start enters the extended diagnostic session and checks the five-byte F182
+ECU ID against the selected ecuparams. Only an exact match is used. Each
+successful setup clears all temporary dynamic DIDs (2C 03), defines logging
+DIDs and reads them in one 22 request per cycle. This changes temporary
+diagnostic state. There is no flash or memory write, security access, DTC
+clearing or learning-table operation. Stop drains the pending read, releases
+the interface and lets the diagnostic session time out. A negative response
+or malformed batch stops polling. Press Stop before retrying.
+
+For a first bench check select one verified channel, compare values and units
+with a separate reference recording, then add a second channel, record CSV,
+stop during polling, and reconnect. Verify the correct ECU ID and ensure a
+mismatched XML cannot start a batch. Hardware validation is pending.
+
 ## Definition scope
 
 Generic RomRaider SSM2 parameters/switches (CAN ISO15765 and K-Line),
@@ -44,14 +75,14 @@ selection is read by exact ECU ID and protocol when the operator has not
 edited the selection; no saved configuration is overwritten.
 The restricted conversion parser supports arithmetic, parentheses and integer
 bit masks/shifts. Other formulas, unsupported storage and unavailable parameters
-are not fabricated as zero. SUBUDS, SSM1, remote interfaces, TCU, 29-bit CAN,
+are not fabricated as zero. SSM1, remote interfaces, TCU, 29-bit CAN,
 graphs and external sensors are not included. Native Qt XML parsing and live
 ECU compatibility are not confirmed in this environment.
 
 ## Settings pages (Fix3)
 
 - UI: first/default page, with existing theme, table palette and toolbar settings.
-- Files: RomRaider definition files, RomRaider logger XML file, and EcuFlash
+- Files: RomRaider definition files, RomRaider logger XML file, SUBUDS files and polling delay, and EcuFlash
   definition directory. The existing controls and configuration keys are unchanged.
 - Folders: current FastECU profile root, calibrations, config, definitions,
   kernels, datalogs, syslogs, plus portable settings when applicable. Calibrations

@@ -38,6 +38,8 @@ private:
 
     QLineEdit *ecuflash_def_dir_lineedit;
     QLineEdit *romraider_logger_file_lineedit;
+    QListWidget *subuds_files;
+    QSpinBox *subuds_interval;
     QLineEdit *ecu_cal_dir_lineedit;
     QLineEdit *log_files_dir_lineedit;
 

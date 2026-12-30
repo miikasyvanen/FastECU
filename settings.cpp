@@ -9,6 +9,8 @@
 #include <QUrl>
 #include <QDir>
 #include <QFileInfo>
+#include <QFileDialog>
+#include <QListWidget>
 #include <QMessageBox>
 #include "ui_settings.h"
 #ifdef Q_OS_WIN
@@ -78,6 +80,10 @@ int Settings::save_config_file()
 {
     configValues->ecuflash_definition_files_directory = ecuflash_def_dir_lineedit->text();
     configValues->romraider_logger_definition_file = romraider_logger_file_lineedit->text();
+    configValues->subuds_logger_definition_files.clear();
+    for (int i = 0; i < subuds_files->count(); ++i)
+        configValues->subuds_logger_definition_files.append(subuds_files->item(i)->text());
+    configValues->subuds_poll_interval_ms = subuds_interval->value();
     configValues->calibration_files_directory = ecu_cal_dir_lineedit->text();
     configValues->datalog_files_directory = log_files_dir_lineedit->text();
     FileActions fileActions(this);
@@ -177,6 +183,36 @@ QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructu
     QVBoxLayout *directory_layout = new QVBoxLayout;
     directory_layout->addWidget(romraider_definitions_group);
     directory_layout->addWidget(romraider_logger_file_group);
+    auto *subuds = new QGroupBox(tr("SUBUDS Logger (ISO15765 CAN)"));
+    auto *layout = new QVBoxLayout(subuds);
+    subuds_files = new QListWidget;
+    subuds_files->addItems(configValues->subuds_logger_definition_files);
+    subuds_files->setMinimumHeight(60);
+    subuds_files->setMaximumHeight(100);
+    layout->addWidget(subuds_files);
+    auto *actions = new QHBoxLayout;
+    auto *add = new QPushButton(tr("Add XML..."));
+    auto *remove = new QPushButton(tr("Remove"));
+    connect(add, &QPushButton::clicked, this, [this] {
+        const auto files = QFileDialog::getOpenFileNames(this, tr("SUBUDS definitions"), QString(), tr("XML files (*.xml)"));
+        for (const auto &file : files)
+            if (subuds_files->findItems(file, Qt::MatchExactly).isEmpty())
+                subuds_files->addItem(file);
+    });
+    connect(remove, &QPushButton::clicked, this, [this] {
+        delete subuds_files->takeItem(subuds_files->currentRow());
+    });
+    actions->addWidget(add);
+    actions->addWidget(remove);
+    actions->addStretch();
+    actions->addWidget(new QLabel(tr("Delay after reply")));
+    subuds_interval = new QSpinBox;
+    subuds_interval->setRange(10, 1000);
+    subuds_interval->setSuffix(tr(" ms"));
+    subuds_interval->setValue(configValues->subuds_poll_interval_ms);
+    actions->addWidget(subuds_interval);
+    layout->addLayout(actions);
+    directory_layout->addWidget(subuds);
     directory_layout->addWidget(ecuflash_def_dir_group);
     directory_layout->addStretch(1);
 
