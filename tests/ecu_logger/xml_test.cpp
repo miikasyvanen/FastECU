@@ -6,6 +6,17 @@
 #include <QElapsedTimer>
 #include <QPixmap>
 #include <QTableView>
+#include <QTableWidget>
+#include <QTabWidget>
+#include <QTimer>
+#include <QComboBox>
+#include <QInputDialog>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QSettings>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QFile>
 #ifdef NDEBUG
@@ -83,8 +94,8 @@ int main(int argc,char **argv) {
     pause->setChecked(false);
     assert(!graph.grab().isNull());
 
-    EcuLogViewer viewer(directory.path(),nullptr);
-    auto *table=viewer.findChild<QTableView*>();
+    EcuLogViewer viewer(directory.path(),nullptr,directory.path());
+    auto *table=viewer.findChild<QTableView*>("logSamples");
     assert(table&&table->model());
     write("Time (msec),RPM,Boost\n0,800,\n125,1024,0.2\n");
     viewer.load(fileName);
@@ -93,6 +104,95 @@ int main(int argc,char **argv) {
     assert(table->model()->rowCount()==2&&table->model()->columnCount()==3);
     assert(table->model()->index(1,0).data().toString()=="0.125");
     assert(table->model()->index(0,2).data().toString().isEmpty());
+    viewer.show();
+    auto *channels=viewer.findChild<QListWidget*>("graphChannels");
+    auto *sort=viewer.findChild<QComboBox*>("channelSort");
+    auto *search=viewer.findChild<QLineEdit*>("channelSearch");
+    auto *overlay=viewer.findChild<QSpinBox*>("tracesPerPlot");
+    auto *all=viewer.findChild<QPushButton*>("selectAllChannels");
+    auto *none=viewer.findChild<QPushButton*>("unselectAllChannels");
+    auto *plots=viewer.findChild<QAbstractScrollArea*>("plotArea");
+    auto *tabs=viewer.findChild<QTabWidget*>();
+    auto *grid=viewer.findChild<QTableWidget*>("logGrid");
+    assert(channels&&sort&&search&&overlay&&all&&none&&plots&&tabs&&grid);
+    auto reload=[&](const QByteArray &csv){
+        write(csv);
+        viewer.load(fileName);
+        timeout.restart();
+        while(!table->model()->rowCount()&&timeout.elapsed()<3000)app.processEvents();
+        assert(table->model()->rowCount()>0);
+        app.processEvents();
+    };
+    none->click();
+    search->setText("oOs");
+    all->click();
+    assert(channels->item(0)->isHidden()&&channels->item(0)->checkState()==Qt::Unchecked);
+    assert(channels->item(1)->checkState()==Qt::Checked);
+    search->clear();
+    sort->setCurrentIndex(1);
+    assert(channels->item(0)->text()=="Boost"&&channels->item(0)->data(Qt::UserRole).toInt()==1);
+    channels->setCurrentRow(0);
+    QTimer::singleShot(0,[]{
+        auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        assert(d);
+        d->findChild<QCheckBox*>()->setChecked(false);
+        d->findChild<QLineEdit*>("yMinimum")->setText("-1");
+        d->findChild<QLineEdit*>("yMaximum")->setText("2");
+        d->accept();
+    });
+    viewer.findChild<QPushButton*>("editScale")->click();
+    overlay->setValue(12);
+    assert(overlay->value()==10);
+    reload("Time (s),Boost,Other,RPM\n0,0.5,20,900\n");
+    assert(channels->item(0)->text()=="Boost"&&channels->item(0)->checkState()==Qt::Checked);
+    assert(channels->item(0)->data(Qt::UserRole).toInt()==0&&channels->item(1)->checkState()==Qt::Unchecked);
+    QSettings profile(directory.filePath("log_viewer.ini"),QSettings::IniFormat);
+    assert(profile.value("scale/"+QString::fromLatin1(QByteArray("1:boost").toHex())).toList()==QVariantList({-1.,2.}));
+    assert(overlay->value()==10&&sort->currentIndex()==1);
+    QByteArray columns="Time (s)",values="0";
+    for(int i=0;i<98;++i){
+        columns+=",Param"+QByteArray::number(i);
+        values+=","+QByteArray::number(i);
+    }
+    reload(columns+"\n"+values+"\n");
+    all->click();overlay->setValue(1);app.processEvents();
+    assert(plots->verticalScrollBar()->maximum()>12000);
+    plots->verticalScrollBar()->setValue(plots->verticalScrollBar()->maximum());
+    assert(!viewer.grab().isNull());
+    overlay->setValue(10);
+    assert(plots->verticalScrollBar()->maximum()>0&&!viewer.grab().isNull());
+    none->click();assert(plots->verticalScrollBar()->maximum()==0);
+    reload("Time (s),Load,RPM,AFR\n0,0.4,800,14\n1,0.35,800,12\n2,0.7,1200,\n3,2,2000,11\n");
+    tabs->setCurrentWidget(grid->parentWidget());app.processEvents();
+    auto axis=[&](const char *id,const QString &value){
+        viewer.findChild<QComboBox*>(id)->setCurrentText(value);
+    };
+    axis("gridX","Load");axis("gridY","RPM");axis("gridData","AFR");
+    viewer.findChild<QLineEdit*>("columnBreaks")->setText("0.35 0.7");
+    viewer.findChild<QLineEdit*>("rowBreaks")->setText("800 1200");
+    auto *mapping=viewer.findChild<QComboBox*>("gridMapping");
+    auto *view=viewer.findChild<QComboBox*>("gridView");
+    mapping->setCurrentIndex(0);
+    view->setCurrentIndex(2);
+    assert(grid->rowCount()==3&&grid->columnCount()==3);
+    assert(grid->item(0,0)->text()=="13"&&grid->item(2,2)->text()=="11"&&!grid->item(1,1));
+    const int expected[]={14,12,13,12,14,2};
+    for(int i=0;i<6;++i){
+        view->setCurrentIndex(i);assert(grid->item(0,0)->text().toInt()==expected[i]);
+    }
+    mapping->setCurrentIndex(1);
+    assert(grid->item(0,0)->text()=="1"&&grid->item(0,1)->text()=="1");
+    QTimer::singleShot(0,[]{
+        auto *d=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        assert(d);d->setTextValue("Bench 2x2");d->accept();
+    });
+    viewer.findChild<QPushButton*>("saveGridTemplate")->click();
+    reload("Time (s),RPM,AFR,Load\n0,800,14,0.4\n");
+    assert(viewer.findChild<QComboBox*>("gridTemplate")->currentText()=="Bench 2x2");
+    assert(view->currentIndex()==5&&grid->item(0,1)->text()=="1"&&!grid->item(0,0));
+    viewer.findChild<QLineEdit*>("columnBreaks")->setText("1 1");
+    view->setCurrentIndex(0);assert(!grid->item(0,1));
+    std::cout<<"PASS native profile, sort, filter, selection, scale, scroll, overlays and reusable grid templates\n";
     std::cout<<"PASS native graph, CSV viewer and SUBUDS mappings\n";
     std::cout<<"PASS Qt XML fixture: SSM, OBD, conversions, exact ECU mappings, duplicate IDs, saved selections, wrong transport and malformed XML\n";
 }

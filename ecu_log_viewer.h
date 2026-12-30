@@ -4,6 +4,7 @@
 #include <QDialog>
 #include <QFile>
 
+class EcuLogGrid;
 class LoggerGraph;
 class QLabel;
 class QTimer;
@@ -12,8 +13,8 @@ class LogTable;
 
 class EcuLogViewer : public QDialog {
 public:
-    EcuLogViewer(const QString &directory,QWidget *parent);
-    static void openFile(const QString &directory,QWidget *parent);
+    EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir=QString());
+    static void openFile(const QString &directory,QWidget *parent,const QString &configDir);
     void browse();
     void load(const QString &path);
 protected:
@@ -27,6 +28,7 @@ private:
     QTimer *timer_;
     QLabel *status_;
     LoggerGraph *graph_;
+    EcuLogGrid *grid_;
     LogTable *model_;
     void readChunk();
     void fail(const QString &message);

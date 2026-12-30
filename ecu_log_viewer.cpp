@@ -1,5 +1,8 @@
 #include "ecu_log_viewer.h"
 #include "ecu_logger_graph.h"
+#include "ecu_log_grid.h"
+#include <QDir>
+#include <QSettings>
 #include <QAbstractTableModel>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -7,6 +10,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
@@ -49,27 +53,35 @@ public:
     }
 };
 
-EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent)
+EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir)
     :QDialog(parent,Qt::Window),directory_(directory)
 {
     setWindowTitle(tr("Log viewer"));
     setAttribute(Qt::WA_DeleteOnClose);
-    setAcceptDrops(true);resize(980,650);
+    setAcceptDrops(true);resize(1160,720);
     auto *layout=new QVBoxLayout(this);
     auto *open=new QPushButton(tr("Open CSV..."),this);
     connect(open,&QPushButton::clicked,this,&EcuLogViewer::browse);
-    layout->addWidget(open,0,Qt::AlignLeft);
+    auto *bar=new QHBoxLayout;
+    bar->addWidget(open);
     status_=new QLabel(tr("Choose or drop a FastECU, RomRaider or subaruEdit SSM CSV file."),this);
     status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);
-    layout->addWidget(status_);
+    bar->addWidget(status_,1);
+    layout->addLayout(bar);
     auto *tabs=new QTabWidget(this);
-    graph_=new LoggerGraph(false,tabs);
+    auto *profile=configDir.isEmpty()
+        ?new QSettings(QSettings::IniFormat,QSettings::UserScope,"FastECU","LogViewer",this)
+        :new QSettings(QDir(configDir).filePath("log_viewer.ini"),QSettings::IniFormat,this);
+    graph_=new LoggerGraph(false,tabs,profile);
     tabs->addTab(graph_,tr("Graph"));
     auto *table=new QTableView(tabs);
     model_=new LogTable(graph_->points(),table);
+    table->setObjectName("logSamples");
     table->setModel(model_);
     table->horizontalHeader()->setDefaultSectionSize(180);
     tabs->addTab(table,tr("Samples"));
+    grid_=new EcuLogGrid(graph_->points(),profile,tabs);
+    tabs->addTab(grid_,tr("Grid"));
     layout->addWidget(tabs);
     timer_=new QTimer(this);
     connect(timer_,&QTimer::timeout,this,&EcuLogViewer::readChunk);
@@ -85,11 +97,11 @@ static QFileDialog *logFileDialog(const QString &directory,QWidget *parent)
     return dialog;
 }
 
-void EcuLogViewer::openFile(const QString &directory,QWidget *parent)
+void EcuLogViewer::openFile(const QString &directory,QWidget *parent,const QString &configDir)
 {
     auto *dialog=logFileDialog(directory,parent);
-    connect(dialog,&QFileDialog::fileSelected,parent,[parent](const QString &path){
-        auto *viewer=new EcuLogViewer(QFileInfo(path).absolutePath(),parent);
+    connect(dialog,&QFileDialog::fileSelected,parent,[parent,configDir](const QString &path){
+        auto *viewer=new EcuLogViewer(QFileInfo(path).absolutePath(),parent,configDir);
         viewer->show();
         viewer->load(path);
     });
@@ -121,6 +133,7 @@ void EcuLogViewer::load(const QString &path)
 {
     timer_->stop();input_.close();reader_=LogReader();line_=0;
     model_->replace(graph_,{},{});
+    grid_->reset({});
     input_.setFileName(path);
     if(!QFileInfo(path).isFile()||!input_.open(QIODevice::ReadOnly)){
         fail(tr("Cannot open the selected file."));return;
@@ -153,4 +166,5 @@ void EcuLogViewer::readChunk()
     for(const auto &name:reader_.names)names.append(QString::fromStdString(name));
     status_->setText(tr("%1 | %2 samples | %3 channels").arg(input_.fileName()).arg(int(reader_.points.size())).arg(names.size()));
     model_->replace(graph_,names,std::move(reader_.points));
+    grid_->reset(names);
 }

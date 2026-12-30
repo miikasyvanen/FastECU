@@ -23,7 +23,7 @@ void MainWindow::menu_action_triggered(QString action)
         open_calibration_file(NULL);
     if (action == "open_log_file" || action == "ecu_open_log_file")
     {
-        EcuLogViewer::openFile(configValues->datalog_files_directory, this);
+        EcuLogViewer::openFile(configValues->datalog_files_directory, this, configValues->config_files_directory);
         return;
     }
     if (action == "save_calibration")

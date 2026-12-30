@@ -90,6 +90,47 @@ semicolon and tab delimiters are accepted. Use numeric channels. Empty cells,
 Limits are 64 MiB per file, 64 KiB per record, 512 channels, 500000 rows
 and 8 million cells. The viewer reads in small batches on the event loop.
 
+### Graph profile
+
+The left pane supports case-insensitive search, file order, and A–Z or Z–A
+sorting. Select All and Unselect All affect only rows matching the search.
+Filtering does not hide a checked trace. Drag the divider to resize the pane.
+The first log initially selects two channels. Later opens reuse the last
+selection by header and units, including the occurrence number for duplicates.
+Whitespace and case are normalized. Missing channels stay unchecked and
+opening a different format does not erase the saved list. An intentionally
+empty selection is also remembered. The profile lives in the active FastECU
+config directory in `log_viewer.ini` and is separate from live logging.
+
+Set **Traces per plot** to Separate or 2–10. Consecutive checked rows in
+the current sort order share one time axis per group. Additional groups
+scroll vertically, with at least 150 logical pixels per plot and extra
+space for the legend. Each channel uses its own min/max over the visible
+interval. Highlight a row and click **Y scale** or double-click the row
+to enter fixed bounds. Use the same bounds to compare absolute values
+in matching units. Manual scales, sort order and group size are saved.
+
+### Grid
+
+Choose X, Y and Data to build a colored table from the entire loaded log.
+The built-in Load × RPM template has 16 load points (0.35 to 5.6 g/rev)
+and 16 speed points (800 to 6800 RPM). It selects commanded AFR if the
+corresponding subaruEdit header exists. Select missing channels explicitly.
+Auto axes calculates 16 equal intervals for each non-constant channel.
+Edit either list using increasing numbers separated by spaces (decimal
+point, up to 64 per axis). Press Enter to apply. Reload restores the
+template or recalculates automatic axes. Save as stores a named template
+including channels, points, binning and aggregation. The last selected
+custom template is recalled on the next open.
+
+Nearest point assigns ties to the lower value. Upper bound assigns a sample
+to the first point greater than or equal to it. In both modes values below
+the first point land in the first bin, and values above the last point
+land in >>. Missing X, Y or Data values are skipped. Empty cells stay blank.
+First and Last follow CSV row order. Average, Minimum, Maximum and Count
+use all valid samples in a cell. Hover over a cell for its statistics.
+The grid does not interpolate, modify ROMs or use the graph zoom interval.
+
 ## Definition scope
 
 Generic RomRaider SSM2 parameters/switches (CAN ISO15765 and K-Line),

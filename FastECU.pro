@@ -183,6 +183,7 @@ SOURCES += \
     serial_port/serial_port_actions_direct.cpp \
     serial_port/websocketiodevice.cpp \
     settings.cpp \
+    ecu_log_grid.cpp \
     ecu_log_viewer.cpp \
     ecu_logger_graph.cpp \
     ecu_logger_window.cpp \
@@ -293,6 +294,7 @@ HEADERS += \
     ecu_logger_subuds.h \
     ecu_logger_core.h \
     ecu_logger_definitions.h \
+    ecu_log_grid.h \
     ecu_log_viewer.h \
     ecu_logger_csv.h \
     ecu_logger_graph.h \
