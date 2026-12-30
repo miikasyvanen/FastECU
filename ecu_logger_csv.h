@@ -7,10 +7,11 @@
 #include <string>
 
 namespace ecu_logger {
-// Single-line CSV records from FastECU and RomRaider. Never guess a time unit
+// Single-line CSV records from FastECU, RomRaider and subaruEdit. Never guess a time unit
 // or shift columns when a row is incomplete.
 class LogReader {
     char separator_=',';
+    bool trailingSeparator_=false;
     enum class Time { Seconds,Milliseconds,Clock } mode_=Time::Seconds;
     double origin_=0,day_=0;
     static std::string trim(const std::string &value)
@@ -87,6 +88,9 @@ public:
         std::vector<std::string> fields;
         if(!split(line,fields))return false;
         if(names.empty()){
+            // subaruEdit SSM terminates both the header and each record with a comma.
+            trailingSeparator_=fields[0]=="Time"&&separator_==','&&line.back()==',';
+            if(trailingSeparator_)fields.pop_back();
             if(fields.size()<2)return false;
             if(fields[0]=="Time (s)")mode_=Time::Seconds;
             else if(fields[0]=="Time (msec)"||fields[0]=="Time (ms)")mode_=Time::Milliseconds;
@@ -95,6 +99,12 @@ public:
             for(std::size_t i=1;i<fields.size();++i)if(fields[i].empty())return false;
             names.assign(fields.begin()+1,fields.end());
             return true;
+        }
+        if(trailingSeparator_){
+            if(line.back()!=separator_||!fields.back().empty())return false;
+            fields.pop_back();
+            // Lock the time format on the first sample. Never reinterpret later rows.
+            if(points.empty()&&fields[0].find(':')==std::string::npos)mode_=Time::Milliseconds;
         }
         if(fields.size()!=names.size()+1||points.size()>=500000||
            (points.size()+1)*fields.size()>8000000)return false;

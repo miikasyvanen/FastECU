@@ -76,7 +76,9 @@ limited to 120 seconds, 3000 cycles and 500000 cells. Start resets the graph.
 
 Open F3 > Open log... without starting the adapter. Pick a CSV or drop a
 local file into the viewer. Graph and Samples use the same parsed rows.
-Supported time headers are FastECU `Time (s)`, RomRaider `Time (msec)`,
+subaruEdit SSM CSV files with a trailing comma on every line and a numeric
+`Time` column are read as elapsed milliseconds. The final separator does
+not add an empty channel. Other supported time headers are FastECU `Time (s)`, RomRaider `Time (msec)`,
 `Time (ms)` and `Time` with HH:mm:ss.SSS timestamps. Clock values become
 elapsed seconds from the first row, including midnight rollover. Comma,
 semicolon and tab delimiters are accepted. Use numeric channels. Empty cells,

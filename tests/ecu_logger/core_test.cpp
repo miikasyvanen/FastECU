@@ -79,6 +79,15 @@ int main() {
     check(clock.read("Time\tRPM")&&clock.read("23:59:59.950\t1000")&&clock.read("00:00:00.050\t1024"));
     check(std::abs(clock.points.back().seconds-0.1)<1e-8);
     check(!clock.read("25:10:01.000\t50"));
+    LogReader subaru;
+    check(subaru.read("Time,RPM,Load,\r\n")&&subaru.names.size()==2);
+    check(subaru.read("0, 700, 0.3,")&&subaru.read("250, 800, 0.4,"));
+    check(subaru.points.back().seconds==0.25&&subaru.points.back().values[1]==0.4);
+    check(!subaru.read("500,900,0.5,999")&&!subaru.read("500,900,"));
+    check(subaru.read("500,900,,")&&std::isnan(subaru.points.back().values[1]));
+    check(!subaru.read("00:00:01.000,900,0.6,"));
+    LogReader ambiguous;
+    check(ambiguous.read("Time,RPM")&&!ambiguous.read("250,800"));
     LogReader invalidCsv;
     check(!invalidCsv.read("Time (minutes),RPM")&&!invalidCsv.read(std::string(65537,'z')));
     std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap and CSV assertions\n";

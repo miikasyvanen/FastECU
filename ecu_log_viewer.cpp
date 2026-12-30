@@ -59,7 +59,7 @@ EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent)
     auto *open=new QPushButton(tr("Open CSV..."),this);
     connect(open,&QPushButton::clicked,this,&EcuLogViewer::browse);
     layout->addWidget(open,0,Qt::AlignLeft);
-    status_=new QLabel(tr("Choose or drop a FastECU or RomRaider CSV file."),this);
+    status_=new QLabel(tr("Choose or drop a FastECU, RomRaider or subaruEdit SSM CSV file."),this);
     status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);
     layout->addWidget(status_);
     auto *tabs=new QTabWidget(this);
