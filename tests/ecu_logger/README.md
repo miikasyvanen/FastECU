@@ -6,8 +6,11 @@ algorithms, or vehicle protocol catalog have been changed by this update.
 
 ## Use
 
-1. In Settings > Files, select the existing RomRaider logger XML file. The
-   existing file picker and configuration key are unchanged.
+1. In Settings > Files > OBD / SSM Logger Files, use Add XML to select one or
+   more RomRaider XML files. Remove unlinks the selected files. Make first
+   selects the legacy file stored in `logger_definition_file`. The remaining
+   paths are stored in `additional_logger_definition_files`. Existing single-file
+   configurations work unchanged.
 2. Select the local adapter, ECU target and logging transport in the main window.
    Ecu > Open logger (F3) opens or raises the window without acquiring the port.
    Select SSM, OBD or SUBUDS from the loaded XML and choose parameters and units.
@@ -94,6 +97,12 @@ Unexpected CAN replies include the expected receive ID, request service
 and up to 24 bytes of the response. For frames outside the configured
 endpoint only the header is shown. Repeated identical warnings are
 rate-limited. ECU refusals, timeouts and adapter errors are logged separately.
+
+With multiple files, Protocol lists each protocol and filename separately.
+For example, FA20DIT_Logger.xml, FA20_Early_Logger.xml and FA24_Early_Logger.xml
+provide six choices over ISO15765. Identical filenames show their paths.
+Select the file for your ECU. Polling uses one definition at a time. Channel
+IDs, units and selection remain scoped to each path, protocol and endpoint.
 
 ## SUBUDS telemetry (experimental)
 

@@ -37,7 +37,7 @@ private:
     FileActions::ConfigValuesStructure *configValues;
 
     QLineEdit *ecuflash_def_dir_lineedit;
-    QLineEdit *romraider_logger_file_lineedit;
+    QListWidget *logger_files;
     QListWidget *subuds_files;
     QSpinBox *subuds_interval;
     QLineEdit *log_tables_path;

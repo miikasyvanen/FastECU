@@ -112,7 +112,8 @@ public:
         QStringList calibration_files;
         QStringList romraider_definition_files;
         QString ecuflash_definition_files_directory;
-        QString romraider_logger_definition_file;
+        QString romraider_logger_definition_file; // First XML, also used by the legacy logger.
+        QStringList additional_logger_definition_files;
         QStringList subuds_logger_definition_files;
         int subuds_poll_interval_ms = 10;
         QString log_custom_tables_file;

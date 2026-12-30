@@ -110,9 +110,11 @@ for field, widget, slot, label in [('calibration_files_directory', 'ecu_cal_dir_
     picker = method(settings, 'void Settings::'+slot+'(')
     check('QFileDialog::getExistingDirectory' in picker and widget+'->text()' in picker, label+' browse starts at edited path')
     check(f'configValues->{field} = {widget}->text();' in save, label+' persistence unchanged')
-for field, widget in [('ecuflash_definition_files_directory', 'ecuflash_def_dir_lineedit'), ('romraider_logger_definition_file', 'romraider_logger_file_lineedit')]:
-    check(f'configValues->{field} = {widget}->text();' in save, field+' persistence unchanged')
-check('QFileDialog::getOpenFileName' in method(settings, 'void Settings::set_romraider_logger_file('), 'logger XML still file picker')
+check('configValues->ecuflash_definition_files_directory = ecuflash_def_dir_lineedit->text();' in save, 'EcuFlash unchanged')
+check('configValues->romraider_logger_definition_file = logger_files->count() ? logger_files->item(0)->text()' in save,
+      'first OBD / SSM XML retained for legacy users')
+check('QFileDialog::getOpenFileNames' in method(settings, 'void Settings::set_romraider_logger_file(') and
+      'logger_files->selectedItems()' in files, 'multiple OBD / SSM files can be added and removed')
 check('connect(this, &QDialog::finished, this, &Settings::save_config_file)' in constructor, 'save when settings closes')
 window = read('ecu_logger_window.cpp')
 cfg = ET.parse(root / 'config/fastecu.cfg')
@@ -123,7 +125,7 @@ check('stream.writeAttribute("name", "log_custom_tables_file")' in actions and
       'reader.attributes().value("name").toUtf8() == "log_custom_tables_file"' in actions, 'template XML configuration round trip wiring')
 check('setLogTablesFile(configValues->log_custom_tables_file)' in method(main, 'void MainWindow::refresh_logger_source('),
       'F3 receives the template location')
-for key in ('subuds_logger_definition_files', 'subuds_poll_interval_ms'):
+for key in ('additional_logger_definition_files', 'subuds_logger_definition_files', 'subuds_poll_interval_ms'):
     item = cfg.find(".//setting[@name='%s']" % key)
     check(item is not None, key + ' default present')
     check(key in actions and 'stream.writeAttribute("name", "' + key + '")' in actions and

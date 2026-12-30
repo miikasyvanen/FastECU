@@ -1,7 +1,16 @@
 #include "ecu_logger_window.h"
 #include "fake/serial_port_actions.h"
 #include "ecu_logger_csv.h"
-#include <QtWidgets>
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDir>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTimer>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -196,6 +205,32 @@ int main(int argc,char **argv){
             wait([&]{return adapter.reads>before;});
             button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         }
+    }
+    {
+        QTemporaryDir profile;assert(profile.isValid());
+        const auto second=profile.filePath("test.xml");
+        assert(QFile::copy(xml,second));
+        for(int pass=0;pass<2;++pass){
+            EcuLoggerWindow w(&adapter);
+            w.setSource(xml,"iso15765","OBD","Mock",tmp.path(),profile.filePath("logger.cfg"),{},10,
+                        {xml,second,second,profile.filePath("missing.xml")});
+            auto *protocol=w.findChild<QComboBox*>("loggerProtocol");
+            auto *table=w.findChild<QTableWidget*>("loggerParameters");
+            assert(protocol->count()==2&&protocol->itemText(0)!=protocol->itemText(1));
+            assert(protocol->itemData(1,Qt::ToolTipRole)==second);
+            assert(protocol->currentIndex()==pass);
+            if(!pass){
+                button(w,"Unselect All")->click();
+                protocol->setCurrentIndex(1);
+                assert(table->item(0,0)->checkState()==Qt::Checked);
+                button(w,"Select All")->click();
+            }else{
+                assert(table->item(0,0)->checkState()&&table->item(1,0)->checkState());
+                protocol->setCurrentIndex(0);
+                assert(!table->item(0,0)->checkState()&&!table->item(1,0)->checkState());
+            }
+        }
+        std::cout<<"PASS distinct OBD files, missing and duplicate paths, saved profiles and selection\n";
     }
     {
         LoggerSession history;history.reset();

@@ -80,7 +80,10 @@ Settings::~Settings()
 int Settings::save_config_file()
 {
     configValues->ecuflash_definition_files_directory = ecuflash_def_dir_lineedit->text();
-    configValues->romraider_logger_definition_file = romraider_logger_file_lineedit->text();
+    configValues->romraider_logger_definition_file = logger_files->count() ? logger_files->item(0)->text() : QString();
+    configValues->additional_logger_definition_files.clear();
+    for (int i = 1; i < logger_files->count(); ++i)
+        configValues->additional_logger_definition_files.append(logger_files->item(i)->text());
     configValues->subuds_logger_definition_files.clear();
     for (int i = 0; i < subuds_files->count(); ++i)
         configValues->subuds_logger_definition_files.append(subuds_files->item(i)->text());
@@ -158,17 +161,33 @@ QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructu
     ecuflash_def_dir_layout->addWidget(ecuflash_def_dir_lineedit);
     ecuflash_def_dir_layout->addWidget(ecuflash_def_dir_browse_button);
 
-    QGroupBox *romraider_logger_file_group = new QGroupBox(tr("RomRaider Logger File"));
-    romraider_logger_file_lineedit = new QLineEdit;
-    romraider_logger_file_lineedit->setText(configValues->romraider_logger_definition_file);
-
-    QPushButton *romraider_logger_file_browse_button = new QPushButton;
-    romraider_logger_file_browse_button->setIcon(QIcon(":/icons/document-open.png"));
-    connect(romraider_logger_file_browse_button, &QAbstractButton::clicked, this, &Settings::set_romraider_logger_file);
-
-    QHBoxLayout *romraider_logger_file_layout = new QHBoxLayout;
-    romraider_logger_file_layout->addWidget(romraider_logger_file_lineedit);
-    romraider_logger_file_layout->addWidget(romraider_logger_file_browse_button);
+    auto *romraider_logger_file_group = new QGroupBox(tr("OBD / SSM Logger Files (RomRaider)"));
+    logger_files = new QListWidget;
+    logger_files->setObjectName("loggerFiles");
+    logger_files->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    logger_files->setMinimumHeight(72);
+    logger_files->setMaximumHeight(110);
+    if (!configValues->romraider_logger_definition_file.isEmpty())
+        logger_files->addItem(configValues->romraider_logger_definition_file);
+    logger_files->addItems(configValues->additional_logger_definition_files);
+    auto *loggerActions = new QHBoxLayout;
+    auto *addLogger = new QPushButton(tr("Add XML..."));
+    auto *removeLogger = new QPushButton(tr("Remove"));
+    auto *firstLogger = new QPushButton(tr("Make first"));
+    connect(addLogger, &QPushButton::clicked, this, &Settings::set_romraider_logger_file);
+    connect(removeLogger, &QPushButton::clicked, this, [this] {
+        qDeleteAll(logger_files->selectedItems());
+    });
+    connect(firstLogger, &QPushButton::clicked, this, [this] {
+        const int row = logger_files->currentRow();
+        if (row <= 0) return;
+        logger_files->insertItem(0, logger_files->takeItem(row));
+        logger_files->setCurrentRow(0);
+    });
+    loggerActions->addWidget(addLogger);
+    loggerActions->addWidget(removeLogger);
+    loggerActions->addWidget(firstLogger);
+    loggerActions->addStretch();
 
     QVBoxLayout *definition_layout = new QVBoxLayout;
     definition_layout->addLayout(romraider_def_files_layout);
@@ -180,7 +199,8 @@ QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructu
     ecuflash_def_dir_group->setLayout(ecuflash_def_layout);
 
     QVBoxLayout *romraider_logger_layout = new QVBoxLayout;
-    romraider_logger_layout->addLayout(romraider_logger_file_layout);
+    romraider_logger_layout->addWidget(logger_files);
+    romraider_logger_layout->addLayout(loggerActions);
     romraider_logger_file_group->setLayout(romraider_logger_layout);
 
     QVBoxLayout *directory_layout = new QVBoxLayout;
@@ -459,26 +479,16 @@ void Settings::set_ecuflash_def_dir()
 
 void Settings::set_romraider_logger_file()
 {
-    QString file_dir;
-
-    QDir dir;
-    if (configValues->romraider_logger_definition_file.length() > 0){
-        QFileInfo def_file_name(configValues->romraider_logger_definition_file);
-        QString def_file_dir = def_file_name.absoluteFilePath();
-        file_dir.append(def_file_dir);
-    }
-    else
-        file_dir.append(configValues->definition_files_directory);
-    QString filename = QFileDialog::getOpenFileName(this, tr("Add RomRaider logger file"), file_dir, tr("RomRaider logger file (*.xml)"));
-    qDebug() << "Filename:" << filename;
-    if (!filename.isEmpty())
+    const auto directory = logger_files->count() ? QFileInfo(logger_files->item(0)->text()).absolutePath()
+                                                  : configValues->definition_files_directory;
+    const auto files = QFileDialog::getOpenFileNames(this, tr("OBD / SSM logger definitions"), directory, tr("XML files (*.xml)"));
+    for (const auto &file : files)
     {
-        configValues->romraider_logger_definition_file = filename;
-        romraider_logger_file_lineedit->clear();
-        romraider_logger_file_lineedit->setText(configValues->romraider_logger_definition_file);
+        bool duplicate = false;
+        for (int i = 0; i < logger_files->count(); ++i)
+            if (user_paths::samePath(logger_files->item(i)->text(), file)) { duplicate = true; break; }
+        if (!duplicate) logger_files->addItem(file);
     }
-    //else
-    //    QMessageBox::information(this, tr("RomRaider logger file"), "No logger file selected");
 }
 
 void Settings::set_ecu_cal_dir()

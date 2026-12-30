@@ -2323,7 +2323,8 @@ void MainWindow::refresh_logger_source()
         configValues->flash_protocol_selected_log_transport,
         configValues->flash_protocol_selected_log_protocol, port,
         configValues->datalog_files_directory, configValues->logger_file,
-        configValues->subuds_logger_definition_files, configValues->subuds_poll_interval_ms);
+        configValues->subuds_logger_definition_files, configValues->subuds_poll_interval_ms,
+        configValues->additional_logger_definition_files);
 }
 
 EcuLoggerWindow *MainWindow::show_ecu_logger()

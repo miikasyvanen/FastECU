@@ -34,7 +34,8 @@ public:
     explicit EcuLoggerWindow(SerialPortActions *serial, QWidget *parent=nullptr);
     void setSource(const QString &xml,const QString &transport,const QString &preferred,
                    const QString &port,const QString &datalogDirectory,const QString &profileFile,
-                   const QStringList &subudsFiles=QStringList(),int subudsInterval=10);
+                   const QStringList &subudsFiles=QStringList(),int subudsInterval=10,
+                   const QStringList &additionalFiles=QStringList());
     void setLogTablesFile(const QString &path) { logTablesFile_=path; }
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
     bool ownsTransport() const { return owned_||busy_; }
@@ -64,7 +65,7 @@ private:
     void logStart();
     void logCanProblem(const QString &reason,const ecu_logger::Bytes &payload);
     bool readVehicleInfo(QString &error);
-    QStringList sources_;
+    QStringList sources_,standardFiles_;
     QVector<QDateTime> modified_;
     unsigned revision_=0;
     int subudsInterval_=10;

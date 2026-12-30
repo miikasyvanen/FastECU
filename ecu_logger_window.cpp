@@ -117,7 +117,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
 }
 const Definition *EcuLoggerWindow::definition() const {const int i=protocol_->currentIndex();return i>=0&&i<definitions_.size()?&definitions_[i]:nullptr;}
 void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,const QString &preferred,const QString &port,const QString &directory,const QString &profileFile,
-                                const QStringList &subudsFiles,int subudsInterval) {
+                                const QStringList &subudsFiles,int subudsInterval,const QStringList &additionalFiles) {
     if(ownsTransport())return;
     const bool newProfile=!preferences_||profileFile_!=profileFile;
     if(newProfile){
@@ -131,13 +131,16 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     if(port_!=port)++revision_;
     port_=port;datalogDirectory_=directory;profileFile_=profileFile;
     subudsInterval_=qBound(10,subudsInterval,1000);
-    QStringList files;
-    if(!xml.isEmpty())files.append(xml);
+    QStringList standard;
+    if(!xml.isEmpty())standard.append(xml);
+    for(const auto &file:additionalFiles)
+        if(!file.isEmpty()&&!standard.contains(file,user_paths::pathCase()))standard.append(file);
+    QStringList files=standard;
     if(isCanTransport(transport))files.append(subudsFiles);
     files.removeDuplicates();
     QVector<QDateTime> modified;
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
-    if(!newProfile&&xml_==xml&&transport_==transport&&sources_==files&&modified_==modified&&!definitions_.isEmpty()){
+    if(!newProfile&&xml_==xml&&transport_==transport&&sources_==files&&standardFiles_==standard&&modified_==modified&&!definitions_.isEmpty()){
         if(definition())sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,definition()->source));
         return;
     }
@@ -145,7 +148,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     const auto *old=definition();
     const QString oldFile=old?old->source:QString(),oldId=old?old->id:QString();
     const auto oldTester=old?old->tester:0;
-    xml_=xml;transport_=transport;sources_=files;modified_=modified;
+    xml_=xml;transport_=transport;sources_=files;standardFiles_=standard;modified_=modified;
     definitions_.clear();unsupported_.clear();
     QStringList errors;
     for(const auto &file:files){
@@ -154,8 +157,12 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         if(!loadDefinitions(file,transport_,loaded,error,unsupported))errors.append(QFileInfo(file).fileName()+": "+error);
         unsupported_.append(unsupported);
         const auto before=definitions_.size();
-        for(const auto &d:loaded)if(file==xml||d.subuds)definitions_.append(d);
-        if(before==definitions_.size()&&error.isEmpty())errors.append(QFileInfo(file).fileName()+tr(": no SUBUDS channels."));
+        const bool regular=standard.contains(file);
+        for(const auto &d:loaded){
+            if(file==xml||(d.subuds?subudsFiles.contains(file):regular))definitions_.append(d);
+        }
+        if(before==definitions_.size()&&error.isEmpty())
+            errors.append(QFileInfo(file).fileName()+(regular?tr(": no OBD / SSM channels."):tr(": no SUBUDS channels.")));
     }
     {
         const QSignalBlocker block(protocol_);
@@ -165,6 +172,13 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         for(const auto &d:definitions_){
             QString name=d.id;
             if(d.subuds)name=tr("SUBUDS / %1 / %2 / %3").arg(d.id,QString::number(d.tester,16).toUpper(),QFileInfo(d.source).fileName());
+            else if(standard.size()>1){
+                const auto shortName=QFileInfo(d.source).fileName();
+                const bool duplicate=std::count_if(standard.cbegin(),standard.cend(),[&](const QString &file){
+                    return user_paths::samePath(QFileInfo(file).fileName(),shortName);
+                })>1;
+                name=d.id+" / "+(duplicate?QDir::toNativeSeparators(d.source):shortName);
+            }
             protocol_->addItem(name);
             const int index=protocol_->count()-1;
             protocol_->setItemData(index,d.source,Qt::ToolTipRole);
@@ -172,7 +186,8 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
             if(d.source==oldFile&&d.id==oldId&&d.tester==oldTester)match=index;
         }
         if(previous>=0&&(match<0||newProfile))match=previous;
-        if(match<0)match=protocol_->findText(preferred.toUpper());
+        if(match<0)for(int i=0;i<definitions_.size();++i)
+            if(definitions_[i].id==preferred.toUpper()){match=i;break;}
         if(match>=0)protocol_->setCurrentIndex(match);
     }
     sourceLabel_->clear();
