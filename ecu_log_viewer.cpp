@@ -53,7 +53,7 @@ public:
     }
 };
 
-EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir)
+EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir,const QString &tablesFile)
     :QDialog(parent,Qt::Window),directory_(directory)
 {
     setWindowTitle(tr("Log viewer"));
@@ -80,7 +80,7 @@ EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QStrin
     table->setModel(model_);
     table->horizontalHeader()->setDefaultSectionSize(180);
     tabs->addTab(table,tr("Samples"));
-    grid_=new EcuLogGrid(graph_->points(),profile,tabs);
+    grid_=new EcuLogGrid(graph_->points(),profile,tablesFile,tabs);
     tabs->addTab(grid_,tr("Grid"));
     layout->addWidget(tabs);
     timer_=new QTimer(this);
@@ -97,11 +97,11 @@ static QFileDialog *logFileDialog(const QString &directory,QWidget *parent)
     return dialog;
 }
 
-void EcuLogViewer::openFile(const QString &directory,QWidget *parent,const QString &configDir)
+void EcuLogViewer::openFile(const QString &directory,QWidget *parent,const QString &configDir,const QString &tablesFile)
 {
     auto *dialog=logFileDialog(directory,parent);
-    connect(dialog,&QFileDialog::fileSelected,parent,[parent,configDir](const QString &path){
-        auto *viewer=new EcuLogViewer(QFileInfo(path).absolutePath(),parent,configDir);
+    connect(dialog,&QFileDialog::fileSelected,parent,[parent,configDir,tablesFile](const QString &path){
+        auto *viewer=new EcuLogViewer(QFileInfo(path).absolutePath(),parent,configDir,tablesFile);
         viewer->show();
         viewer->load(path);
     });

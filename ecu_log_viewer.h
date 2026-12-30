@@ -13,8 +13,10 @@ class LogTable;
 
 class EcuLogViewer : public QDialog {
 public:
-    EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir=QString());
-    static void openFile(const QString &directory,QWidget *parent,const QString &configDir);
+    EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir,
+                 const QString &tablesFile);
+    static void openFile(const QString &directory,QWidget *parent,const QString &configDir,
+                         const QString &tablesFile);
     void browse();
     void load(const QString &path);
 protected:

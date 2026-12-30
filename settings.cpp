@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "ecu_log_templates.h"
 #include "appearance.h"
 #include <QComboBox>
 #include <QFormLayout>
@@ -84,6 +85,8 @@ int Settings::save_config_file()
     for (int i = 0; i < subuds_files->count(); ++i)
         configValues->subuds_logger_definition_files.append(subuds_files->item(i)->text());
     configValues->subuds_poll_interval_ms = subuds_interval->value();
+    const auto tables = QDir::fromNativeSeparators(log_tables_path->text());
+    configValues->log_custom_tables_file = user_paths::samePath(tables, user_paths::logCustomTablesFile()) ? QString() : tables;
     configValues->calibration_files_directory = ecu_cal_dir_lineedit->text();
     configValues->datalog_files_directory = log_files_dir_lineedit->text();
     FileActions fileActions(this);
@@ -213,10 +216,69 @@ QVBoxLayout *Settings::create_files_config_page(FileActions::ConfigValuesStructu
     actions->addWidget(subuds_interval);
     layout->addLayout(actions);
     directory_layout->addWidget(subuds);
+
+    auto *templates = new QGroupBox(tr("Log viewer grid templates (XML)"));
+    auto *paths = new QHBoxLayout(templates);
+    log_tables_path = new QLineEdit;
+    log_tables_path->setObjectName("logTablesPath");
+    log_tables_path->setReadOnly(true);
+    connect(log_tables_path, &QLineEdit::textChanged, this, [this](const QString &path) {
+        log_tables_path->setToolTip(path + "\n" + tr("Applies to newly opened log viewers."));
+    });
+    log_tables_path->setText(QDir::toNativeSeparators(user_paths::logCustomTablesFile(configValues->log_custom_tables_file)));
+    paths->addWidget(log_tables_path, 1);
+    auto *browse = new QPushButton(tr("Browse…"));
+    auto *create = new QPushButton(tr("New…"));
+    auto *reset = new QPushButton(tr("Default"));
+    paths->addWidget(browse);
+    paths->addWidget(create);
+    paths->addWidget(reset);
+    connect(reset, &QPushButton::clicked, this, [this] {
+        log_tables_path->setText(QDir::toNativeSeparators(user_paths::logCustomTablesFile()));
+    });
+    connect(browse, &QPushButton::clicked, this, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Select grid templates"),
+            QDir::fromNativeSeparators(log_tables_path->text()), tr("XML files (*.xml)"));
+        if (path.isEmpty()) return;
+        log_templates::Catalog catalog(path);
+        const auto error = catalog.read();
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, tr("Grid templates"), error);
+            return;
+        }
+        log_tables_path->setText(QDir::toNativeSeparators(path));
+    });
+    connect(create, &QPushButton::clicked, this, [this] {
+        auto path = QFileDialog::getSaveFileName(this, tr("New grid templates file"),
+            QDir::fromNativeSeparators(log_tables_path->text()), tr("XML files (*.xml)"),
+            nullptr, QFileDialog::DontConfirmOverwrite);
+        if (path.isEmpty()) return;
+        if (!path.endsWith(".xml", Qt::CaseInsensitive)) path += ".xml";
+        if (user_paths::present(path)) {
+            QMessageBox::information(this, tr("Grid templates"), tr("File already exists. Use Browse to select it."));
+            return;
+        }
+        const auto error = log_templates::create(path);
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, tr("Grid templates"), error);
+            return;
+        }
+        log_tables_path->setText(QDir::toNativeSeparators(path));
+    });
+    directory_layout->addWidget(templates);
     directory_layout->addWidget(ecuflash_def_dir_group);
     directory_layout->addStretch(1);
 
-    return directory_layout;
+    auto *contents = new QWidget;
+    contents->setLayout(directory_layout);
+    auto *scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(contents);
+    auto *page = new QVBoxLayout;
+    page->setContentsMargins(0, 0, 0, 0);
+    page->addWidget(scroll);
+    return page;
 }
 
 QVBoxLayout *Settings::create_ui_config_page(FileActions::ConfigValuesStructure *configValues)

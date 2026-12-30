@@ -182,6 +182,7 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
     configValues->calibration_files.clear();
     configValues->subuds_logger_definition_files.clear();
     configValues->subuds_poll_interval_ms = 10;
+    configValues->log_custom_tables_file.clear();
     configValues->romraider_definition_files.clear();
 
     if (reader.readNextStartElement())
@@ -435,6 +436,15 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                                 reader.skipCurrentElement();
                             }
                         }
+                        else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "log_custom_tables_file")
+                        {
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name().toUtf8() == "value")
+                                    configValues->log_custom_tables_file = reader.attributes().value("data").toString().trimmed();
+                                reader.skipCurrentElement();
+                            }
+                        }
                         else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "logger_definition_file")
                         {
                             while(reader.readNextStartElement())
@@ -647,6 +657,11 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
     stream.writeEndElement();
 
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "log_custom_tables_file");
+    stream.writeEmptyElement("value");
+    stream.writeAttribute("data", configValues->log_custom_tables_file);
+    stream.writeEndElement();
     stream.writeStartElement("setting");
     stream.writeAttribute("name", "subuds_logger_definition_files");
     for (const QString &file : configValues->subuds_logger_definition_files)

@@ -1,6 +1,8 @@
 #include "ecu_logger_definitions.h"
 #include "ecu_logger_graph.h"
 #include "ecu_log_viewer.h"
+#include "ecu_log_templates.h"
+#include "user_paths.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QElapsedTimer>
@@ -94,7 +96,25 @@ int main(int argc,char **argv) {
     pause->setChecked(false);
     assert(!graph.grab().isNull());
 
-    EcuLogViewer viewer(directory.path(),nullptr,directory.path());
+    const auto custom=directory.filePath("custom/log_custom_tables.xml");
+    assert(user_paths::logCustomTablesFile()==QDir(user_paths::defaultRoot()).filePath("log_custom_tables.xml"));
+    assert(user_paths::logCustomTablesFile(custom)==custom);
+    QSettings old(directory.filePath("legacy.ini"),QSettings::IniFormat);
+    old.setValue("templates/54657374",QStringList{"Load","RPM","AFR","0.3 0.6","800 2000","1","0"});
+    assert(log_templates::create(custom,&old).isEmpty());
+    assert(!log_templates::create(custom).isEmpty());
+    log_templates::Catalog catalog(custom);
+    assert(catalog.read().isEmpty()&&catalog.names().size()==2);
+    const auto stock=catalog.table(log_templates::defaultName());
+    assert(stock.cols.startsWith("0.35 0.70")&&stock.rows.endsWith("6400 6800"));
+    assert(catalog.table("Test").rows=="800 2000"&&catalog.table("Test").cols=="0.3 0.6");
+    assert(old.contains("templates/54657374"));
+    log_templates::Catalog other(custom);
+    assert(other.read().isEmpty());
+    assert(catalog.remove("Test").isEmpty());
+    assert(!other.remove(log_templates::defaultName()).isEmpty());
+    assert(other.read().isEmpty()&&other.names().size()==1);
+    EcuLogViewer viewer(directory.path(),nullptr,directory.path(),custom);
     auto *table=viewer.findChild<QTableView*>("logSamples");
     assert(table&&table->model());
     write("Time (msec),RPM,Boost\n0,800,\n125,1024,0.2\n");
@@ -192,6 +212,27 @@ int main(int argc,char **argv) {
     assert(view->currentIndex()==5&&grid->item(0,1)->text()=="1"&&!grid->item(0,0));
     viewer.findChild<QLineEdit*>("columnBreaks")->setText("1 1");
     view->setCurrentIndex(0);assert(!grid->item(0,1));
+    assert(catalog.read().isEmpty()&&catalog.names().contains("Bench 2x2"));
+    const auto bench=catalog.table("Bench 2x2");
+    assert(bench.rows=="800 1200"&&bench.cols=="0.35 0.7"&&bench.view==5&&bench.mapping==1);
+    auto *refresh=viewer.findChild<QPushButton*>("reloadGridTemplates");
+    auto *templates=viewer.findChild<QComboBox*>("gridTemplate");
+    assert(refresh&&templates);
+    log_templates::Table extra;
+    extra.name="Road & test";extra.cols="1 2";extra.rows="900 1300";
+    assert(catalog.add(extra).isEmpty());
+    refresh->click();
+    assert(templates->findText(extra.name)>0);
+    templates->setCurrentText(extra.name);
+    assert(viewer.findChild<QLineEdit*>("rowBreaks")->text()=="900 1300");
+    QFile malformed(custom);
+    assert(malformed.open(QIODevice::WriteOnly|QIODevice::Truncate));
+    malformed.write("<ecus>");malformed.close();
+    refresh->click();
+    assert(!viewer.findChild<QPushButton*>("saveGridTemplate")->isEnabled());
+    assert(!catalog.remove(extra.name).isEmpty());
+    assert(malformed.open(QIODevice::ReadOnly)&&malformed.readAll()=="<ecus>");
+    std::cout<<"PASS XML grid catalog, migration, multiple templates, reload, stale and invalid files\n";
     std::cout<<"PASS native profile, sort, filter, selection, scale, scroll, overlays and reusable grid templates\n";
     std::cout<<"PASS native graph, CSV viewer and SUBUDS mappings\n";
     std::cout<<"PASS Qt XML fixture: SSM, OBD, conversions, exact ECU mappings, duplicate IDs, saved selections, wrong transport and malformed XML\n";

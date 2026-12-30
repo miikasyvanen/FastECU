@@ -113,7 +113,7 @@ in matching units. Manual scales, sort order and group size are saved.
 ### Grid
 
 Choose X, Y and Data to build a colored table from the entire loaded log.
-The built-in Load × RPM template has 16 load points (0.35 to 5.6 g/rev)
+The default RPM vs Load template has 16 load points (0.35 to 5.6 g/rev)
 and 16 speed points (800 to 6800 RPM). It selects commanded AFR if the
 corresponding subaruEdit header exists. Select missing channels explicitly.
 Auto axes calculates 16 equal intervals for each non-constant channel.
@@ -130,6 +130,40 @@ land in >>. Missing X, Y or Data values are skipped. Empty cells stay blank.
 First and Last follow CSV row order. Average, Minimum, Maximum and Count
 use all valid samples in a cell. Hover over a cell for its statistics.
 The grid does not interpolate, modify ROMs or use the graph zoom interval.
+
+### Grid template file
+
+Open **Settings > Files > Log viewer grid templates (XML)**. **Browse…**
+validates an existing file, **New…** creates a separate XML file with
+the default template and **Default** returns to the system Documents
+folder. Open a new log viewer to use the changed location.
+
+An empty `log_custom_tables_file` in `fastecu.cfg` selects
+`%Documents%\FastECU\log_custom_tables.xml`. FastECU resolves Documents
+through Qt, including redirected Windows folders. On first opening the
+viewer with no default file, FastECU creates it and copies valid templates
+from the old `log_viewer.ini` once. The INI retains the graph profile and
+the original entries. Existing files are left untouched when opening logs.
+
+Each file can contain multiple named tables. For example, rows define
+Y and columns define X in this two-by-two grid.
+
+```xml
+<ecus>
+  <ecu_tools>
+    <log_custom_table name="RPM vs Load 2x2" type="3">
+      <rows><value>800</value><value>1200</value></rows>
+      <cols><value>0.35</value><value>0.70</value></cols>
+    </log_custom_table>
+  </ecu_tools>
+</ecus>
+```
+
+**Grid > Save as…** adds a named table to this file with optional FastECU
+attributes `x`, `y`, `data`, `view` and `mapping`. For an axes-only template,
+select the channels in the viewer. Use **Reload** after external edits.
+FastECU refuses to overwrite a file that has changed since loading.
+If the file is missing or invalid, automatic axes remain available.
 
 ## Definition scope
 
@@ -150,7 +184,7 @@ ECU compatibility are not confirmed in this environment.
 ## Settings pages (Fix3)
 
 - UI: first/default page, with existing theme, table palette and toolbar settings.
-- Files: RomRaider definition files, RomRaider logger XML file, SUBUDS files and polling delay, and EcuFlash
+- Files: RomRaider definition files, RomRaider logger XML file, SUBUDS files and polling delay, grid template XML, and EcuFlash
   definition directory. The existing controls and configuration keys are unchanged.
 - Folders: current FastECU profile root, calibrations, config, definitions,
   kernels, datalogs, syslogs, plus portable settings when applicable. Calibrations

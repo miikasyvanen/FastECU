@@ -2314,7 +2314,9 @@ QString MainWindow::logger_acquire_blocker()
 
 void MainWindow::refresh_logger_source()
 {
-    if (!ecuLoggerWindow || logger_owns_transport()) return;
+    if (!ecuLoggerWindow) return;
+    ecuLoggerWindow->setLogTablesFile(configValues->log_custom_tables_file);
+    if (logger_owns_transport()) return;
     const int index = serial_port_list->currentIndex();
     const QString port = serial_ports.value(index);
     ecuLoggerWindow->setSource(configValues->romraider_logger_definition_file,

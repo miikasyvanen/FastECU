@@ -1,4 +1,5 @@
 #include "ecu_log_grid.h"
+#include "user_paths.h"
 #include <QComboBox>
 #include <QGridLayout>
 #include <QHeaderView>
@@ -39,15 +40,10 @@ struct Cell {
 
 using Axis=std::vector<double>;
 Axis parseAxis(const QString &text){
-    const auto parts=text.split(QRegularExpression("[,;\\s]+"),Qt::SkipEmptyParts);
-    if(parts.size()>64)return {};
+    const auto parts=log_templates::points(text);
+    if(!log_templates::validAxis(parts))return {};
     Axis result;
-    for(const auto &part:parts){
-        bool ok=false;
-        const double v=part.toDouble(&ok);
-        if(!ok||!std::isfinite(v)||(!result.empty()&&v<=result.back()))return {};
-        result.push_back(v);
-    }
+    for(const auto &part:parts)result.push_back(part.toDouble());
     return result;
 }
 std::size_t bin(const Axis &axis,double value,bool nearestPoint){
@@ -76,13 +72,11 @@ QString automatic(const History &samples,int column){
     }
     return values.join(" ");
 }
-QString profileKey(const QString &name){
-    return "templates/"+QString::fromLatin1(name.toUtf8().toHex());
-}
+
 }
 
-EcuLogGrid::EcuLogGrid(const History &samples,QSettings *settings,QWidget *parent)
-    :QWidget(parent),samples_(samples),settings_(settings)
+EcuLogGrid::EcuLogGrid(const History &samples,QSettings *settings,const QString &tablesFile,QWidget *parent)
+    :QWidget(parent),samples_(samples),settings_(settings),catalog_(user_paths::logCustomTablesFile(tablesFile))
 {
     auto *layout=new QVBoxLayout(this);
     auto *form=new QGridLayout;
@@ -110,14 +104,7 @@ EcuLogGrid::EcuLogGrid(const History &samples,QSettings *settings,QWidget *paren
     templates_=new QComboBox;
     templates_->setObjectName("gridTemplate");
     templates_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    templates_->addItem(tr("Auto axes"));
-    templates_->addItem(tr("Load × RPM 16 × 16"));
-    settings_->beginGroup("templates");
-    for(const auto &key:settings_->childKeys()){
-        const auto name=QString::fromUtf8(QByteArray::fromHex(key.toLatin1()));
-        templates_->addItem(name,name);
-    }
-    settings_->endGroup();
+    templates_->setToolTip(QDir::toNativeSeparators(catalog_.path));
     form->addWidget(new QLabel(tr("Template")),1,0);
     form->addWidget(templates_,1,1);
     form->addWidget(new QLabel(tr("Bins")),1,2);
@@ -125,14 +112,15 @@ EcuLogGrid::EcuLogGrid(const History &samples,QSettings *settings,QWidget *paren
     mapping_->setObjectName("gridMapping");
     form->addWidget(mapping_,1,3);
     mapping_->addItems({tr("Nearest point"),tr("Upper bound")});
-    auto *save=new QPushButton(tr("Save as…"));
-    save->setObjectName("saveGridTemplate");
+    save_=new QPushButton(tr("Save as…"));
+    save_->setObjectName("saveGridTemplate");
     remove_=new QPushButton(tr("Delete"));
     remove_->setEnabled(false);
     auto *apply=new QPushButton(tr("Reload"));
-    apply->setToolTip(tr("Restore this template or calculate automatic axis points again."));
+    apply->setObjectName("reloadGridTemplates");
+    apply->setToolTip(tr("Reload XML templates from %1").arg(QDir::toNativeSeparators(catalog_.path)));
     form->addWidget(apply,1,4,1,1);
-    form->addWidget(save,1,5,1,1);
+    form->addWidget(save_,1,5,1,1);
     form->addWidget(remove_,1,6,1,2);
     connect(mapping_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateGrid();});
     columns_=new QLineEdit;rows_=new QLineEdit;
@@ -153,14 +141,22 @@ EcuLogGrid::EcuLogGrid(const History &samples,QSettings *settings,QWidget *paren
     table_->verticalHeader()->setMinimumSectionSize(18);
     table_->verticalHeader()->setDefaultSectionSize(qMax(20,table_->fontMetrics().height()+1));
     layout->addWidget(table_,1);
+    catalogError_=new QLabel;
+    catalogError_->setTextFormat(Qt::PlainText);
+    catalogError_->setObjectName("gridTemplateError");
+    catalogError_->setWordWrap(true);
+    catalogError_->hide();
+    layout->addWidget(catalogError_);
     status_=new QLabel;
     status_->setWordWrap(true);
     layout->addWidget(status_);
     connect(templates_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{loadTemplate();});
-    connect(apply,&QPushButton::clicked,this,[this]{loadTemplate();});
-    connect(save,&QPushButton::clicked,this,[this]{saveTemplate();});
+    connect(apply,&QPushButton::clicked,this,[this]{reloadTemplates(templates_->currentData().toString());});
+    connect(save_,&QPushButton::clicked,this,[this]{saveTemplate();});
     connect(remove_,&QPushButton::clicked,this,[this]{removeTemplate();});
     changing_=false;
+    if(tablesFile.isEmpty()&&!user_paths::present(catalog_.path))
+        showCatalogError(log_templates::create(catalog_.path,settings_));
     setEnabled(false);
 }
 
@@ -178,11 +174,31 @@ void EcuLogGrid::reset(const QStringList &names)
         }
     }
     if(names.isEmpty())return;
-    const auto saved=settings_->value("grid/template").toString();
-    int index=saved.isEmpty()?-1:templates_->findData(saved);
-    if(index<0)index=names.contains("Engine Load (Calculated) (g/rev)")&&names.contains("Engine Speed (RPM)")?1:0;
+    reloadTemplates(settings_->value("grid/template").toString());
+}
+
+void EcuLogGrid::showCatalogError(const QString &error)
+{
+    catalogError_->setText(error.isEmpty()?QString():QDir::toNativeSeparators(catalog_.path)+" — "+error);
+    catalogError_->setVisible(!error.isEmpty());
+    save_->setEnabled(error.isEmpty());
+    remove_->setEnabled(error.isEmpty()&&templates_->currentIndex()>0);
+}
+
+void EcuLogGrid::reloadTemplates(const QString &preferred)
+{
+    const auto error=catalog_.read();
+    showCatalogError(error);
     const QSignalBlocker block(templates_);
-    templates_->setCurrentIndex(index);
+    templates_->clear();
+    templates_->addItem(tr("Auto axes"));
+    if(error.isEmpty()){
+        for(const auto &name:catalog_.names())templates_->addItem(name,name);
+    }
+    int index=templates_->findData(preferred);
+    if(index<0&&x_->findText("Engine Load (Calculated) (g/rev)")>=0&&y_->findText("Engine Speed (RPM)")>=0)
+        index=templates_->findData(log_templates::defaultName());
+    templates_->setCurrentIndex(qMax(0,index));
     loadTemplate();
 }
 
@@ -196,7 +212,7 @@ void EcuLogGrid::loadTemplate()
 {
     if(samples_.empty())return;
     const int index=templates_->currentIndex();
-    remove_->setEnabled(index>=2);
+    remove_->setEnabled(save_->isEnabled()&&index>0);
     {
         QScopedValueRollback<bool> guard(changing_,true);
         if(index==0){
@@ -207,26 +223,29 @@ void EcuLogGrid::loadTemplate()
                 data_->setCurrentIndex(data_->findData(qMin(2,data_->count()-1)));
             }
             autoAxes();
-        }else if(index==1){
-            x_->setCurrentIndex(x_->findText("Engine Load (Calculated) (g/rev)"));
-            y_->setCurrentIndex(y_->findText("Engine Speed (RPM)"));
-            data_->setCurrentIndex(data_->findText("Commanded Air/Fuel Ratio (OBD) (AFR)"));
-            columns_->setText("0.35 0.7 1.05 1.4 1.75 2.1 2.45 2.8 3.15 3.5 3.85 4.2 4.55 4.9 5.25 5.6");
-            rows_->setText("800 1200 1600 2000 2400 2800 3200 3600 4000 4400 4800 5200 5600 6000 6400 6800");
-            view_->setCurrentIndex(First);
-            mapping_->setCurrentIndex(0);
         }else{
-            const auto v=settings_->value(profileKey(templates_->currentData().toString())).toStringList();
-            if(v.size()!=7){status_->setText(tr("Invalid saved template."));table_->clearContents();return;}
-            x_->setCurrentIndex(x_->findText(v[0]));y_->setCurrentIndex(y_->findText(v[1]));
-            data_->setCurrentIndex(data_->findText(v[2]));
-            columns_->setText(v[3]);rows_->setText(v[4]);
-            view_->setCurrentIndex(qBound(0,v[5].toInt(),int(Count)));
-            mapping_->setCurrentIndex(qBound(0,v[6].toInt(),1));
+            const auto t=catalog_.table(templates_->currentData().toString());
+            // Plain subaruEdit files only describe axis points.
+            if(!t.x.isEmpty()||!t.y.isEmpty()||!t.data.isEmpty()){
+                x_->setCurrentIndex(x_->findText(t.x));
+                y_->setCurrentIndex(y_->findText(t.y));
+                data_->setCurrentIndex(data_->findText(t.data));
+            }else if(t.name==log_templates::defaultName()){
+                x_->setCurrentIndex(x_->findText("Engine Load (Calculated) (g/rev)"));
+                y_->setCurrentIndex(y_->findText("Engine Speed (RPM)"));
+                data_->setCurrentIndex(data_->findText("Commanded Air/Fuel Ratio (OBD) (AFR)"));
+            }else if(x_->currentIndex()==y_->currentIndex()){
+                x_->setCurrentIndex(x_->findData(0));
+                y_->setCurrentIndex(y_->findData(qMin(1,y_->count()-1)));
+                data_->setCurrentIndex(data_->findData(qMin(2,data_->count()-1)));
+            }
+            columns_->setText(t.cols);rows_->setText(t.rows);
+            view_->setCurrentIndex(t.view);
+            mapping_->setCurrentIndex(t.mapping);
         }
     }
-    if(index>=2)settings_->setValue("grid/template",templates_->currentData().toString());
-    else settings_->remove("grid/template");
+    if(index>0)settings_->setValue("grid/template",templates_->currentData().toString());
+    else if(save_->isEnabled())settings_->remove("grid/template");
     updateGrid();
 }
 
@@ -238,24 +257,22 @@ void EcuLogGrid::saveTemplate()
     }
     const auto name=QInputDialog::getText(this,tr("Save grid template"),tr("Name")).trimmed();
     if(name.isEmpty())return;
-    if(templates_->findText(name)>=0||settings_->contains(profileKey(name))){
+    if(templates_->findText(name)>=0){
         status_->setText(tr("Name already used. Choose another template name."));return;
     }
-    settings_->setValue(profileKey(name),QStringList{x_->currentText(),y_->currentText(),data_->currentText(),
-        columns_->text(),rows_->text(),QString::number(view_->currentIndex()),QString::number(mapping_->currentIndex())});
-    settings_->sync();
-    if(settings_->status()!=QSettings::NoError){status_->setText(tr("Cannot save template."));return;}
-    templates_->addItem(name,name);
-    templates_->setCurrentIndex(templates_->count()-1);
+    const auto error=catalog_.add({name,rows_->text(),columns_->text(),x_->currentText(),y_->currentText(),
+                                   data_->currentText(),view_->currentIndex(),mapping_->currentIndex()});
+    if(!error.isEmpty()){showCatalogError(error);return;}
+    reloadTemplates(name);
 }
 
 void EcuLogGrid::removeTemplate()
 {
-    const int index=templates_->currentIndex();
-    if(index<2||QMessageBox::question(this,tr("Delete template"),tr("Delete the selected grid template?"))!=QMessageBox::Yes)return;
-    settings_->remove(profileKey(templates_->currentData().toString()));
-    templates_->setCurrentIndex(0);
-    templates_->removeItem(index);
+    const auto name=templates_->currentData().toString();
+    if(name.isEmpty()||QMessageBox::question(this,tr("Delete template"),tr("Delete the selected grid template?"))!=QMessageBox::Yes)return;
+    const auto error=catalog_.remove(name);
+    if(!error.isEmpty()){showCatalogError(error);return;}
+    reloadTemplates(QString());
 }
 
 void EcuLogGrid::showEvent(QShowEvent *event)

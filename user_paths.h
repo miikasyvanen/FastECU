@@ -32,6 +32,11 @@ inline QString defaultRoot()
     return directoryPath("FastECU", documents);
 }
 
+inline QString logCustomTablesFile(const QString &configured = QString())
+{
+    return absolutePath(configured.trimmed().isEmpty() ? QStringLiteral("log_custom_tables.xml") : configured, defaultRoot());
+}
+
 inline QStringList legacyRoots()
 {
     QStringList roots;

@@ -115,6 +115,7 @@ public:
         QString romraider_logger_definition_file;
         QStringList subuds_logger_definition_files;
         int subuds_poll_interval_ms = 10;
+        QString log_custom_tables_file;
         QString kernel_files;
 
         QString use_romraider_definitions = "disabled";

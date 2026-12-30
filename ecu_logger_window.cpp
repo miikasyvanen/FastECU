@@ -45,7 +45,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     auto *viewer=new QPushButton(tr("Open log..."),this);
     tools->addWidget(viewer);
     connect(viewer,&QPushButton::clicked,this,[this]{
-        auto *window=new EcuLogViewer(datalogDirectory_,this,QFileInfo(profileFile_).absolutePath());
+        auto *window=new EcuLogViewer(datalogDirectory_,this,QFileInfo(profileFile_).absolutePath(),logTablesFile_);
         window->show();
         window->browse();
     });

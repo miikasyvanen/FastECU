@@ -40,6 +40,7 @@ private:
     QLineEdit *romraider_logger_file_lineedit;
     QListWidget *subuds_files;
     QSpinBox *subuds_interval;
+    QLineEdit *log_tables_path;
     QLineEdit *ecu_cal_dir_lineedit;
     QLineEdit *log_files_dir_lineedit;
 

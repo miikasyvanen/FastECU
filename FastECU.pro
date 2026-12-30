@@ -294,6 +294,7 @@ HEADERS += \
     ecu_logger_subuds.h \
     ecu_logger_core.h \
     ecu_logger_definitions.h \
+    ecu_log_templates.h \
     ecu_log_grid.h \
     ecu_log_viewer.h \
     ecu_logger_csv.h \

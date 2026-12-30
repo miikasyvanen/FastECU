@@ -31,6 +31,7 @@ public:
     void setSource(const QString &xml,const QString &transport,const QString &preferred,
                    const QString &port,const QString &datalogDirectory,const QString &profileFile,
                    const QStringList &subudsFiles=QStringList(),int subudsInterval=10);
+    void setLogTablesFile(const QString &path) { logTablesFile_=path; }
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
     bool ownsTransport() const { return owned_||busy_; }
     bool connected() const { return connected_; }
@@ -50,6 +51,7 @@ private:
     SerialPortActions *serial_;
     std::function<QString()> acquireGuard_;
     QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
+    QString logTablesFile_;
     QStringList sources_;
     QVector<QDateTime> modified_;
     unsigned revision_=0;

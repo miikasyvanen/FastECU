@@ -57,7 +57,7 @@ route = 'if (action == "open_log_file" || action == "ecu_open_log_file")'
 check(dispatch.index('if (terminal_active || terminal_requested)') < dispatch.index(route),
       'log file action respects main window guards')
 check(dispatch.split(route, 1)[1].split('}', 1)[0].split() ==
-      '{ EcuLogViewer::openFile(configValues->datalog_files_directory, this, configValues->config_files_directory); return;'.split(),
+      '{ EcuLogViewer::openFile(configValues->datalog_files_directory, this, configValues->config_files_directory, configValues->log_custom_tables_file); return;'.split(),
       'direct offline route without logger startup')
 open_log = method(read('ecu_log_viewer.cpp'), 'void EcuLogViewer::openFile(')
 check(open_log.index('&QFileDialog::fileSelected') < open_log.index('new EcuLogViewer(') <
@@ -117,6 +117,12 @@ check('connect(this, &QDialog::finished, this, &Settings::save_config_file)' in 
 window = read('ecu_logger_window.cpp')
 cfg = ET.parse(root / 'config/fastecu.cfg')
 actions = read('file_actions.cpp')
+check(cfg.find(".//setting[@name='log_custom_tables_file']/value").get("data") == "", 'use Documents by default')
+check('configValues->log_custom_tables_file =' in save and 'log_tables_path' in files, 'template chooser and persistence')
+check('stream.writeAttribute("name", "log_custom_tables_file")' in actions and
+      'reader.attributes().value("name").toUtf8() == "log_custom_tables_file"' in actions, 'template XML configuration round trip wiring')
+check('setLogTablesFile(configValues->log_custom_tables_file)' in method(main, 'void MainWindow::refresh_logger_source('),
+      'F3 receives the template location')
 for key in ('subuds_logger_definition_files', 'subuds_poll_interval_ms'):
     item = cfg.find(".//setting[@name='%s']" % key)
     check(item is not None, key + ' default present')
@@ -127,7 +133,7 @@ for key in ('subuds_logger_definition_files', 'subuds_poll_interval_ms'):
 check('subuds_files->takeItem' in settings and 'QFileDialog::getOpenFileNames' in settings, 'SUBUDS list edits')
 constructor = method(window, 'EcuLoggerWindow::EcuLoggerWindow(')
 check(re.findall(r'new QPushButton\(tr\("([^"]+)"\),this\)', constructor) == ['Start','Stop','Start file log','Reset Data','Open log...'], 'logger and viewer buttons')
-check('new EcuLogViewer(datalogDirectory_,this,QFileInfo(profileFile_).absolutePath())' in constructor and 'serial_' not in read('ecu_log_viewer.cpp'), 'offline viewer independent of adapter')
+check('new EcuLogViewer(datalogDirectory_,this,QFileInfo(profileFile_).absolutePath(),logTablesFile_)' in constructor and 'serial_' not in read('ecu_log_viewer.cpp'), 'offline viewer independent of adapter')
 check('connect(start_,&QPushButton::clicked,this,[this]{connectEcu();});' in constructor, 'Start initializes ECU')
 check('connect(stop_,&QPushButton::clicked,this,&EcuLoggerWindow::disconnectEcu);' in constructor, 'Stop releases owned adapter')
 check('record_->setText(recording()?tr("End file log"):tr("Start file log"))' in window, 'single file log toggle')
