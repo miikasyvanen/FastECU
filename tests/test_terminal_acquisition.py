@@ -71,7 +71,7 @@ struct DriverMap : std::map<QString,QString> {
     QString value(const QString &s)const{return at(s);}
 };
 constexpr long STATUS_NOERROR=0,STATUS_SUCCESS=0,STATUS_ERROR=1;
-constexpr long ERR_DEVICE_IN_USE=0x0e,ERR_CHANNEL_IN_USE=0x14,ERR_DEVICE_NOT_CONNECTED=8,ERR_FAILED=7,ERR_TIMEOUT=9,ERR_BUFFER_EMPTY=16;
+constexpr long ERR_INVALID_DEVICE_ID=0x1a,ERR_DEVICE_IN_USE=0x0e,ERR_CHANNEL_IN_USE=0x14,ERR_DEVICE_NOT_CONNECTED=8,ERR_FAILED=7,ERR_TIMEOUT=9,ERR_BUFFER_EMPTY=16;
 constexpr unsigned CAN=5,ISO15765=6,ISO9141=3,ISO14230=4,DSTI_ISO9141=0x8001;
 constexpr unsigned CAN_29BIT_ID=0x100,ISO9141_NO_CHECKSUM=0x200,CAN_ID_BOTH=0x800,ISO9141_K_LINE_ONLY=0x1000,ISO15765_FRAME_PAD=0x40;
 constexpr unsigned TX_MSG_TYPE=1,START_OF_MESSAGE=2,RX_BREAK=4,TX_DONE=8,ISO15765_PADDING_ERROR=16;
@@ -82,7 +82,7 @@ struct PASSTHRU_MSG {
 };
 struct Fixture {
     bool load=true,device=false,channel=false,portAvailable=true;
-    bool disconnectOk=true,closeOk=true;
+    bool disconnectOk=true,closeOk=true,bridge=false,exited=false;
     long openStatus=0,connectStatus=0,writeStatus=0,readStatus=ERR_TIMEOUT;
     int timings=STATUS_SUCCESS,filters=STATUS_SUCCESS;
     unsigned long writeCount=1,readCount=0,readTimeout=0;
@@ -97,6 +97,8 @@ struct J2534 {
     void disable(){f.calls.push_back("disable");}
     void setDllName(const char*s){path=s;}
     void getDllName(char*s){strcpy(s,path.c_str());}
+    bool usesBridge()const{return f.bridge;}
+    bool stopBridgeAndConfirm(){if(f.exited)f.device=f.channel=false;return f.exited;}
     bool init(){f.calls.push_back("load");return f.load;}
     bool is_serial_port_open()const{return J2534_init_ok;}
     long PassThruOpen(const void*,unsigned long *id){
@@ -212,6 +214,9 @@ int main(){
  test("Filter failure cleans acquired handles", []{SerialPortActionsDirect s;QString e;f.filters=STATUS_ERROR;assert(!s.open_serial_port_checked(e)&&f.n("filters")==1&&f.n("disconnect")==1&&f.n("close")==1&&!s.is_serial_port_open());});
  test("Exactly one acquisition, success and release", []{SerialPortActionsDirect s;QString e;assert(s.open_serial_port_checked(e)&&s.is_serial_port_open()&&f.n("open")==1&&f.n("connect")==1&&f.n("close")==0&&f.n("timings")==1&&f.n("filters")==1);assert(s.release_serial_port_checked()&&!f.channel&&!f.device&&f.n("disconnect")==1&&f.n("close")==1);});
  test("Release failure prevents reopening", []{SerialPortActionsDirect s;QString e;assert(s.open_serial_port_checked(e));f.closeOk=false;assert(!s.release_serial_port_checked()&&s.checked_release_failed&&f.n("close")==1);assert(!s.open_serial_port_checked(e)&&f.n("open")==1&&!s.release_serial_port_checked());});
+ test("Retry close after wake without reusing channel", []{SerialPortActionsDirect s;QString e;assert(s.open_serial_port_checked(e));f.closeOk=false;assert(!s.release_serial_port_checked()&&!s.is_serial_port_open());f.closeOk=true;assert(s.release_serial_port_checked()&&f.n("disconnect")==1&&f.n("close")==2);assert(s.open_serial_port_checked(e)&&s.release_serial_port_checked());});
+ test("Device close supersedes stale channel", []{SerialPortActionsDirect s;QString e;assert(s.open_serial_port_checked(e));f.disconnectOk=false;assert(s.release_serial_port_checked()&&!f.channel&&!f.device);});
+ test("Bridge close requires confirmed host exit", []{SerialPortActionsDirect s;QString e;assert(s.open_serial_port_checked(e));f.bridge=true;f.closeOk=false;assert(!s.release_serial_port_checked()&&!s.open_serial_port_checked(e));f.exited=true;assert(s.release_serial_port_checked()&&s.open_serial_port_checked(e)&&s.release_serial_port_checked());});
  test("Partial acquisition close failure latches", []{SerialPortActionsDirect s;QString e;f.connectStatus=ERR_CHANNEL_IN_USE;f.closeOk=false;assert(!s.open_serial_port_checked(e)&&s.checked_release_failed&&f.n("disconnect")==0&&f.n("close")==1);assert(!s.open_serial_port_checked(e)&&f.n("open")==1);});
  test("Legacy successful handover", []{SerialPortActionsDirect s;s.J2534_init_ok=s.j2534->J2534_init_ok=true;f.device=f.channel=true;s.devID=41;s.chanID=73;assert(s.release_serial_port_checked()&&f.n("disconnect")==1&&f.n("close")==1);});
  test("Raw CAN requires registered J2534", []{SerialPortActionsDirect s;QString e;s.serial_port_list={"COM1 - cable"};assert(!s.open_serial_port_checked(e)&&f.calls.empty());});

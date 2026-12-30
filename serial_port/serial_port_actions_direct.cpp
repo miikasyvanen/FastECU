@@ -759,11 +759,11 @@ bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
 bool SerialPortActionsDirect::release_serial_port_checked()
 {
     // A guarded/no-op reset must not be mistaken for successful release.
-    if (checked_release_failed) return false;
+    if (j2534_read_active || (checked_release_failed && !J2534_open_ok)) return false;
     last_release_ok = false;
     reset_connection();
     const bool released = last_release_ok && !is_serial_port_open();
-    if (!released) checked_release_failed = true;
+    checked_release_failed = !released;
     return released;
 }
 
@@ -812,7 +812,12 @@ void SerialPortActionsDirect::close_j2534_serial_port()
             emit LOG_D("J2534 interface disconnected succesfully!", true, true);
         for (int i = 0; i < (J2534_open_ok ? 1 : 5); i++)
         {
-            if (!j2534->PassThruClose(devID))
+            const long status = j2534->PassThruClose(devID);
+            if (status == STATUS_NOERROR
+#if defined Q_OS_WIN32
+                || (J2534_open_ok && status == ERR_INVALID_DEVICE_ID)
+#endif
+            )
             {
                 j2534_close_ok = true;
                 break;
@@ -823,7 +828,21 @@ void SerialPortActionsDirect::close_j2534_serial_port()
             emit LOG_D("J2534 interface close failed!", true, true);
         else
             emit LOG_D("J2534 interface closed succesfully!", true, true);
-        last_release_ok = j2534_disconnect_ok && j2534_close_ok;
+        // A successful device close also retires a stale channel after sleep.
+        // For a failed bridge call require proof that our own DLL host exited.
+#if defined Q_OS_WIN32
+        if (!j2534_close_ok && J2534_open_ok && j2534->usesBridge())
+            j2534_close_ok = j2534->stopBridgeAndConfirm();
+        if (!j2534_close_ok && J2534_open_ok && (J2534_init_ok || checked_release_failed))
+        {
+            // Keep the acquired device for another explicit close, never for I/O.
+            if (j2534_disconnect_ok) J2534_connect_ok = false;
+            J2534_init_ok = j2534->J2534_init_ok = false;
+            last_release_ok = false;
+            return;
+        }
+#endif
+        last_release_ok = j2534_close_ok && (J2534_open_ok || j2534_disconnect_ok);
     }
     else last_release_ok = true;
 #if defined Q_OS_UNIX

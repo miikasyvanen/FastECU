@@ -2,6 +2,10 @@
 #include "ecu_logger_graph.h"
 #include "ecu_log_viewer.h"
 #include <QTabWidget>
+#include <QCheckBox>
+#include <QSettings>
+#include <QShowEvent>
+#include "user_paths.h"
 #include "serial_port_actions.h"
 #include <QCloseEvent>
 #include <QComboBox>
@@ -32,6 +36,11 @@ using namespace ecu_logger;
 namespace {
 Bytes bytes(const QByteArray &v) { return Bytes(v.begin(),v.end()); }
 QByteArray array(const Bytes &v) { return QByteArray(reinterpret_cast<const char*>(v.data()),static_cast<int>(v.size())); }
+QString keyPart(const QString &value){return QString::fromLatin1(value.toUtf8().toHex());}
+QString profileGroup(const Definition &d){
+    return "profiles/"+keyPart(d.source)+"/"+d.id+"/"+(d.can?"can":"kline")+"/"+
+        QString::number(d.tester)+"/"+QString::number(d.ecu)+"/";
+}
 QString csvQuoted(const QString &v) { return QString::fromStdString(csvCell(v.toStdString())); }
 QString displayNumber(double n,int decimals) { return QString::number(n,'f',decimals); }
 }
@@ -50,10 +59,36 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
         window->browse();
     });
     layout->addLayout(tools);
+    auto *files=new QHBoxLayout;
+    autoRecord_=new QCheckBox(tr("Auto record on Start"),this);
+    autoRecord_->setObjectName("autoRecord");
+    saveSession_=new QPushButton(tr("Save session"),this);
+    saveSession_->setObjectName("saveSession");
+    saveSession_->setToolTip(tr("Save all completed cycles since opening this window, including previous starts and stops. Temporary data is discarded on close."));
+    files->addWidget(autoRecord_);files->addWidget(saveSession_);files->addStretch();
+    layout->addLayout(files);
+    connect(autoRecord_,&QCheckBox::toggled,this,[this](bool on){
+        if(preferences_)preferences_->setValue("autoRecord",on);
+    });
+    connect(saveSession_,&QPushButton::clicked,this,&EcuLoggerWindow::saveSession);
+    connect(this,&QDialog::finished,this,[this]{session_.reset();saveSession_->setText(tr("Save session"));updateSessionControls();});
     sourceLabel_=new QLabel(this);sourceLabel_->setTextFormat(Qt::PlainText);sourceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);sourceLabel_->setWordWrap(true);layout->addWidget(sourceLabel_);
     identityLabel_=new QLabel(tr("ECU ID: -- | CAL ID: --"),this);identityLabel_->setTextFormat(Qt::PlainText);identityLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(identityLabel_);
     auto *split=new QSplitter(Qt::Horizontal,this);auto *left=new QWidget(split);auto *leftLayout=new QVBoxLayout(left);leftLayout->setContentsMargins(0,0,0,0);
-    filter_=new QLineEdit(left);filter_->setPlaceholderText(tr("Filter parameters"));leftLayout->addWidget(filter_);
+    filter_=new QLineEdit(left);filter_->setObjectName("parameterFilter");filter_->setPlaceholderText(tr("Filter parameters"));leftLayout->addWidget(filter_);
+    auto *choices=new QHBoxLayout;
+    sort_=new QComboBox(left);sort_->setObjectName("parameterSort");
+    sort_->addItems({tr("XML order"),tr("Name A–Z"),tr("Name Z–A")});
+    selectAll_=new QPushButton(tr("Select All"),left);
+    unselectAll_=new QPushButton(tr("Unselect All"),left);
+    choices->addWidget(sort_,1);choices->addWidget(selectAll_);choices->addWidget(unselectAll_);
+    leftLayout->addLayout(choices);
+    connect(selectAll_,&QPushButton::clicked,this,[this]{selectVisible(true);});
+    connect(unselectAll_,&QPushButton::clicked,this,[this]{selectVisible(false);});
+    connect(sort_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
+        if(preferences_)preferences_->setValue("sort",index);
+        sortParameters();
+    });
     parameters_=new QTableWidget(left);parameters_->setObjectName("loggerParameters");parameters_->setColumnCount(3);parameters_->setHorizontalHeaderLabels({tr("Select"),tr("Parameter"),tr("Units")});parameters_->verticalHeader()->hide();parameters_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);parameters_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);parameters_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);parameters_->setEditTriggers(QAbstractItemView::NoEditTriggers);parameters_->setSelectionBehavior(QAbstractItemView::SelectRows);leftLayout->addWidget(parameters_);
     auto *tabs=new QTabWidget(split);
     auto *scroll=new QScrollArea(tabs);scroll->setWidgetResizable(true);auto *panel=new QWidget(scroll);gauges_=new QGridLayout(panel);gauges_->setAlignment(Qt::AlignTop);gauges_->setContentsMargins(8,8,8,8);gauges_->setSpacing(8);scroll->setWidget(panel);tabs->addTab(scroll,tr("Gauges"));
@@ -64,15 +99,27 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
     connect(pollTimer_,&QTimer::timeout,this,&EcuLoggerWindow::pollOne);
     connect(start_,&QPushButton::clicked,this,[this]{connectEcu();});connect(stop_,&QPushButton::clicked,this,&EcuLoggerWindow::disconnectEcu);connect(record_,&QPushButton::clicked,this,&EcuLoggerWindow::toggleRecording);connect(reset_,&QPushButton::clicked,this,&EcuLoggerWindow::resetData);
-    connect(protocol_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int){if(!owned_&&!busy_)populateParameters();});
+    connect(protocol_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int){if(!owned_&&!busy_){
+        if(preferences_&&definition())preferences_->setValue("last/"+keyPart(transport_),group());
+        populateParameters();
+    }});
     connect(filter_,&QLineEdit::textChanged,this,[this]{filterParameters();});
-    connect(parameters_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item){if(rebuilding_||polling_||busy_||recording()||item->column()!=0)return;const int row=item->row();if(row<0||row>=available_.size()||!available_[row])return;selectionEdited_=true;selected_[row]=item->checkState()==Qt::Checked;rebuildGauges();updateControls();});
+    connect(parameters_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item){if(rebuilding_||polling_||busy_||recording()||item->column()!=0)return;const int row=item->row();if(row<0||row>=available_.size()||!available_[row])return;selectionEdited_=true;selected_[row]=item->checkState()==Qt::Checked;saveSelection();rebuildGauges();updateControls();});
     updateControls();
 }
 const Definition *EcuLoggerWindow::definition() const {const int i=protocol_->currentIndex();return i>=0&&i<definitions_.size()?&definitions_[i]:nullptr;}
 void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,const QString &preferred,const QString &port,const QString &directory,const QString &profileFile,
                                 const QStringList &subudsFiles,int subudsInterval) {
     if(ownsTransport())return;
+    const bool newProfile=!preferences_||profileFile_!=profileFile;
+    if(newProfile){
+        delete preferences_;
+        const QString dir=profileFile.isEmpty()?user_paths::defaultRoot():QFileInfo(profileFile).absolutePath();
+        preferences_=new QSettings(QDir(dir).filePath("ecu_logger.ini"),QSettings::IniFormat,this);
+        const QSignalBlocker block(autoRecord_),order(sort_);
+        autoRecord_->setChecked(preferences_->value("autoRecord",false).toBool());
+        sort_->setCurrentIndex(qBound(0,preferences_->value("sort",0).toInt(),2));
+    }
     if(port_!=port)++revision_;
     port_=port;datalogDirectory_=directory;profileFile_=profileFile;
     subudsInterval_=qBound(10,subudsInterval,1000);
@@ -82,7 +129,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     files.removeDuplicates();
     QVector<QDateTime> modified;
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
-    if(xml_==xml&&transport_==transport&&sources_==files&&modified_==modified&&!definitions_.isEmpty()){
+    if(!newProfile&&xml_==xml&&transport_==transport&&sources_==files&&modified_==modified&&!definitions_.isEmpty()){
         if(definition())sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,definition()->source));
         return;
     }
@@ -105,15 +152,18 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     {
         const QSignalBlocker block(protocol_);
         protocol_->clear();
-        int match=-1;
+        int match=-1,previous=-1;
+        const auto last=preferences_->value("last/"+keyPart(transport_)).toString();
         for(const auto &d:definitions_){
             QString name=d.id;
             if(d.subuds)name=tr("SUBUDS / %1 / %2 / %3").arg(d.id,QString::number(d.tester,16).toUpper(),QFileInfo(d.source).fileName());
             protocol_->addItem(name);
             const int index=protocol_->count()-1;
             protocol_->setItemData(index,d.source,Qt::ToolTipRole);
+            if(profileGroup(d)==last)previous=index;
             if(d.source==oldFile&&d.id==oldId&&d.tester==oldTester)match=index;
         }
+        if(previous>=0&&(match<0||newProfile))match=previous;
         if(match<0)match=protocol_->findText(preferred.toUpper());
         if(match>=0)protocol_->setCurrentIndex(match);
     }
@@ -123,6 +173,50 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters and Start."):errors.join(" | "));
 }
 void EcuLoggerWindow::setStatus(const QString &s) {statusText_=s;status_->setText(s);}
+QString EcuLoggerWindow::group() const {return profileGroup(*definition());}
+void EcuLoggerWindow::saveSelection()
+{
+    QStringList ids;
+    const auto &parameters=definition()->parameters;
+    for(int i=0;i<selected_.size();++i)
+        if(selected_[i]&&!ids.contains(parameters[i].id))ids.append(parameters[i].id);
+    preferences_->setValue(group()+"selected",ids);
+}
+
+void EcuLoggerWindow::selectVisible(bool checked)
+{
+    if(!parameters_->isEnabled()||!definition())return;
+    const QSignalBlocker block(parameters_);
+    bool changed=false;
+    for(int i=0;i<selected_.size();++i){
+        if(!available_[i]||parameters_->isRowHidden(i))continue;
+        selected_[i]=checked;
+        parameters_->item(i,0)->setCheckState(checked?Qt::Checked:Qt::Unchecked);
+        changed=true;
+    }
+    if(!changed)return;
+    selectionEdited_=true;
+    saveSelection();rebuildGauges();updateControls();
+}
+
+void EcuLoggerWindow::sortParameters()
+{
+    const auto *d=definition();
+    if(!d)return;
+    // Move only visual sections. Logical rows remain XML/ECU indices.
+    auto *header=parameters_->verticalHeader();
+    QVector<int> order;
+    for(int i=0;i<parameters_->rowCount();++i)order.append(i);
+    const int mode=sort_->currentIndex();
+    if(mode)std::stable_sort(order.begin(),order.end(),[d,mode](int a,int b){
+        const int cmp=QString::compare(d->parameters[a].name,d->parameters[b].name,Qt::CaseInsensitive);
+        return mode==1?cmp<0:cmp>0;
+    });
+    parameters_->setUpdatesEnabled(false);
+    for(int i=0;i<order.size();++i)header->moveSection(header->visualIndex(order[i]),i);
+    parameters_->setUpdatesEnabled(true);
+}
+
 void EcuLoggerWindow::populateParameters() {
     graph_->reset({});
     rebuilding_=true;selectionEdited_=false;parameters_->clearContents();parameters_->setRowCount(0);samples_.clear();available_.clear();selected_.clear();units_.clear();cycle_.clear();
@@ -130,14 +224,35 @@ void EcuLoggerWindow::populateParameters() {
     if(d){
         sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,d->source));
         const int count=d->parameters.size();parameters_->setRowCount(count);samples_.resize(count);available_.fill(true,count);selected_.fill(0,count);units_.fill(0,count);
-        for(int i=0;i<count;++i){const auto &p=d->parameters[i];auto *check=new QTableWidgetItem;check->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);available_[i]=p.ecuIds.empty();check->setCheckState(i==0&&available_[i]?Qt::Checked:Qt::Unchecked);selected_[i]=i==0&&available_[i];if(!available_[i])check->setFlags(Qt::NoItemFlags);parameters_->setItem(i,0,check);
+        const auto prefix=group();
+        selectionEdited_=preferences_->contains(prefix+"selected");
+        const auto saved=preferences_->value(prefix+"selected").toStringList();
+        for(int i=0;i<count;++i){
+            const auto &p=d->parameters[i];
+            auto *check=new QTableWidgetItem;
+            available_[i]=p.ecuIds.empty();
+            selected_[i]=selectionEdited_?saved.contains(p.id):(i==0&&available_[i]);
+            check->setCheckState(selected_[i]?Qt::Checked:Qt::Unchecked);
+            if(available_[i])check->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);
+            else check->setFlags(Qt::NoItemFlags);
+            parameters_->setItem(i,0,check);
             auto *name=new QTableWidgetItem(p.name);name->setToolTip(p.id+"\n"+p.description);parameters_->setItem(i,1,name);
             auto *unit=new QComboBox(parameters_);for(const auto &v:p.conversions)unit->addItem(v.units);parameters_->setCellWidget(i,2,unit);
-            connect(unit,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this,i](int index){if(rebuilding_||polling_||busy_||recording()||i>=samples_.size())return;units_[i]=index;samples_[i].valid=false;samples_[i].seen=false;rebuildGauges();});
+            const auto unitKey=prefix+"units/"+keyPart(p.id);
+            if(preferences_->contains(unitKey)){
+                const int match=unit->findText(preferences_->value(unitKey).toString());
+                if(match>=0)unit->setCurrentIndex(match);
+            }
+            units_[i]=unit->currentIndex();
+            connect(unit,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this,i,unit,unitKey](int index){
+                if(index<0||rebuilding_||polling_||busy_||recording()||i>=samples_.size())return;
+                units_[i]=index;preferences_->setValue(unitKey,unit->currentText());
+                samples_[i].valid=false;samples_[i].seen=false;rebuildGauges();
+            });
         }
         sourceLabel_->setToolTip(tr("%1 supported definitions; %2 skipped. Unsupported XML protocols: %3").arg(count).arg(d->skipped).arg(unsupported_.join(", ")));
     }
-    rebuilding_=false;filterParameters();rebuildGauges();updateControls();
+    rebuilding_=false;sortParameters();filterParameters();rebuildGauges();updateControls();
 }
 void EcuLoggerWindow::filterParameters() {const auto *d=definition();if(!d)return;for(int i=0;i<d->parameters.size();++i)parameters_->setRowHidden(i,!available_[i]||(!d->parameters[i].name.contains(filter_->text(),Qt::CaseInsensitive)&&!d->parameters[i].id.contains(filter_->text(),Qt::CaseInsensitive)));}
 void EcuLoggerWindow::rebuildGauges() {
@@ -170,7 +285,10 @@ void EcuLoggerWindow::clearSamples()
 void EcuLoggerWindow::updateControls(){
     protocol_->setEnabled(!owned_&&!busy_);
     // Start includes ECU identification; Stop owns the explicit release path.
-    start_->setEnabled(!owned_&&!busy_&&definition()!=nullptr);
+    const bool retry=owned_&&fault_&&!awaiting_&&!stopRequested_;
+    start_->setText(retry?tr("Retry"):tr("Start"));
+    start_->setEnabled((!owned_||retry)&&!busy_&&definition()!=nullptr);
+    updateSessionControls();
     stop_->setEnabled(owned_&&!stopRequested_&&(!busy_||polling_||awaiting_));
     record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End file log"):tr("Start file log"));reset_->setEnabled(!samples_.isEmpty());
     parameters_->setEnabled(!busy_&&!polling_&&!recording());emit stateChanged();
@@ -181,7 +299,7 @@ bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected,
     const auto *d=definition();
     if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
     const auto frame=d->can?canFrame(d->tester,request):ssmFrame(static_cast<uint8_t>(d->ecu),static_cast<uint8_t>(d->tester),request);
-    if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error; press Stop before retrying.");return false;}
+    if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error. Press Retry or Stop.");return false;}
     rx_.clear();pending_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
     requestClock_.start();awaiting_=true;
     return true;
@@ -194,7 +312,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     if(!awaiting_||!d){error=tr("No request in progress.");return Reply::Fault;}
     const auto timeout=[&] {
         awaiting_=false;
-        error=pending_?tr("Response Pending deadline expired; press Stop before retrying."):tr("No ECU response; press Stop before retrying.");
+        error=pending_?tr("Response Pending deadline expired. Press Retry or Stop."):tr("No ECU response. Press Retry or Stop.");
         return Reply::Fault;
     };
     const qint64 left=(pending_?5000:1200)-requestClock_.elapsed();
@@ -204,7 +322,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     // for the legacy local fallback as well; never alter other owners' policy.
     SerialPortActions::RawIso15765Replies raw(*serial_);
     if(!serial_->read_serial_frame_checked(static_cast<uint16_t>(qMin<qint64>(20,left)),received)){
-        awaiting_=false;error=tr("Receive/transport error; press Stop before retrying.");return Reply::Fault;
+        awaiting_=false;error=tr("Receive/transport error. Press Retry or Stop.");return Reply::Fault;
     }
     if(requestClock_.elapsed()>(pending_?5000:1200))return timeout();
     Bytes payload;
@@ -355,13 +473,13 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
     const int first=available_.indexOf(true);
     if(first>=0){
         bool selected=false;for(int i=0;i<selected_.size();++i)if(available_[i]&&selected_[i])selected=true;
-        if(!selected&&d->subuds&&selectionEdited_){
+        if(!selected&&selectionEdited_){
             error=tr("No selected channels are available for this ECU.");return false;
         }
         if(!selected)selected_[first]=1;
     }
-    updateAvailability();
     if(first<0){error=tr("No applicable parameters for the connected ECU in this XML.");return false;}
+    updateAvailability();
     return !d->subuds||configureSubuds(error);
 }
 
@@ -393,8 +511,12 @@ bool EcuLoggerWindow::configureSubuds(QString &error)
     return true;
 }
 bool EcuLoggerWindow::connectEcu(){
-    if(owned_)return connected_&&!fault_;
-    if(busy_)return false;
+    if(busy_||awaiting_||stopRequested_)return false;
+    if(owned_&&fault_){
+        disconnectEcu();
+        if(owned_)return false;
+    }
+    if(owned_)return connected_;
     const auto revision=revision_;
     const QString blocked=acquireGuard_?acquireGuard_():tr("Transport ownership is unavailable.");
     if(!blocked.isEmpty()){QMessageBox::warning(this,tr("Adapter busy"),blocked);return false;}
@@ -402,8 +524,8 @@ bool EcuLoggerWindow::connectEcu(){
     if(!serial_->isDirectConnection()){QMessageBox::warning(this,tr("ECU Logger"),tr("This logger requires a local interface. The remote transport has no exclusive ownership contract."));return false;}
     if(serial_->is_serial_port_open()||serial_->get_is_comm_busy()){QMessageBox::warning(this,tr("Adapter busy"),tr("Disconnect the current adapter owner first. No connection was changed."));return false;}
     const auto *d=definition();if(!d||port_.isEmpty()){QMessageBox::warning(this,tr("ECU Logger"),tr("Select an interface and logger XML first."));return false;}
-    if(d->subuds&&selected_.indexOf(1)<0){
-        setStatus(tr("Select at least one SUBUDS parameter before starting."));return false;
+    if((d->subuds||selectionEdited_)&&selected_.indexOf(1)<0){
+        setStatus(tr("Select at least one parameter before starting."));return false;
     }
     busy_=true;fault_=false;connected_=false;updateControls();setStatus(tr("Opening interface..."));
     // No reset or release of an existing connection, even if opening fails.
@@ -415,8 +537,10 @@ bool EcuLoggerWindow::connectEcu(){
         if(!connected_){
             // A failed handshake has no matching list. Restore editable SUBUDS
             // candidates for the next attempt without borrowing any address.
-            if(!d->subuds||available_.indexOf(true)<0)available_.fill(d->subuds,available_.size());
-            updateAvailability();
+            if(d->subuds&&available_.indexOf(true)<0)available_.fill(true,available_.size());
+            // A timeout must not erase the selection needed for Retry.
+            if(available_.indexOf(true)<0)filterParameters();
+            else updateAvailability();
         }
     }
     busy_=false;
@@ -428,7 +552,7 @@ bool EcuLoggerWindow::connectEcu(){
         identityLabel_->setText(identity+tr(" | XML-only: %1").arg(candidates));
         identityLabel_->setToolTip(info);setStatus(info);emit LOG_I(tr("ECU Logger: ")+info,true,true);
     }
-    else{if(error.isEmpty())error=tr("ECU initialization failed.");setStatus(error+(owned_?tr(" Adapter reserved; press Stop to release it before retrying."):QString()));}
+    else{if(error.isEmpty())error=tr("ECU initialization failed.");setStatus(error+(owned_?tr(" Press Retry to reconnect or Stop to release the adapter."):QString()));}
     updateControls();
     if(!connected_){emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
     else startPolling();
@@ -451,7 +575,7 @@ void EcuLoggerWindow::disconnectEcu()
     // ECU-specific parameters could never be selected with only Start/Stop.
     // The next Start revalidates every row against the fresh ECU response.
     if(!lastId.isEmpty())identityLabel_->setText(tr("Last ECU ID: %1 | CAL ID: %2").arg(lastId).arg(lastCal.isEmpty()?tr("not available"):lastCal));
-    setStatus(released?tr("Stopped. Adapter released."):tr("Adapter release failed. Resolve the driver error before restarting FastECU."));
+    setStatus(released?tr("Stopped. Adapter released."):tr("Adapter release failed. Check the interface, then press Retry or Stop."));
     updateControls();
     if(!released)QMessageBox::warning(this,tr("ECU Logger"),statusText_);
 }
@@ -462,6 +586,7 @@ void EcuLoggerWindow::startGraph()
         const auto &p=definition()->parameters[row];
         names.append(p.name+" ("+p.conversions[units_[row]].units+")");
     }
+    beginSessionCycle(names);
     graph_->reset(names);
     graphClock_.start();
 }
@@ -471,6 +596,7 @@ void EcuLoggerWindow::appendGraph()
     for(int row:cycle_)
         point.values.push_back(samples_[row].valid?samples_[row].value:std::numeric_limits<double>::quiet_NaN());
     graph_->append(std::move(point));
+    captureSession();
 }
 void EcuLoggerWindow::startPolling()
 {
@@ -478,7 +604,9 @@ void EcuLoggerWindow::startPolling()
     cycle_.clear();for(int i=0;i<selected_.size();++i)if(selected_[i]&&available_[i])cycle_.append(i);
     if(cycle_.isEmpty()){setStatus(tr("Select at least one parameter."));return;}
     startGraph();
-    cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();pollTimer_->start(0);
+    cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
+    startAutoRecording();
+    if(polling_)pollTimer_->start(0);
 }
 void EcuLoggerWindow::stopPolling()
 {
@@ -600,13 +728,94 @@ bool EcuLoggerWindow::stopRecording()
     if(!saved)emit LOG_W(tr("ECU Logger: CSV finalization failed: %1").arg(fileName),true,true);
     return saved;
 }
-void EcuLoggerWindow::closeEvent(QCloseEvent *event){if(ownsTransport()){event->ignore();if(!busy_)QMessageBox::warning(this,tr("ECU Logger"),tr("Press Stop and wait for adapter release before closing the logger."));return;}QDialog::closeEvent(event);}
+void EcuLoggerWindow::closeEvent(QCloseEvent *event){if(session_.saving()){event->ignore();return;}if(ownsTransport()){event->ignore();if(!busy_)QMessageBox::warning(this,tr("ECU Logger"),tr("Press Stop and wait for adapter release before closing the logger."));return;}QDialog::closeEvent(event);}
 
 void EcuLoggerWindow::reject()
 {
+    if(session_.saving())return;
     if(ownsTransport()){
         if(!busy_)QMessageBox::warning(this,tr("ECU Logger"),tr("Press Stop and wait for adapter release before closing the logger."));
         return;
     }
     QDialog::reject();
+}
+
+void EcuLoggerWindow::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    if(!event->spontaneous()&&!ownsTransport()&&!session_.hasData())session_.reset();
+}
+
+void EcuLoggerWindow::updateSessionControls()
+{
+    const bool editable=!busy_&&!polling_&&!recording()&&definition();
+    selectAll_->setEnabled(editable);
+    unselectAll_->setEnabled(editable);
+    saveSession_->setEnabled(session_.hasData()&&!session_.saving());
+    autoRecord_->setEnabled(!busy_&&!polling_);
+}
+
+void EcuLoggerWindow::startAutoRecording()
+{
+    if(autoRecord_->isChecked()&&!recording())toggleRecording();
+}
+
+void EcuLoggerWindow::beginSessionCycle(const QStringList &names)
+{
+    QStringList keys;
+    const auto *d=definition();
+    const auto prefix=group()+ecuId_+"/";
+    for(int row:cycle_){
+        const auto &p=d->parameters[row];
+        keys.append(prefix+keyPart(p.id)+"/"+keyPart(p.conversions[units_[row]].units));
+    }
+    session_.begin(keys,names);
+}
+
+void EcuLoggerWindow::captureSession()
+{
+    if(session_.failed())return;
+    QByteArray values;
+    const auto *d=definition();
+    for(int row:cycle_){
+        values+=',';
+        if(samples_[row].valid)
+            values+=QByteArray::number(samples_[row].value,'f',d->parameters[row].conversions[units_[row]].decimals);
+    }
+    if(!session_.append(values)){
+        saveSession_->setText(tr("Save partial session"));
+        setStatus(tr("Temporary storage failed. Session history is incomplete."));
+        emit LOG_W(statusText_,true,true);
+    }
+}
+
+void EcuLoggerWindow::saveSession()
+{
+    if(!session_.hasData()||session_.saving())return;
+    const auto file=QStringLiteral("fastecu_session_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";
+    snapshotPath_=QDir(datalogDirectory_).filePath(file);
+    if(datalogDirectory_.isEmpty()||!QDir().mkpath(datalogDirectory_)||!session_.startSave(snapshotPath_)){
+        setStatus(tr("Cannot start session export. Check the datalog directory and disk space."));return;
+    }
+    saveSession_->setEnabled(false);
+    saveSession_->setText(tr("Saving…"));
+    saveSessionChunk();
+}
+
+void EcuLoggerWindow::saveSessionChunk()
+{
+    const bool ok=session_.saveChunk();
+    if(session_.saving()){
+        QTimer::singleShot(1,this,&EcuLoggerWindow::saveSessionChunk);
+        return;
+    }
+    saveSession_->setText(session_.failed()?tr("Save partial session"):tr("Save session"));
+    updateSessionControls();
+    if(!ok){
+        setStatus(tr("Session export failed: %1").arg(snapshotPath_));
+        emit LOG_W(statusText_,true,true);
+        return;
+    }
+    setStatus((session_.failed()?tr("Partial session saved: %1"):tr("Session saved: %1")).arg(snapshotPath_));
+    emit LOG_I(statusText_,true,true);
 }

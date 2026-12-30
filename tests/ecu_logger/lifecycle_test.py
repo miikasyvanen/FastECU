@@ -102,6 +102,10 @@ struct EcuLoggerWindow:QDialog{
     Button *start_=&startButton,*stop_=&stopButton,*record_=&recordButton,*reset_=&resetButton,*protocol_=&protocolButton;
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
+    struct Session{bool saving()const{return false;}}session_;
+    void updateSessionControls(){}
+    bool automatic=false;
+    void startAutoRecording(){if(automatic)record=true;}
     int graphs=0;void startGraph(){graphs=0;}void appendGraph(){++graphs;}
     SubudsPlan subudsPlan_;int subudsInterval_=33;unsigned revision_=0;
     Definition def;bool hasDefinition=true,owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,awaiting_=false,pending_=false,skipCsvCycle_=false,selectionEdited_=false,stopRequested_=false;
@@ -182,10 +186,24 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Stop while Pending waits through repeated Pending then releases once",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x7f,1,0x78});w.tick();w.record=true;w.disconnectEcu();assert(w.owned_&&w.pending_&&!w.record&&w.adapter.releases==0);w.adapter.reply({0x7f,1,0x78});w.tick();assert(w.owned_&&w.adapter.releases==0&&!w.stopButton.enabled);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&w.rows==0&&!w.timer.active);});
  test("Stop while waiting then timeout releases only own transport",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.disconnectEcu();w.drain();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&w.startButton.enabled&&w.statusText_.find("No ECU response")!=QString::npos);});
  test("Stop while waiting then Receive error releases only own transport",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.disconnectEcu();w.adapter.fail();w.tick();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&w.startButton.enabled&&w.statusText_.find("Receive/transport")!=QString::npos);});
- test("Failed release remains owned and Stop can retry",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.releaseOk=false;w.disconnectEcu();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.owned_&&w.fault_&&!w.stopRequested_&&!w.startButton.enabled&&w.stopButton.enabled&&w.adapter.releases==1);w.adapter.releaseOk=true;w.disconnectEcu();assert(!w.owned_&&w.adapter.releases==2&&w.startButton.enabled);});
+ test("Failed release remains owned and Stop can retry",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.releaseOk=false;w.disconnectEcu();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.owned_&&w.fault_&&!w.stopRequested_&&w.startButton.enabled&&w.startButton.text=="Retry"&&w.stopButton.enabled&&w.adapter.releases==1);w.adapter.releaseOk=true;w.disconnectEcu();assert(!w.owned_&&w.adapter.releases==2&&w.startButton.enabled);});
  test("Stop never releases another owner",[]{EcuLoggerWindow w;w.adapter.open=true;w.disconnectEcu();assert(w.adapter.open&&w.adapter.releases==0&&w.adapter.sent.empty());});
- test("Stop available after failed initialization and no polling",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&w.owned_&&!w.startButton.enabled&&w.stopButton.enabled);w.disconnectEcu();assert(!w.owned_&&w.startButton.enabled&&w.adapter.releases==1);});
+ test("Stop available after failed initialization and no polling",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&w.owned_&&w.startButton.enabled&&w.startButton.text=="Retry"&&w.stopButton.enabled);w.disconnectEcu();assert(!w.owned_&&w.startButton.enabled&&w.adapter.releases==1);});
  test("Last identified ECU rows selectable while stopped and checked on restart",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);w.ssmIdentity();assert(w.connectEcu()&&w.available_[1]);w.disconnectEcu();assert(w.available_[1]&&w.table.enabled);w.selectionEdited_=true;w.selected_={0,1};w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({1}));w.disconnectEcu();});
+ test("Retry runs fresh handshake after receive failure",[]{
+    EcuLoggerWindow w;w.automatic=true;w.connectOk();
+    w.beginPoll();assert(w.record);w.adapter.fail();w.tick();assert(w.startButton.text=="Retry"&&!w.record&&!w.polling_);
+    w.adapter.reply({0x41,0,0,0x10,0,0});
+    assert(w.connectEcu()&&w.record&&w.polling_&&w.adapter.releases==1&&w.adapter.opens==2);
+ });
+ test("Retry never opens over an unreleased handle",[]{
+    EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();w.adapter.releaseOk=false;
+    assert(!w.connectEcu()&&w.owned_&&w.adapter.opens==1&&w.adapter.releases==1);
+ });
+ test("Explicitly empty selection cannot start polling",[]{
+    EcuLoggerWindow w;w.selected_[0]=0;w.selectionEdited_=true;
+    assert(!w.connectEcu()&&!w.adapter.opens);
+ });
  test("Changed source cannot acquire adapter",[]{EcuLoggerWindow w;w.acquireGuard_=[&]{++w.revision_;return QString();};assert(!w.connectEcu()&&!w.adapter.opens);});
  test("Empty SUBUDS selection never opens the port",[]{
     EcuLoggerWindow w;w.subuds();w.selected_[0]=0;w.selectionEdited_=true;

@@ -16,6 +16,7 @@ class J2534BridgeClient
 
     bool Start();
     bool IsRunning() const;
+    bool StopAndConfirm() { Stop(); return exitConfirmed_; }
     const std::string& LastError() const { return last_error_; }
     J2534BridgeClient(const J2534BridgeClient&) = delete;
     J2534BridgeClient& operator=(const J2534BridgeClient&) = delete;
@@ -46,6 +47,7 @@ class J2534BridgeClient
     std::string host_exe_path_;
     std::string vendor_dll_path_;
     bool running_ = false;
+    bool exitConfirmed_ = false;
     bool in_call_ = false;
     std::string last_error_;
 

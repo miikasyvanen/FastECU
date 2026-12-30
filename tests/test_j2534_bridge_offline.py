@@ -261,6 +261,7 @@ int main(){
     PassThruReadMsgsRequest req{};check(ReadFrame(&reqPipe,header,&req,sizeof(req))&&req.channel_id==7&&req.timeout==50);
     n=2;check(client.PassThruReadMsgs(7,&msg,&n,50)!=STATUS_NOERROR&&n==0);
     n=1;check(client.PassThruReadMsgs(7,&msg,&n,50)==ERR_FAILED&&!client.IsRunning()&&n==0);
+    check(client.StopAndConfirm());
     check(!client.Start());
     std::cout<<count<<" offline bridge/PE/IPC assertions PASS (WinAPI doubles; not Windows ABI validation)\n";
 }

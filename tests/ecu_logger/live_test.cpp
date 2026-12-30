@@ -1,0 +1,157 @@
+#include "ecu_logger_window.h"
+#include "fake/serial_port_actions.h"
+#include "ecu_logger_csv.h"
+#include <QtWidgets>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <iostream>
+
+int main(int argc,char **argv){
+    if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))qputenv("QT_QPA_PLATFORM","offscreen");
+    QApplication app(argc,argv);
+    QTemporaryDir tmp;assert(tmp.isValid());
+    const QString xml=tmp.filePath("test.xml");
+    const QByteArray rpm=R"(<parameter id="rpm" name="Speed"><address>0x0C</address><conversions><conversion units="rpm" expr="x/4" format="0" storagetype="uint16"/></conversions></parameter>)";
+    const QByteArray psi=R"(<conversion units="psi" expr="x*0.145" format="0.0"/>)";
+    const QByteArray kpa=R"(<conversion units="kPa" expr="x" format="0"/>)";
+    auto write=[&](bool reverse){
+        const QByteArray map=R"(<parameter id="map" name="Pressure"><address>0x0B</address><conversions>)"+
+            (reverse?psi+kpa:kpa+psi)+"</conversions></parameter>";
+        QFile file(xml);assert(file.open(QIODevice::WriteOnly));
+        file.write(R"(<logger><protocols><protocol id="OBD"><transports><transport id="iso15765"><module id="ecu"/></transport></transports><parameters>)");
+        file.write(reverse?map+rpm:rpm+map);
+        file.write("</parameters></protocol></protocols></logger>");
+    };
+    auto button=[](QWidget &w,const QString &text)->QPushButton*{
+        for(auto *b:w.findChildren<QPushButton*>())if(b->text()==text)return b;
+        qFatal("Missing button %s",qPrintable(text));
+    };
+    auto wait=[&](auto condition){
+        QElapsedTimer clock;clock.start();
+        while(!condition()&&clock.elapsed()<3000)app.processEvents();
+        assert(condition());
+    };
+    SerialPortActions adapter;
+    auto setup=[&](EcuLoggerWindow &w){
+        w.setAcquireGuard([]{return QString();});
+        w.setSource(xml,"iso15765","OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        w.show();app.processEvents();
+        auto *table=w.findChild<QTableWidget*>("loggerParameters");
+        assert(table&&table->rowCount()==2);
+        return table;
+    };
+    write(false);
+    {
+        EcuLoggerWindow w(&adapter);auto *table=setup(w);
+        auto *sort=w.findChild<QComboBox*>("parameterSort");sort->setCurrentIndex(1);
+        assert(table->visualRow(1)==0);
+        sort->setCurrentIndex(2);assert(table->visualRow(1)==1);
+        button(w,"Select All")->click();
+        assert(table->item(0,0)->checkState()&&table->item(1,0)->checkState());
+        auto *filter=w.findChild<QLineEdit*>("parameterFilter");filter->setText("Spe");
+        button(w,"Unselect All")->click();
+        assert(!table->item(0,0)->checkState()&&table->item(1,0)->checkState());
+        qobject_cast<QComboBox*>(table->cellWidget(1,2))->setCurrentText("psi");
+        w.findChild<QCheckBox*>("autoRecord")->setChecked(true);
+    }
+    write(true);
+    {
+        EcuLoggerWindow w(&adapter);auto *table=setup(w);
+        assert(table->item(0,0)->checkState()&&!table->item(1,0)->checkState());
+        assert(table->visualRow(1)==0);
+        auto *units=qobject_cast<QComboBox*>(table->cellWidget(0,2));
+        assert(units->currentText()=="psi");
+        button(w,"Start")->click();assert(w.polling()&&w.recording());
+        wait([&]{return adapter.reads>=4;});
+        adapter.readError=true;wait([&]{return !w.polling();});
+        assert(!w.recording()&&w.ownsTransport());
+        adapter.readError=false;button(w,"Retry")->click();
+        assert(adapter.opens==2&&adapter.releases==1&&w.polling()&&w.recording());
+        wait([&]{return adapter.reads>=7;});
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        auto files=QDir(tmp.path()).entryList({"fastecu_logger_*.csv"});
+        assert(files.size()==2);
+        for(const auto &name:files){
+            QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
+            assert(csv.readLine().contains("Pressure (psi)")&&csv.readLine().trimmed().endsWith(",14.5"));
+        }
+        w.findChild<QCheckBox*>("autoRecord")->setChecked(false);
+        units->setCurrentText("kPa");
+        button(w,"Start")->click();assert(w.polling()&&!w.recording());
+        wait([&]{return adapter.reads>=10;});
+        button(w,"Save session")->click();assert(w.polling()&&!w.recording());
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        files=QDir(tmp.path()).entryList({"fastecu_session_*.csv"});
+        assert(files.size()==1);
+        QFile csv(tmp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
+        ecu_logger::LogReader reader;
+        while(!csv.atEnd())assert(reader.read(csv.readLine().toStdString()));
+        assert(reader.names.size()==2&&reader.points.size()>=7);
+        assert(reader.points.front().values[0]==14.5&&std::isnan(reader.points.front().values[1]));
+        assert(std::isnan(reader.points.back().values[0])&&reader.points.back().values[1]==100);
+        button(w,"Unselect All")->click();
+        w.close();w.show();assert(!button(w,"Save session")->isEnabled());
+    }
+    {
+        EcuLoggerWindow w(&adapter);auto *table=setup(w);
+        assert(!table->item(0,0)->checkState()&&!table->item(1,0)->checkState());
+        button(w,"Start")->click();assert(!adapter.open);
+    }
+    {
+        QFile sub(tmp.filePath("sub.xml"));assert(sub.open(QIODevice::WriteOnly));
+        sub.write(R"xml(<logger><protocols><protocol id="SH725XX">
+          <transports><transport id="iso15765"><module id="ecu" tester="7E0" address="7E8"/>
+          <module id="ecu" tester="7A2" address="7AA"/></transport></transports>
+          <ecuparams><ecuparam id="map" name="Pressure"><ecu id="92045C7007"><address>0x1234</address></ecu>
+          <conversions><conversion units="kPa"/><conversion units="psi" expr="x*0.145"/></conversions>
+          </ecuparam></ecuparams></protocol></protocols></logger>)xml");
+        sub.close();
+        for(int pass=0;pass<2;++pass){
+            EcuLoggerWindow w(&adapter);
+            w.setSource(xml,"iso15765","OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"),{sub.fileName()});
+            auto *protocol=w.findChild<QComboBox*>("loggerProtocol");
+            auto *table=w.findChild<QTableWidget*>("loggerParameters");
+            assert(protocol->count()==3);
+            auto unit=[&]{return qobject_cast<QComboBox*>(table->cellWidget(0,2));};
+            if(!pass){
+                protocol->setCurrentIndex(2);
+                button(w,"Unselect All")->click();
+                unit()->setCurrentText("psi");
+                protocol->setCurrentIndex(1);
+                assert(unit()->currentText()=="kPa"&&table->item(0,0)->checkState());
+                protocol->setCurrentIndex(2);
+            }
+            assert(protocol->currentIndex()==2&&unit()->currentText()=="psi"&&!table->item(0,0)->checkState());
+        }
+    }
+    {
+        LoggerSession history;history.reset();
+        QStringList names;QByteArray data;
+        for(int n=0;n<98;++n){names.append(QString::number(n));data+=",1";}
+        history.begin(names,names);
+        for(int n=0;n<20000;++n)assert(history.append(data));
+        const auto path=tmp.filePath("long.csv");
+        assert(history.startSave(path));
+        assert(history.saveChunk());
+        history.begin({"extra"},{"Extra"});
+        assert(history.append(",75"));
+        while(history.saving())assert(history.saveChunk());
+        QFile saved(path);assert(saved.open(QIODevice::ReadOnly));
+        auto csv=saved.readAll();assert(csv.count('\n')==20001&&!csv.contains("Extra"));
+        assert(!history.startSave(path));
+        const auto again=tmp.filePath("again.csv");
+        assert(history.startSave(again));
+        while(history.saving())assert(history.saveChunk());
+        QFile second(again);assert(second.open(QIODevice::ReadOnly));
+        csv=second.readAll();assert(csv.count('\n')==20002&&csv.contains("Extra")&&csv.endsWith(",75\n"));
+        history.reset();assert(!history.hasData());
+        history.begin({"new"},{"New"});assert(history.append(",10"));
+        assert(history.startSave(tmp.filePath("fresh.csv"))&&history.saveChunk());
+        QFile fresh(tmp.filePath("fresh.csv"));assert(fresh.open(QIODevice::ReadOnly));
+        csv=fresh.readAll();assert(csv.count('\n')==2&&csv.endsWith(",10\n"));
+        std::cout<<"PASS isolated SUBUDS endpoints, 20000 x 98 snapshot, continued polling and session reset\n";
+    }
+    std::cout<<"PASS native logger UI, settings, auto recording, retry and full session CSV (mock adapter)\n";
+}

@@ -3,6 +3,7 @@
 
 #include "ecu_logger_definitions.h"
 #include "ecu_logger_subuds.h"
+#include "ecu_logger_session.h"
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QDateTime>
@@ -14,6 +15,8 @@
 class LoggerGraph;
 class SerialPortActions;
 class QComboBox;
+class QCheckBox;
+class QSettings;
 class QTableWidget;
 class QGridLayout;
 class QLineEdit;
@@ -68,7 +71,23 @@ private:
     int requestSid_=0,expected_=0,expectedPid_=-1;
     QElapsedTimer requestClock_;
     bool owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,selectionEdited_=false;
-    QComboBox *protocol_;
+    QComboBox *protocol_,*sort_;
+    QPushButton *selectAll_,*unselectAll_,*saveSession_;
+    QCheckBox *autoRecord_;
+    QSettings *preferences_=nullptr;
+    LoggerSession session_;
+    QString snapshotPath_;
+    QString group() const;
+    void saveSelection();
+    void selectVisible(bool checked);
+    void sortParameters();
+    void saveSession();
+    void saveSessionChunk();
+    void updateSessionControls();
+    void beginSessionCycle(const QStringList &names);
+    void captureSession();
+    void startAutoRecording();
+    void showEvent(QShowEvent *event) override;
     QTableWidget *parameters_;
     QLineEdit *filter_;
     QGridLayout *gauges_;

@@ -132,7 +132,7 @@ for key in ('subuds_logger_definition_files', 'subuds_poll_interval_ms'):
           key in method(main, 'void MainWindow::refresh_logger_source('), key + ' settings and logger wiring')
 check('subuds_files->takeItem' in settings and 'QFileDialog::getOpenFileNames' in settings, 'SUBUDS list edits')
 constructor = method(window, 'EcuLoggerWindow::EcuLoggerWindow(')
-check(re.findall(r'new QPushButton\(tr\("([^"]+)"\),this\)', constructor) == ['Start','Stop','Start file log','Reset Data','Open log...'], 'logger and viewer buttons')
+check(re.findall(r'new QPushButton\(tr\("([^"]+)"\),this\)', constructor) == ['Start','Stop','Start file log','Reset Data','Open log...','Save session'], 'logger and viewer buttons')
 check('new EcuLogViewer(datalogDirectory_,this,QFileInfo(profileFile_).absolutePath(),logTablesFile_)' in constructor and 'serial_' not in read('ecu_log_viewer.cpp'), 'offline viewer independent of adapter')
 check('connect(start_,&QPushButton::clicked,this,[this]{connectEcu();});' in constructor, 'Start initializes ECU')
 check('connect(stop_,&QPushButton::clicked,this,&EcuLoggerWindow::disconnectEcu);' in constructor, 'Stop releases owned adapter')

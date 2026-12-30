@@ -19,10 +19,11 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    Start refuses an adapter owned by another operation without resetting it.
 4. Stop stops polling and ends file recording. If a reply is in flight, it
    waits for a terminal reply or the existing bounded timeout/transport error
-   before releasing its own adapter; no new request is sent. A failed
-   initialization or polling error retains ownership until explicit Stop.
-   A failed release keeps ownership and blocks other operations. The underlying
-   driver can latch a release failure; another click cannot guarantee recovery.
+   before releasing its own adapter. After a handshake or polling fault, choose
+   Retry to release the old connection, recheck ownership and initialize
+   the ECU again, or Stop to release it without reconnecting. If the driver
+   cannot confirm release, FastECU blocks acquisition. Check the adapter and
+   try again. A persistent driver error may require restarting FastECU.
    Stop clears the displayed samples, retains the last applicable parameter
    list for editing, and labels the last ECU identity. Next Start revalidates it.
 5. Start file log creates a new CSV in the configured datalog directory.
@@ -31,6 +32,30 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    The next valid sample seeds both extrema; meanwhile min/max show `--`.
    Stop and new Start still clear all sample values to avoid retaining stale
    values across acquisitions.
+
+### Parameter selection and recording
+
+Select All and Unselect All affect only visible parameters matching the filter.
+Use XML order, Name A–Z or Name Z–A to sort the list without changing the
+request order. An explicitly empty selection stays empty. The logger saves
+parameter IDs and unit names by XML path, transport, protocol and endpoint
+in `ecu_logger.ini` next to `logger.cfg`. Changing the order of parameters
+or conversions in the same XML does not change the selection. Missing units
+fall back to the first conversion. ECU capability checks still apply.
+
+- **Auto record on Start** is off by default. When enabled it opens a new
+  CSV before the first polling cycle on each successful Start or Retry.
+- **Save session** writes `fastecu_session_*.csv` to the datalog directory.
+  It includes completed cycles up to the click, even when file logging was
+  off, across Stop and Retry. It works while polling or stopped. It does
+  not start or stop continuous recording. Time is measured from window
+  opening. Pauses have no samples. Changed units or different sources use
+  separate columns with blank cells for unavailable values.
+
+Session history uses temporary disk space independently of the live graph.
+Closing the logger discards this history. Save before closing. A temporary
+storage failure is reported and any available prefix is marked partial.
+The CSV viewer's file and sample limits also apply when reopening exports.
 
 ## SUBUDS telemetry (experimental)
 
@@ -56,7 +81,7 @@ DIDs and reads them in one 22 request per cycle. This changes temporary
 diagnostic state. There is no flash or memory write, security access, DTC
 clearing or learning-table operation. Stop drains the pending read, releases
 the interface and lets the diagnostic session time out. A negative response
-or malformed batch stops polling. Press Stop before retrying.
+or malformed batch stops polling. Choose Retry or Stop.
 
 For a first bench check select one verified channel, compare values and units
 with a separate reference recording, then add a second channel, record CSV,
@@ -222,7 +247,15 @@ Omit --no-sanitizers to use UBSan where supported. The second runs a native Qt
 XML, graph and viewer test with the offscreen platform. It does not open a port.
 The third builds the full application with the established UCRT64 dependencies.
 
-Native acceptance: verify Settings initially opens UI; Files contains the
+For the native logger window test, build `tests/ecu_logger/live_test.pro`
+with Qt 5 and run `ecu_logger_live_test`. It substitutes an in-process adapter
+and uses private temporary profiles. It covers filtering, sorting, units,
+SUBUDS endpoint selection, retry, automatic recording and a 20,000-cycle
+snapshot with 98 channels. Run `tests/test_terminal_acquisition.py`,
+`tests/test_checked_serial_facade.py` and `tests/test_j2534_bridge_offline.py`
+with Python 3 for the adapter and bridge doubles.
+
+For Windows acceptance verify Settings initially opens UI and Files contains the
 original XML picker, SUBUDS file list and reply delay. Confirm both SUBUDS
 settings persist after a restart. Folders contains the active
 FastECU directories with working Browse/Open and persisted custom paths.
@@ -230,8 +263,7 @@ Verify F3 and the toolbar icon only open or raise one logger window;
 load a compatible logger XML and choose units; verify a real ECU value against
 a reference logger; check CSV; verify busy warnings in both directions;
 Verify Stop drains the current request then releases its own adapter; test negative/timeout/receive responses and failed release.
-Full application build, native Qt rendering/XML, actual filesystem shell opening,
-and hardware behavior remain NOT RUN in this environment.
+Check suspend and resume with the target Windows adapter and its driver.
 
 
 Fix5: the runner also exercises folder opening and CSV finalization on
