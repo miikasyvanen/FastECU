@@ -67,8 +67,12 @@ assert 'QFile::remove' in extract(menusrc,'void EcuLoggerWindow::recoverPartialL
 # Review H10: recovery validates/cleans the CSV and preserves the original.
 recov=extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 assert 'sanitizePartialCsv' in recov and 'QSaveFile' in recov
-assert 'source+".recovered"' in recov
-assert 'bool sanitizePartialCsv' in (root/'ecu_logger_partfiles.h').read_text()
+# H10: an existing .recovered backup is never removed or overwritten, and
+# malformed interior rows are reported explicitly.
+assert 'uniqueBackupName' in recov and 'malformedRows' in recov
+assert 'QFile::remove(backup)' not in recov
+partfiles=(root/'ecu_logger_partfiles.h').read_text()
+assert 'bool sanitizePartialCsv' in partfiles and 'uniqueBackupName' in partfiles and 'csvQuotesBalanced' in partfiles
 assert 'partialRecoveryName' in extract(menusrc,'QString EcuLoggerWindow::partialRecoveryName(')
 assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
 # Review C3: the file being recorded right now is never offered for recovery.

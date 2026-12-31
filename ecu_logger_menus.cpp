@@ -278,7 +278,8 @@ void EcuLoggerWindow::recoverPartialLogs()
     auto *layout=new QVBoxLayout(&dialog);
     auto *note=new QLabel(tr("These .csv.part recordings were never finalized (the process was interrupted).\n"
         "Recover validates the CSV structure, drops a corrupt trailing line left by the interrupted write and\n"
-        "saves the result as .csv, preserving the original as .recovered; Delete removes it."),&dialog);
+        "saves the result as .csv, preserving the original as .recovered (a numbered name if one already exists,\n"
+        "never overwriting an earlier backup); Delete removes it."),&dialog);
     note->setWordWrap(true);layout->addWidget(note);
     auto *table=new QTableWidget(static_cast<int>(parts.size()),4,&dialog);
     table->setHorizontalHeaderLabels({tr("File"),tr("Size, bytes"),tr("Modified"),tr("Action")});
@@ -315,8 +316,8 @@ void EcuLoggerWindow::recoverPartialLogs()
             }
             const QByteArray raw=in.readAll();
             in.close();
-            std::string cleaned;int droppedTail=0,dataRows=0;
-            if(!ecu_logger::sanitizePartialCsv(raw.toStdString(),cleaned,droppedTail,dataRows)){
+            std::string cleaned;int droppedTail=0,dataRows=0,malformedRows=0;
+            if(!ecu_logger::sanitizePartialCsv(raw.toStdString(),cleaned,droppedTail,dataRows,malformedRows)){
                 logEvent(tr("Cannot recover %1: no valid CSV header found.").arg(file.fileName()));continue;
             }
             QSaveFile out(target);
@@ -325,13 +326,21 @@ void EcuLoggerWindow::recoverPartialLogs()
                 logEvent(tr("Cannot write the recovered %1: %2").arg(QFileInfo(target).fileName(),out.errorString()));continue;
             }
             // Preserve the raw original as a backup and drop it from the active
-            // partial listing so the same file is never recovered twice.
-            const QString backup=source+".recovered";
-            QFile::remove(backup);
+            // partial listing so the same file is never recovered twice. An
+            // existing backup is never overwritten or removed (review H10):
+            // the first free name (.recovered, .recovered.1, ...) is used.
+            const QString backup=QString::fromStdString(ecu_logger::uniqueBackupName(
+                source.toStdString(),
+                [](const std::string &candidate){return QFileInfo::exists(QString::fromStdString(candidate));}));
+            if(backup.isEmpty()){
+                logEvent(tr("Recovered %1 -> %2 but the backup name is unusable; the original %3 was left in place.")
+                    .arg(file.fileName(),QFileInfo(target).fileName(),file.fileName()));
+                continue;
+            }
             if(QFile::rename(source,backup))
-                logEvent(tr("Recovered %1 -> %2: %3 row(s) kept, %4 corrupt tail line(s) dropped, original preserved as %5")
+                logEvent(tr("Recovered %1 -> %2: %3 row(s) kept, %4 corrupt tail line(s) dropped, %5 malformed interior row(s) kept, original preserved as %6")
                     .arg(file.fileName(),QFileInfo(target).fileName())
-                    .arg(dataRows).arg(droppedTail).arg(QFileInfo(backup).fileName()));
+                    .arg(dataRows).arg(droppedTail).arg(malformedRows).arg(QFileInfo(backup).fileName()));
             else
                 logEvent(tr("Recovered %1 -> %2 but could not preserve the original %3.")
                     .arg(file.fileName(),QFileInfo(target).fileName(),file.fileName()));

@@ -240,33 +240,53 @@ int main() {
         check(partialRecoveryName("part","STAMP",none).empty());
         check(partialRecoveryName("","STAMP",none).empty());
     }
-    // Partial log recovery: CSV structure validation and corrupt-tail removal.
+    // Backup naming for recovered originals: never overwrite an existing one.
     {
-        std::string cleaned;int dropped=0,rows=0;
+        const auto none=[](const std::string&){return false;};
+        const auto hasFirst=[](const std::string&p){return p=="X.csv.part.recovered";};
+        const auto hasFirstTwo=[](const std::string&p){return p=="X.csv.part.recovered"||p=="X.csv.part.recovered.1";};
+        check(uniqueBackupName("X.csv.part",none)=="X.csv.part.recovered");
+        check(uniqueBackupName("C:\\logs\\X.csv.part",none)=="C:\\logs\\X.csv.part.recovered");
+        check(uniqueBackupName("X.CSV.PART",none)=="X.CSV.PART.recovered");
+        check(uniqueBackupName("X.csv.part",hasFirst)=="X.csv.part.recovered.1");
+        check(uniqueBackupName("X.csv.part",hasFirstTwo)=="X.csv.part.recovered.2");
+        check(uniqueBackupName("X.csv",none).empty());
+        check(uniqueBackupName(".part",none).empty());
+        check(uniqueBackupName("",none).empty());
+    }
+    // Partial log recovery: CSV structure validation, corrupt-tail removal,
+    // header quoting and explicit malformed-interior reporting (review H10).
+    {
+        std::string cleaned;int dropped=0,rows=0,malformed=0;
         // A clean file is kept verbatim.
-        check(sanitizePartialCsv("Time (s),RPM\n0.0,800\n0.5,900\n",cleaned,dropped,rows));
-        check(cleaned=="Time (s),RPM\n0.0,800\n0.5,900\n"&&dropped==0&&rows==2);
+        check(sanitizePartialCsv("Time (s),RPM\n0.0,800\n0.5,900\n",cleaned,dropped,rows,malformed));
+        check(cleaned=="Time (s),RPM\n0.0,800\n0.5,900\n"&&dropped==0&&rows==2&&malformed==0);
         // An unterminated last line is a partial write: drop it.
-        check(sanitizePartialCsv("Time (s),RPM\n0.0,800\n0.5,9",cleaned,dropped,rows));
-        check(cleaned=="Time (s),RPM\n0.0,800\n"&&dropped==1&&rows==1);
+        check(sanitizePartialCsv("Time (s),RPM\n0.0,800\n0.5,9",cleaned,dropped,rows,malformed));
+        check(cleaned=="Time (s),RPM\n0.0,800\n"&&dropped==1&&rows==1&&malformed==0);
         // A trailing line with the wrong field count is dropped.
-        check(sanitizePartialCsv("h1,h2\n1,2\n3,4,5\n",cleaned,dropped,rows));
-        check(cleaned=="h1,h2\n1,2\n"&&dropped==1&&rows==1);
+        check(sanitizePartialCsv("h1,h2\n1,2\n3,4,5\n",cleaned,dropped,rows,malformed));
+        check(cleaned=="h1,h2\n1,2\n"&&dropped==1&&rows==1&&malformed==0);
         // Header only (no data rows) is valid.
-        check(sanitizePartialCsv("Time (s),RPM\n",cleaned,dropped,rows));
-        check(cleaned=="Time (s),RPM\n"&&dropped==0&&rows==0);
-        // Empty input and a blank header are rejected.
-        check(!sanitizePartialCsv("",cleaned,dropped,rows));
-        check(!sanitizePartialCsv("\n",cleaned,dropped,rows));
+        check(sanitizePartialCsv("Time (s),RPM\n",cleaned,dropped,rows,malformed));
+        check(cleaned=="Time (s),RPM\n"&&dropped==0&&rows==0&&malformed==0);
+        // Empty input, a blank header and an unbalanced (cut mid-field) header
+        // are rejected.
+        check(!sanitizePartialCsv("",cleaned,dropped,rows,malformed));
+        check(!sanitizePartialCsv("\n",cleaned,dropped,rows,malformed));
+        check(!sanitizePartialCsv("Time (s),\"RPM\n0.0,800\n",cleaned,dropped,rows,malformed));
         // CRLF endings are normalised; a quoted header field containing a comma counts as one.
-        check(sanitizePartialCsv("Time (s),\"Bank 1, A/F\"\r\n0.0,14.7\r\n",cleaned,dropped,rows));
-        check(cleaned=="Time (s),\"Bank 1, A/F\"\n0.0,14.7\n"&&dropped==0&&rows==1);
-        // An interior malformed line is kept so the time sequence survives; only the tail is cleaned.
-        check(sanitizePartialCsv("h1,h2\n1,2,3\n4,5\n",cleaned,dropped,rows));
-        check(cleaned=="h1,h2\n1,2,3\n4,5\n"&&dropped==0&&rows==2);
+        check(sanitizePartialCsv("Time (s),\"Bank 1, A/F\"\r\n0.0,14.7\r\n",cleaned,dropped,rows,malformed));
+        check(cleaned=="Time (s),\"Bank 1, A/F\"\n0.0,14.7\n"&&dropped==0&&rows==1&&malformed==0);
+        // Interior malformed lines are kept so the time sequence survives, but
+        // they are reported: wrong field count or unbalanced quoting.
+        check(sanitizePartialCsv("h1,h2\n1,2,3\n4,5\n",cleaned,dropped,rows,malformed));
+        check(cleaned=="h1,h2\n1,2,3\n4,5\n"&&dropped==0&&rows==2&&malformed==1);
+        check(sanitizePartialCsv("h1,h2\n1,\"2\n4,5\n",cleaned,dropped,rows,malformed));
+        check(cleaned=="h1,h2\n1,\"2\n4,5\n"&&dropped==0&&rows==2&&malformed==1);
         // An unterminated tail plus a wrong-count last complete line are both removed.
-        check(sanitizePartialCsv("h1,h2\n1,2\n3,4,5\n6",cleaned,dropped,rows));
-        check(cleaned=="h1,h2\n1,2\n"&&dropped==2&&rows==1);
+        check(sanitizePartialCsv("h1,h2\n1,2\n3,4,5\n6",cleaned,dropped,rows,malformed));
+        check(cleaned=="h1,h2\n1,2\n"&&dropped==2&&rows==1&&malformed==0);
     }
     std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap, CSV, debug log and partial log assertions\n";
 }

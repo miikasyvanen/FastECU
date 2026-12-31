@@ -32,18 +32,45 @@ inline int csvFieldCount(const std::string &line) {
     return fields;
 }
 
+// True when every double quote in the line is closed (a field left
+// unterminated means an interrupted write cut the line mid-field).
+inline bool csvQuotesBalanced(const std::string &line) {
+    bool inQuotes = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') ++i;
+                else inQuotes = false;
+            }
+        } else if (c == '"') inQuotes = true;
+    }
+    return !inQuotes;
+}
+
+inline std::string lowerAscii(std::string value) {
+    for (auto &c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return value;
+}
+
 // Clean a partially written CSV left by a crashed process. The first line is
-// the header and defines the expected field count. A final line that was not
-// newline-terminated, plus any trailing lines whose field count differs from
-// the header, are treated as corruption from the interrupted write and are
-// dropped; interior lines are kept verbatim so the time sequence survives.
-// Returns false when there is no usable (non-blank) header. Reports how many
-// trailing lines were dropped and how many data rows were kept.
+// the header and defines the expected field count; a header whose quoting is
+// broken (a field left unterminated) makes the file unrecoverable. A final
+// line that was not newline-terminated, plus any trailing lines whose field
+// count differs from the header, are treated as corruption from the
+// interrupted write and are dropped; interior lines are kept verbatim so the
+// time sequence survives, but interior lines whose field count differs from
+// the header or whose quoting is broken are reported as malformed rows so the
+// caller can say so explicitly.
+// Returns false when there is no usable (non-blank) or unbalanced header.
+// Reports how many trailing lines were dropped, how many data rows were kept
+// and how many kept interior rows are malformed.
 inline bool sanitizePartialCsv(const std::string &raw, std::string &cleaned,
-                               int &droppedTail, int &dataRows) {
+                               int &droppedTail, int &dataRows, int &malformedRows) {
     cleaned.clear();
     droppedTail = 0;
     dataRows = 0;
+    malformedRows = 0;
     if (raw.empty()) return false;
     std::vector<std::string> lines;
     std::string cur;
@@ -55,12 +82,15 @@ inline bool sanitizePartialCsv(const std::string &raw, std::string &cleaned,
     const bool incompleteTail = !cur.empty();  // the file did not end in a newline
     if (incompleteTail) lines.push_back(cur);
     if (lines.empty() || lines[0].empty()) return false;
+    if (!csvQuotesBalanced(lines[0])) return false;
     const int cols = csvFieldCount(lines[0]);
     if (cols <= 0) return false;
     std::size_t keep = lines.size();
     if (incompleteTail && keep > 1) { --keep; ++droppedTail; }
     while (keep > 1 && csvFieldCount(lines[keep - 1]) != cols) { --keep; ++droppedTail; }
     if (keep == 0) return false;
+    for (std::size_t i = 1; i < keep; ++i)
+        if (csvFieldCount(lines[i]) != cols || !csvQuotesBalanced(lines[i])) ++malformedRows;
     for (std::size_t i = 0; i < keep; ++i) { cleaned += lines[i]; cleaned += '\n'; }
     dataRows = static_cast<int>(keep) - 1;
     return true;
@@ -90,6 +120,20 @@ inline std::string partialRecoveryName(const std::string &path, const std::strin
     std::string target = dir + stem + ".csv";
     if (exists(target)) target = dir + stem + ".recovered_" + stamp + ".csv";
     return target;
+}
+
+// Backup name for the raw original of a recovered .csv.part file. The first
+// free name wins: "<source>.recovered", then "<source>.recovered.1",
+// "<source>.recovered.2", ... An existing backup is never overwritten or
+// removed (review H10). Returns an empty string when the path is not a
+// .part file or carries no usable stem.
+inline std::string uniqueBackupName(const std::string &path,
+                                    const std::function<bool(const std::string &)> &exists) {
+    const std::string low = lowerAscii(path);
+    if (low.size() < 6 || low.compare(low.size() - 5, 5, ".part") != 0) return {};
+    std::string candidate = path + ".recovered";
+    for (int i = 1; exists(candidate); ++i) candidate = path + ".recovered." + std::to_string(i);
+    return candidate;
 }
 
 } // namespace ecu_logger
