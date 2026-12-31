@@ -153,6 +153,8 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(status_);
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
     connect(pollTimer_,&QTimer::timeout,this,&EcuLoggerWindow::pollOne);
+    reconnectTimer_.setSingleShot(true);
+    connect(&reconnectTimer_,&QTimer::timeout,this,&EcuLoggerWindow::attemptReconnect);
     connect(start_,&QPushButton::clicked,this,[this]{connectEcu();});connect(stop_,&QPushButton::clicked,this,&EcuLoggerWindow::disconnectEcu);connect(record_,&QPushButton::clicked,this,&EcuLoggerWindow::toggleRecording);connect(reset_,&QPushButton::clicked,this,&EcuLoggerWindow::resetData);
     connect(protocol_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int){if(!owned_&&!busy_){
         if(preferences_&&definition())preferences_->setValue("last/"+keyPart(transport_),group());
@@ -765,6 +767,13 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
     }
     if(first<0){error=tr("No applicable parameters for the connected ECU in this XML.");return false;}
     updateAvailability();
+    // During auto-reconnect the ECU identity is validated BEFORE temporary
+    // logger DIDs are installed, so a different ECU that answers the handshake
+    // is never written to (the DIDs would carry the previous session's plan).
+    if(d->subuds&&!reconnectEcuId_.isEmpty()&&ecuId_!=reconnectEcuId_){
+        error=tr("Auto-reconnect: a different ECU responded (expected %1, got %2). Temporary definitions were not installed.").arg(reconnectEcuId_).arg(ecuId_);
+        return false;
+    }
     return !d->subuds||configureSubuds(error);
 }
 
@@ -840,7 +849,8 @@ bool EcuLoggerWindow::connectEcu(){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
     logEvent(tr("Connecting: %1").arg(d->id));
-    autoReconnectAttempts_=0;reconnectPending_=false;reconnectStabilizing_=false;recordingBeforeFault_=false;
+    autoReconnectAttempts_=0;reconnectPending_=false;reconnectTimer_.stop();reconnectStabilizing_=false;recordingBeforeFault_=false;
+    reconnectEcuId_.clear();reconnectCalId_.clear();reconnectCvn_.clear();reconnectVin_.clear();
     busy_=true;fault_=false;connected_=false;updateControls();setStatus(tr("Opening interface..."));
     QString error;
     openAndInitialize(error);
@@ -867,9 +877,14 @@ bool EcuLoggerWindow::connectEcu(){
 }
 void EcuLoggerWindow::disconnectEcu()
 {
+    // Cancel any pending auto-reconnect FIRST: an explicit disconnect wins even
+    // when the adapter is already gone (owned_ == false after a failed reopen),
+    // so a stale timer callback can never reopen it afterwards.
+    reconnectPending_=false;reconnectTimer_.stop();
     if(!owned_)return;
     stopRequested_=true;
-    reconnectPending_=false;reconnectStabilizing_=false;recordingBeforeFault_=false;
+    reconnectStabilizing_=false;recordingBeforeFault_=false;
+    reconnectEcuId_.clear();reconnectCalId_.clear();reconnectCvn_.clear();reconnectVin_.clear();
     if(polling_)stopPolling();
     if(busy_||awaiting_){
         setStatus(tr("Stopping after current request..."));updateControls();return;
@@ -898,13 +913,17 @@ void EcuLoggerWindow::disconnectEcu()
 // Bounded auto-reconnect after a transport fault (adapter loss, ECU sleep,
 // host resume from sleep). Three attempts with a fixed backoff; every step
 // is logged. Data-stage faults never reach this path. A pending attempt is
-// cancelled by close, reject and disconnect so the adapter is never reopened
-// after the logger stopped owning the session.
+// cancelled by close, reject and disconnect - before any ownership check -
+// so the adapter is never reopened after the logger stopped owning the
+// session, even when a failed attempt already released it.
 void EcuLoggerWindow::scheduleReconnect()
 {
     if(stopRequested_||!fault_||reconnectPending_)return;
     reconnectPending_=true;
-    QTimer::singleShot(reconnectBackoffMs_,this,[this]{attemptReconnect();});
+    // A cancellable member timer instead of a detached singleShot: rescheduling
+    // restarts it (a stale callback can never fire after a cancel or consume a
+    // newly scheduled attempt) and every cancel path stops it cleanly.
+    reconnectTimer_.start(reconnectBackoffMs_);
 }
 
 void EcuLoggerWindow::attemptReconnect()
@@ -920,11 +939,18 @@ void EcuLoggerWindow::attemptReconnect()
         updateControls();
         return;
     }
+    // Preserve the original session identity across ALL attempts: a failed
+    // initialization clears ecuId_/calId_/cvn_/vin_ (openAndInitialize starts
+    // every open with a fresh session), so the expected identity is captured
+    // once, before the first attempt, and is never re-read from the cleared
+    // state of a later one.
+    if(autoReconnectAttempts_==0){
+        reconnectEcuId_=ecuId_;reconnectCalId_=calId_;reconnectCvn_=cvn_;reconnectVin_=vin_;
+    }
     ++autoReconnectAttempts_;
     const QString attempt=tr("Auto-reconnect %1 of %2...").arg(autoReconnectAttempts_).arg(autoReconnectMax_);
     logEvent(attempt);
     debugLog("connect",attempt);
-    const QString prevEcuId=ecuId_;
     const unsigned prevRevision=revision_;
     const QString prevPort=port_;
     busy_=true;updateControls();
@@ -949,13 +975,32 @@ void EcuLoggerWindow::attemptReconnect()
             setStatus(tr("Auto-reconnect stopped: the interface or definition changed. Use the Connect menu to reconnect."));
             logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
         }
-        if(!prevEcuId.isEmpty()&&ecuId_!=prevEcuId){
-            setStatus(tr("Auto-reconnect stopped: a different ECU responded (expected %1, got %2). Use the Connect menu to reconnect.").arg(prevEcuId).arg(ecuId_.isEmpty()?tr("none"):ecuId_));
+        if(!reconnectEcuId_.isEmpty()&&ecuId_!=reconnectEcuId_){
+            setStatus(tr("Auto-reconnect stopped: a different ECU responded (expected %1, got %2). Use the Connect menu to reconnect.").arg(reconnectEcuId_).arg(ecuId_.isEmpty()?tr("none"):ecuId_));
+            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
+        }
+        // CAL ID, CVN and VIN are optional reads; a known-but-different value
+        // means a different ECU or calibration answered the handshake.
+        if(!reconnectCalId_.isEmpty()&&!calId_.isEmpty()&&calId_!=reconnectCalId_){
+            setStatus(tr("Auto-reconnect stopped: a different calibration responded (expected CAL %1, got %2). Use the Connect menu to reconnect.").arg(reconnectCalId_).arg(calId_));
+            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
+        }
+        if(!reconnectCvn_.isEmpty()&&!cvn_.isEmpty()&&cvn_!=reconnectCvn_){
+            setStatus(tr("Auto-reconnect stopped: the CVN changed (expected %1, got %2). Use the Connect menu to reconnect.").arg(reconnectCvn_).arg(cvn_));
+            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
+        }
+        if(!reconnectVin_.isEmpty()&&!vin_.isEmpty()&&vin_!=reconnectVin_){
+            setStatus(tr("Auto-reconnect stopped: a different vehicle responded (expected VIN %1, got %2). Use the Connect menu to reconnect.").arg(reconnectVin_).arg(vin_));
             logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
         }
         reconnectStabilizing_=true;reconnectStableCycles_=0;
         const QString info=tr("Reconnected | %1").arg(ecuId_.isEmpty()?tr("not available"):ecuId_);
-        setStatus(info);logEvent(info);debugLog("connect",info);
+        setStatus(info);logEvent(info);
+        debugLog("connect",tr("reconnected: ECU %1 | CAL %2 | CVN %3 | VIN %4")
+            .arg(ecuId_.isEmpty()?tr("not available"):ecuId_)
+            .arg(calId_.isEmpty()?tr("not available"):calId_)
+            .arg(cvn_.isEmpty()?tr("not available"):cvn_)
+            .arg(vin_.isEmpty()?tr("not available"):vin_));
         identityLabel_->setText(tr("ECU ID: %1 | CAL ID: %2 | CVN: %3")
             .arg(ecuId_.isEmpty()?tr("not available"):ecuId_)
             .arg(calId_.isEmpty()?tr("not available"):calId_)
@@ -1057,7 +1102,7 @@ void EcuLoggerWindow::startPolling()
     cycle_.clear();for(int i=0;i<selected_.size();++i)if(selected_[i]&&available_[i])cycle_.append(i);
     if(cycle_.isEmpty()){setStatus(tr("Select at least one parameter."));return;}
     planInputs();
-    singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=0;statsClock_.start();updateStats(false);
+    singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=0;cycleStartErrors_=0;statsClock_.start();updateStats(false);
     logStart();
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
@@ -1204,12 +1249,19 @@ void EcuLoggerWindow::pollOne()
         cursor_=0;
         if(polling_){
             calculateRows();updateStats(true);appendGraph();
-            // A completed cycle proves the link is stable; only then reset the
-            // auto-reconnect counter, so a connection that initializes but
-            // keeps dropping its first polls cannot reconnect forever.
-            if(reconnectStabilizing_&&++reconnectStableCycles_>=reconnectStableNeeded_){
-                autoReconnectAttempts_=0;reconnectStabilizing_=false;
+            // Only a fully successful cycle proves the link is stable: a cycle
+            // whose error count grew (negative responses, session recovery)
+            // breaks the streak instead of counting toward the budget reset,
+            // so a connection that initializes but keeps dropping its first
+            // polls cannot reconnect forever.
+            if(reconnectStabilizing_){
+                if(errors_==cycleStartErrors_){
+                    if(++reconnectStableCycles_>=reconnectStableNeeded_){
+                        autoReconnectAttempts_=0;reconnectStabilizing_=false;
+                    }
+                }else reconnectStableCycles_=0;
             }
+            cycleStartErrors_=errors_;
         }
         if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow();}
     }
@@ -1338,7 +1390,7 @@ void EcuLoggerWindow::finishClose(bool released)
 
 void EcuLoggerWindow::closeEvent(QCloseEvent *event)
 {
-    reconnectPending_=false;
+    reconnectPending_=false;reconnectTimer_.stop();
     if(session_.saving()||ownsTransport()){event->ignore();reject();return;}
     closeDebugLog();
     QDialog::closeEvent(event);
@@ -1346,7 +1398,7 @@ void EcuLoggerWindow::closeEvent(QCloseEvent *event)
 
 void EcuLoggerWindow::reject()
 {
-    reconnectPending_=false;
+    reconnectPending_=false;reconnectTimer_.stop();
     if(session_.saving()){closing_=true;return;}
     if(ownsTransport()){
         if(!owned_||closing_||(busy_&&!polling_&&!awaiting_))return;

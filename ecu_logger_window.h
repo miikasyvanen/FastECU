@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QTextStream>
+#include <QTimer>
 #include <QVector>
 #include <functional>
 
@@ -190,16 +191,29 @@ private:
     int autoReconnectAttempts_=0;
     int autoReconnectMax_=3;
     int reconnectBackoffMs_=1000;
+    // Cancellable member timer for the backoff (a detached singleShot could
+    // fire after a cancel or consume a newly scheduled attempt). Rescheduling
+    // restarts it; close, reject and disconnect stop it.
+    QTimer reconnectTimer_;
     // True while a reconnect attempt is scheduled or running. Cleared on
-    // close, reject and disconnect so a pending timer can never reopen the
-    // adapter after the logger stopped owning the session.
+    // close, reject and disconnect - before any ownership check - so a stale
+    // timer can never reopen the adapter after the logger stopped owning the
+    // session, even when a failed attempt already released ownership.
     bool reconnectPending_=false;
     // The attempt counter only resets after the link proved stable (several
-    // completed poll cycles), so a connection that initializes but keeps
+    // fully successful poll cycles), so a connection that initializes but keeps
     // dropping cannot reconnect forever.
     bool reconnectStabilizing_=false;
     int reconnectStableCycles_=0;
     int reconnectStableNeeded_=5;
+    // Errors counted at the start of the current poll cycle; a cycle whose
+    // error count grew is not a successful cycle for the stabilizing reset.
+    int cycleStartErrors_=0;
+    // Session identity preserved across ALL auto-reconnect attempts: a failed
+    // initialization clears ecuId_/calId_/cvn_/vin_, so the expected values are
+    // captured once before the first attempt and every result is validated
+    // against them (including before temporary SUBUDS DIDs are installed).
+    QString reconnectEcuId_,reconnectCalId_,reconnectCvn_,reconnectVin_;
     // Recording state captured at a transport fault, resumed after reconnect.
     bool recordingBeforeFault_=false;
     void disconnectEcu();

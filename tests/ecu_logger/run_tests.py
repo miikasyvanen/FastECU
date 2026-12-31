@@ -75,11 +75,17 @@ assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
 assert 'recording()?QFileInfo(csv_.fileName()).absoluteFilePath()' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 # Review M12: a new polling session restarts the 10-second statistics window.
 assert 'debugStatsClock_.invalidate();' in extract(window,'void EcuLoggerWindow::startPolling(')
-# P0: bounded auto-reconnect after transport faults (review C1,C2,H4,H5,H6).
+# P0: bounded auto-reconnect after transport faults (review C1,C2,H4,H5,H6);
+# P0-2 cancellable timer + cancellation before the ownership check;
+# P0-3 session identity preserved across attempts; P1-4 successful cycles only.
 poll=extract(window,'void EcuLoggerWindow::pollOne(')
 assert 'const bool transportFault=result==Reply::Fault;' in poll
 assert 'else if(transportFault){recordingBeforeFault_=wasRecording;scheduleReconnect();}' in poll
-assert 'reconnectStabilizing_&&++reconnectStableCycles_>=reconnectStableNeeded_' in poll
+assert 'if(reconnectStabilizing_){' in poll and 'errors_==cycleStartErrors_' in poll
+assert '++reconnectStableCycles_>=reconnectStableNeeded_' in poll
+assert 'cycleStartErrors_=errors_;' in poll
+sched=extract(window,'void EcuLoggerWindow::scheduleReconnect(')
+assert 'reconnectTimer_.start(reconnectBackoffMs_);' in sched and 'QTimer::singleShot' not in sched
 reconn=extract(window,'void EcuLoggerWindow::attemptReconnect(')
 assert 'if(!reconnectPending_)return;' in reconn
 assert 'reconnectPending_=false;' in reconn
@@ -88,11 +94,20 @@ assert 'autoReconnectMax_' in reconn and '++autoReconnectAttempts_;' in reconn
 assert 'reconnectStabilizing_=true;reconnectStableCycles_=0;' in reconn
 assert 'autoReconnectAttempts_=0;' not in reconn
 assert 'revision_!=prevRevision||port_!=prevPort' in reconn
-assert 'ecuId_!=prevEcuId' in reconn
+assert 'if(autoReconnectAttempts_==0){' in reconn
+assert 'reconnectEcuId_=ecuId_;reconnectCalId_=calId_;reconnectCvn_=cvn_;reconnectVin_=vin_;' in reconn
+assert 'ecuId_!=reconnectEcuId_' in reconn
+assert 'calId_!=reconnectCalId_' in reconn and 'cvn_!=reconnectCvn_' in reconn and 'vin_!=reconnectVin_' in reconn
 assert 'recordingBeforeFault_&&!recording()' in reconn
-assert 'reconnectPending_=false;' in extract(window,'void EcuLoggerWindow::closeEvent(')
-assert 'reconnectPending_=false;' in extract(window,'void EcuLoggerWindow::reject()')
-assert 'reconnectPending_=false;' in extract(window,'void EcuLoggerWindow::disconnectEcu(')
+inits=extract(window,'bool EcuLoggerWindow::initializeEcu(')
+assert 'd->subuds&&!reconnectEcuId_.isEmpty()&&ecuId_!=reconnectEcuId_' in inits
+assert inits.index('reconnectEcuId_')<inits.index('configureSubuds(error)')
+disc=extract(window,'void EcuLoggerWindow::disconnectEcu(')
+assert 'reconnectPending_=false;reconnectTimer_.stop();' in disc
+assert disc.index('reconnectTimer_.stop()')<disc.index('if(!owned_)return;')
+for fn in ('void EcuLoggerWindow::closeEvent(','void EcuLoggerWindow::reject()'):
+    assert 'reconnectPending_=false;reconnectTimer_.stop();' in extract(window,fn),fn
+assert 'reconnectTimer_.stop();' in acq and 'reconnectEcuId_.clear();' in acq
 assert 'autoReconnectAttempts_=0;' in acq
 print('PASS: source guards, explicit release, XML routing and profile links (static)')
 
