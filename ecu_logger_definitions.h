@@ -36,6 +36,11 @@ struct Definition {
     QString source;
     QDomElement diagnostics;
     bool can=false,subuds=false;
+    // Mirrors RomRaider's per-module "fastpoll" gate: batched SSM polling is
+    // only offered when the definition's ECU module allows it. Defaults to
+    // true so definitions that predate or omit the attribute keep FastECU's
+    // current batching; an explicit fastpoll="false" disables it.
+    bool fastPoll=true;
     std::uint32_t tester=0x7e0, ecu=0x7e8;
     QVector<Parameter> parameters;
     int skipped=0;
@@ -268,6 +273,10 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
                     if(compatible)continue;
                 }
                 d.ecu=ecu;d.tester=tester;compatible=true;
+                // RomRaider gates fast polling on the module's fastpoll attribute
+                // (true only when spelled "true"); an explicit false disables
+                // batched SSM reads for this definition.
+                if(m.hasAttribute("fastpoll"))d.fastPoll=m.attribute("fastpoll").compare(QStringLiteral("true"),Qt::CaseInsensitive)==0;
                 if(!d.subuds)break;
             }
         }

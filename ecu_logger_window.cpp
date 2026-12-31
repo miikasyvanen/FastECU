@@ -1039,7 +1039,10 @@ void EcuLoggerWindow::pollOne()
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
-            if(!obd&&!singleSsm_&&fastPoll_&&!request.empty()){
+            // Batch several SSM addresses into one A8 request only when the user
+            // enabled Fast Poll Mode and the definition's module allows it
+            // (RomRaider's fastpoll gate); otherwise read one address at a time.
+            if(!obd&&!singleSsm_&&fastPoll_&&d->fastPoll&&!request.empty()){
                 for(int i=cursor_+1;i<wire_.size();++i){
                     const auto next=valueRequest(wire_[i]);
                     if(next.size()<5||request.size()+next.size()-2>50)break;

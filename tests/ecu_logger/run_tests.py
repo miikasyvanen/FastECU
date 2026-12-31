@@ -47,7 +47,8 @@ assert 'ShellExecuteW' in extract(settings,'static bool openExistingFolder(')
 menusrc=(root/'ecu_logger_menus.cpp').read_text()
 assert 'void EcuLoggerWindow::debugLog(' in window and 'void EcuLoggerWindow::openDebugLog(' in window
 assert 'debugLog("event",message)' in extract(window,'void EcuLoggerWindow::logEvent(')
-assert 'fastPoll_&&!request.empty()' in extract(window,'void EcuLoggerWindow::pollOne(')
+assert 'fastPoll_&&d->fastPoll&&!request.empty()' in extract(window,'void EcuLoggerWindow::pollOne(')
+assert 'if(m.hasAttribute("fastpoll"))d.fastPoll=' in defs and 'bool fastPoll=true;' in defs
 assert 'debugCycles_=0;' in extract(window,'void EcuLoggerWindow::startPolling(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::closeEvent(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::reject()')

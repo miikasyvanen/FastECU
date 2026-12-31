@@ -123,7 +123,10 @@ Auto connect on start runs once when opening the logger.
 It skips a missing interface, empty selection or unavailable previous profile.
 Fast Poll Mode is checked by default and batches several SSM addresses into one
 request; disable it to read one address per request, for example to compare SSM
-polling speed. SUBUDS keeps its batched 22 request by protocol design.
+polling speed. Batching also requires the active definition's ECU module to
+allow it (the RomRaider fastpoll attribute); a definition that declares
+fastpoll="false" is read one address per request regardless of the toggle.
+SUBUDS keeps its batched 22 request by protocol design.
 Exit drains pending reads and releases the adapter. Options controls the logger
 font and point size, console size, gauge size and columns, and minimum/maximum
 visibility. Debug log is off by default; when enabled it writes events, CSV
