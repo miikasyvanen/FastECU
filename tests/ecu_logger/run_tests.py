@@ -63,13 +63,24 @@ assert 'QFile::rename' in extract(menusrc,'void EcuLoggerWindow::recoverPartialL
 assert 'QFile::remove' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 assert 'partialRecoveryName' in extract(menusrc,'QString EcuLoggerWindow::partialRecoveryName(')
 assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
-# P0: bounded auto-reconnect after transport faults.
+# P0: bounded auto-reconnect after transport faults (review C1,C2,H4,H5,H6).
 poll=extract(window,'void EcuLoggerWindow::pollOne(')
 assert 'const bool transportFault=result==Reply::Fault;' in poll
-assert 'else if(transportFault)scheduleReconnect();' in poll
+assert 'else if(transportFault){recordingBeforeFault_=wasRecording;scheduleReconnect();}' in poll
+assert 'reconnectStabilizing_&&++reconnectStableCycles_>=reconnectStableNeeded_' in poll
 reconn=extract(window,'void EcuLoggerWindow::attemptReconnect(')
-assert 'autoReconnectMax_' in reconn and 'autoReconnectAttempts_=0;' in reconn
-assert 'startPolling();' in reconn and 'scheduleReconnect();' in reconn
+assert 'if(!reconnectPending_)return;' in reconn
+assert 'reconnectPending_=false;' in reconn
+assert 'acquireGuard_' in reconn and 'is_serial_port_open()' in reconn and 'get_is_comm_busy()' in reconn
+assert 'autoReconnectMax_' in reconn and '++autoReconnectAttempts_;' in reconn
+assert 'reconnectStabilizing_=true;reconnectStableCycles_=0;' in reconn
+assert 'autoReconnectAttempts_=0;' not in reconn
+assert 'revision_!=prevRevision||port_!=prevPort' in reconn
+assert 'ecuId_!=prevEcuId' in reconn
+assert 'recordingBeforeFault_&&!recording()' in reconn
+assert 'reconnectPending_=false;' in extract(window,'void EcuLoggerWindow::closeEvent(')
+assert 'reconnectPending_=false;' in extract(window,'void EcuLoggerWindow::reject()')
+assert 'reconnectPending_=false;' in extract(window,'void EcuLoggerWindow::disconnectEcu(')
 assert 'autoReconnectAttempts_=0;' in acq
 print('PASS: source guards, explicit release, XML routing and profile links (static)')
 

@@ -183,6 +183,18 @@ private:
     int autoReconnectAttempts_=0;
     int autoReconnectMax_=3;
     int reconnectBackoffMs_=1000;
+    // True while a reconnect attempt is scheduled or running. Cleared on
+    // close, reject and disconnect so a pending timer can never reopen the
+    // adapter after the logger stopped owning the session.
+    bool reconnectPending_=false;
+    // The attempt counter only resets after the link proved stable (several
+    // completed poll cycles), so a connection that initializes but keeps
+    // dropping cannot reconnect forever.
+    bool reconnectStabilizing_=false;
+    int reconnectStableCycles_=0;
+    int reconnectStableNeeded_=5;
+    // Recording state captured at a transport fault, resumed after reconnect.
+    bool recordingBeforeFault_=false;
     void disconnectEcu();
     void startPolling();
     void stopPolling();

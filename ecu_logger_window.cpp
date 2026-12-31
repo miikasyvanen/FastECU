@@ -777,7 +777,7 @@ bool EcuLoggerWindow::connectEcu(){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
     logEvent(tr("Connecting: %1").arg(d->id));
-    autoReconnectAttempts_=0;
+    autoReconnectAttempts_=0;reconnectPending_=false;reconnectStabilizing_=false;recordingBeforeFault_=false;
     busy_=true;fault_=false;connected_=false;updateControls();setStatus(tr("Opening interface..."));
     QString error;
     openAndInitialize(error);
@@ -806,6 +806,7 @@ void EcuLoggerWindow::disconnectEcu()
 {
     if(!owned_)return;
     stopRequested_=true;
+    reconnectPending_=false;reconnectStabilizing_=false;recordingBeforeFault_=false;
     if(polling_)stopPolling();
     if(busy_||awaiting_){
         setStatus(tr("Stopping after current request..."));updateControls();return;
@@ -833,19 +834,25 @@ void EcuLoggerWindow::disconnectEcu()
 
 // Bounded auto-reconnect after a transport fault (adapter loss, ECU sleep,
 // host resume from sleep). Three attempts with a fixed backoff; every step
-// is logged. Data-stage faults never reach this path.
+// is logged. Data-stage faults never reach this path. A pending attempt is
+// cancelled by close, reject and disconnect so the adapter is never reopened
+// after the logger stopped owning the session.
 void EcuLoggerWindow::scheduleReconnect()
 {
-    if(stopRequested_||!fault_)return;
+    if(stopRequested_||!fault_||reconnectPending_)return;
+    reconnectPending_=true;
     QTimer::singleShot(reconnectBackoffMs_,this,[this]{attemptReconnect();});
 }
 
 void EcuLoggerWindow::attemptReconnect()
 {
+    if(!reconnectPending_)return;
+    reconnectPending_=false;
     if(!fault_||stopRequested_||closing_||busy_||awaiting_||polling_||!definition())return;
     if(autoReconnectAttempts_>=autoReconnectMax_){
         setStatus(tr("Auto-reconnect failed after %1 attempts. Use the Connect menu to retry or Disconnect from ECU.").arg(autoReconnectMax_));
         logEvent(statusText_);
+        debugLog("connect",statusText_);
         emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);
         updateControls();
         return;
@@ -854,6 +861,9 @@ void EcuLoggerWindow::attemptReconnect()
     const QString attempt=tr("Auto-reconnect %1 of %2...").arg(autoReconnectAttempts_).arg(autoReconnectMax_);
     logEvent(attempt);
     debugLog("connect",attempt);
+    const QString prevEcuId=ecuId_;
+    const unsigned prevRevision=revision_;
+    const QString prevPort=port_;
     busy_=true;updateControls();
     QString error;
     bool reopened=false;
@@ -861,11 +871,26 @@ void EcuLoggerWindow::attemptReconnect()
         error=tr("Cannot release the interface before auto-reconnect.");
     }else{
         owned_=false;
-        reopened=openAndInitialize(error);
+        // Re-check exclusive ownership immediately before reopening: another
+        // FastECU operation could have taken the adapter during the fault, and
+        // a ROM read/write must never be interrupted by the logger.
+        const QString blocked=acquireGuard_?acquireGuard_():tr("Transport ownership is unavailable.");
+        if(!blocked.isEmpty()||serial_->is_serial_port_open()||serial_->get_is_comm_busy())
+            error=tr("Auto-reconnect paused: the interface is busy with another operation.");
+        else
+            reopened=openAndInitialize(error);
     }
     busy_=false;
     if(reopened){
-        autoReconnectAttempts_=0;
+        if(revision_!=prevRevision||port_!=prevPort){
+            setStatus(tr("Auto-reconnect stopped: the interface or definition changed. Use the Connect menu to reconnect."));
+            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
+        }
+        if(!prevEcuId.isEmpty()&&ecuId_!=prevEcuId){
+            setStatus(tr("Auto-reconnect stopped: a different ECU responded (expected %1, got %2). Use the Connect menu to reconnect.").arg(prevEcuId).arg(ecuId_.isEmpty()?tr("none"):ecuId_));
+            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
+        }
+        reconnectStabilizing_=true;reconnectStableCycles_=0;
         const QString info=tr("Reconnected | %1").arg(ecuId_.isEmpty()?tr("not available"):ecuId_);
         setStatus(info);logEvent(info);debugLog("connect",info);
         identityLabel_->setText(tr("ECU ID: %1 | CAL ID: %2 | CVN: %3")
@@ -875,10 +900,12 @@ void EcuLoggerWindow::attemptReconnect()
         emit LOG_I(tr("ECU Logger: ")+info,true,true);
         updateControls();
         startPolling();
+        if(recordingBeforeFault_&&!recording())toggleRecording();
+        recordingBeforeFault_=false;
         return;
     }
     if(error.isEmpty())error=tr("Auto-reconnect failed.");
-    setStatus(error);logEvent(error);
+    setStatus(error);logEvent(error);debugLog("connect",error);
     updateControls();
     scheduleReconnect();
 }
@@ -1077,11 +1104,13 @@ void EcuLoggerWindow::pollOne()
     if(result==Reply::Fault||result==Reply::Negative){++errors_;updateStats(false);}
     busy_=false;
     if(result==Reply::Fault){
-        fault_=true;connected_=false;
+        fault_=true;connected_=false;reconnectStabilizing_=false;
         for(int i=0;i<samples_.size();++i){samples_[i].valid=false;refreshSample(i);}
+        const bool wasRecording=recording();
         logEvent(error);stopPolling();setStatus(error);emit LOG_W(tr("ECU Logger: ")+error,true,true);
-        if(stopRequested_){disconnectEcu();if(!owned_)setStatus(tr("Stopped: %1").arg(error));}
-        else if(transportFault)scheduleReconnect();
+        if(stopRequested_){recordingBeforeFault_=false;disconnectEcu();if(!owned_)setStatus(tr("Stopped: %1").arg(error));}
+        else if(transportFault){recordingBeforeFault_=wasRecording;scheduleReconnect();}
+        else recordingBeforeFault_=false;
         updateControls();return;
     }
     if(result==Reply::Negative){setStatus(error);logEvent(error);}
@@ -1089,7 +1118,15 @@ void EcuLoggerWindow::pollOne()
     cursor_+=count;
     if(cursor_==wire_.size()){
         cursor_=0;
-        if(polling_){calculateRows();updateStats(true);appendGraph();}
+        if(polling_){
+            calculateRows();updateStats(true);appendGraph();
+            // A completed cycle proves the link is stable; only then reset the
+            // auto-reconnect counter, so a connection that initializes but
+            // keeps dropping its first polls cannot reconnect forever.
+            if(reconnectStabilizing_&&++reconnectStableCycles_>=reconnectStableNeeded_){
+                autoReconnectAttempts_=0;reconnectStabilizing_=false;
+            }
+        }
         if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow();}
     }
     if(!polling_)setStatus(tr("Polling stopped."));
@@ -1188,6 +1225,7 @@ void EcuLoggerWindow::finishClose(bool released)
 
 void EcuLoggerWindow::closeEvent(QCloseEvent *event)
 {
+    reconnectPending_=false;
     if(session_.saving()||ownsTransport()){event->ignore();reject();return;}
     closeDebugLog();
     QDialog::closeEvent(event);
@@ -1195,6 +1233,7 @@ void EcuLoggerWindow::closeEvent(QCloseEvent *event)
 
 void EcuLoggerWindow::reject()
 {
+    reconnectPending_=false;
     if(session_.saving()){closing_=true;return;}
     if(ownsTransport()){
         if(!owned_||closing_||(busy_&&!polling_&&!awaiting_))return;
