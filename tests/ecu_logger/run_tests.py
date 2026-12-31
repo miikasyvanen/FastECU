@@ -63,6 +63,10 @@ assert 'QFile::rename' in extract(menusrc,'void EcuLoggerWindow::recoverPartialL
 assert 'QFile::remove' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 assert 'partialRecoveryName' in extract(menusrc,'QString EcuLoggerWindow::partialRecoveryName(')
 assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
+# Review C3: the file being recorded right now is never offered for recovery.
+assert 'recording()?QFileInfo(csv_.fileName()).absoluteFilePath()' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
+# Review M12: a new polling session restarts the 10-second statistics window.
+assert 'debugStatsClock_.invalidate();' in extract(window,'void EcuLoggerWindow::startPolling(')
 # P0: bounded auto-reconnect after transport faults (review C1,C2,H4,H5,H6).
 poll=extract(window,'void EcuLoggerWindow::pollOne(')
 assert 'const bool transportFault=result==Reply::Fault;' in poll

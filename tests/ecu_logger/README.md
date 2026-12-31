@@ -128,7 +128,8 @@ Exit drains pending reads and releases the adapter. Options controls the logger
 font and point size, console size, gauge size and columns, and minimum/maximum
 visibility. Debug log is off by default; when enabled it writes events, CSV
 operations and 10-second cycle statistics to fastecu_debug_*.log in the datalog
-folder for later analysis. The debug log never contains the VIN. Open full size
+folder for later analysis. The debug log keeps the vehicle identity (VIN, ECU/CAL
+ID) so a recording can be matched to the car. Open full size
 logger defaults to maximized. Disable it for the saved normal size, bounded by
 the current screen work area. Reset Data is on Dash.
 The rate counts complete polls per second.

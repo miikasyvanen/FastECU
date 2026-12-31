@@ -60,7 +60,7 @@ QByteArray array(const Bytes &v){return QByteArray(reinterpret_cast<const char*>
 template<class T>T qMin(T a,T b){return std::min(a,b);}template<class T>T qMax(T a,T b){return std::max(a,b);}
 template<class T>struct Vec:std::vector<T>{using std::vector<T>::vector;int size()const{return int(std::vector<T>::size());}bool isEmpty()const{return this->empty();}void append(const T&v){this->push_back(v);}void fill(const T&v,int n){this->assign(n,v);}int count(const T&v)const{return int(std::count(this->begin(),this->end(),v));}int indexOf(const T&v)const{auto i=std::find(this->begin(),this->end(),v);return i==this->end()?-1:int(i-this->begin());}};
 static qint64 now=0;
-struct QElapsedTimer{qint64 begin=0;void start(){begin=now;}qint64 elapsed()const{return now-begin;}};
+struct QElapsedTimer{qint64 begin=0;void start(){begin=now;}void invalidate(){begin=-1;}bool isValid()const{return begin>=0;}qint64 elapsed()const{return now-begin;}qint64 restart(){auto b=begin;begin=now;return now-b;}};
 struct QThread{static void msleep(int v){now+=v;}};struct QEventLoop{enum{ExcludeUserInputEvents};};struct QCoreApplication{static void processEvents(int,int){}};
 struct QSerialPort{enum{NoParity};};
 struct QTimer{bool active=false;int delay=0;void start(int v){delay=v;active=true;}void stop(){active=false;}};
@@ -106,7 +106,7 @@ struct EcuLoggerWindow:QDialog{
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
     struct Session{bool saving()const{return false;}}session_;
     int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0;
-    QElapsedTimer statsClock_;bool recovered_=false,singleSsm_=false;
+    QElapsedTimer statsClock_;QElapsedTimer debugStatsClock_;bool recovered_=false,singleSsm_=false;
     bool recoverSession(QString&);void updateStats(bool){}
     bool runDiagnostic(QString&){return false;}
     void updateSessionControls(){}

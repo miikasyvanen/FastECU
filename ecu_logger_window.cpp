@@ -233,7 +233,9 @@ void EcuLoggerWindow::logEvent(const QString &message)
 }
 
 // Basic diagnostics (Connect > Options > Debug log): event lines, CSV
-// operations and 10-second cycle statistics in the datalog folder. No VIN.
+// operations and 10-second cycle statistics in the datalog folder. The log
+// keeps the vehicle identity (VIN, ECU/CAL ID) so a recording can be matched
+// to the car it came from during later analysis.
 void EcuLoggerWindow::debugLog(const QString &category,const QString &message)
 {
     if(!debugLog_.isOpen())return;
@@ -1005,7 +1007,7 @@ void EcuLoggerWindow::startPolling()
     logStart();
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
-    debugCycles_=0;
+    debugCycles_=0;debugStatsClock_.invalidate();
     debugLog("poll",tr("start: %1 channel(s) | fast poll: %2").arg(cycle_.size()).arg(fastPoll_?tr("on"):tr("off")));
     startAutoRecording();
     if(polling_)pollTimer_->start(0);

@@ -266,7 +266,13 @@ void EcuLoggerWindow::recoverPartialLogs()
     if(!preferences_||datalogDirectory_.isEmpty())return;
     const QDir directory(datalogDirectory_);
     if(!directory.exists())return;
-    const auto parts=directory.entryInfoList(QStringList()<<QStringLiteral("*.csv.part"),QDir::Files,QDir::Time);
+    const auto found=directory.entryInfoList(QStringList()<<QStringLiteral("*.csv.part"),QDir::Files,QDir::Time);
+    // Never offer the file that is being recorded right now: recovering or
+    // deleting it would corrupt the active session (review finding C3).
+    const QString active=recording()?QFileInfo(csv_.fileName()).absoluteFilePath():QString();
+    QFileInfoList parts;
+    for(const QFileInfo &info:found)
+        if(info.absoluteFilePath()!=active)parts.append(info);
     if(parts.isEmpty())return;
     QDialog dialog(this);dialog.setWindowTitle(tr("Partial log files"));
     auto *layout=new QVBoxLayout(&dialog);
@@ -358,7 +364,8 @@ void EcuLoggerWindow::editOptions()
     auto *debug=new QCheckBox(tr("Debug log"),&dialog);
     debug->setChecked(debugLogEnabled_);
     debug->setToolTip(tr("Write events, CSV operations and 10-second cycle statistics to "
-        "fastecu_debug_*.log in the datalog folder. The VIN is never written."));
+        "fastecu_debug_*.log in the datalog folder. The log keeps the vehicle identity "
+        "(VIN, ECU/CAL ID) so a recording can be matched to the car during analysis."));
     form->addRow(debug);
     auto *family=new QFontComboBox(&dialog);family->setCurrentFont(font());
     form->addRow(tr("Logger font"),family);
