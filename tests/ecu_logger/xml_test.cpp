@@ -31,6 +31,44 @@ int main(int argc,char **argv) {
     if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))qputenv("QT_QPA_PLATFORM","offscreen");
     QApplication app(argc,argv);
     using namespace ecu_logger;
+    if(argc==2){
+        QVector<Definition> defs;QString error;QStringList ignored;
+        assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"iso15765",defs,error,ignored));
+        int calculated=0,wide=0,gear=0,ratio=0,dtc=0;
+        for(const auto &d:defs){
+            if(d.id=="SSM")assert(d.skipped==120);
+            if(d.id=="OBD")assert(d.skipped==0&&d.parameters.size()==98);
+            for(const auto &p:d.parameters){
+                if(d.id=="SSM"){
+                    if(p.calculated)++calculated;
+                    if(p.id=="E145"){++gear;assert(p.addresses.size()==4);}
+                    if(p.id=="E152"){
+                        ++ratio;
+                        for(const auto &id:p.ecuIds)assert(id!="7412587207");
+                    }
+                }else if(d.id=="OBD"){
+                    const auto read=[&](int unit,const Bytes &bytes){
+                        const auto &c=p.conversions[unit];double raw,value;
+                        assert(decode(bytes,c.type,raw)&&evaluate(c.expression.toStdString(),raw,value));
+                        return value;
+                    };
+                    if(p.id=="PID1b"){
+                        ++dtc;
+                        assert(read(0,{0x83,0xff,0xff,0xff})==3&&read(0,{3,0,0,0})==3);
+                    }
+                    if((p.pid>=0x24&&p.pid<=0x2b)||(p.pid>=0x34&&p.pid<=0x3b)){
+                        ++wide;
+                        assert(p.conversions.size()==3);
+                        assert(read(0,{0x80,0,0xff,0xff})==1&&read(0,{0x40,0,1,1})==0.5);
+                        assert(read(1,{0x80,0,0,0})==14.64);
+                        assert(read(2,{0x80,0,0,0})==(p.pid<0x34?0:-128));
+                    }
+                }
+            }
+        }
+        assert(calculated==10&&gear==1&&ratio==21&&dtc==1&&wide==16);
+        std::cout<<"PASS v370 formulas, ECU mappings and OBD test vectors\n";
+    }
     QDomDocument switches; Parameter sw;
     assert(switches.setContent(QByteArray("<switch id='S1' name='Test' byte='0x000061' bit='6' ecubyteindex='19' target='1'/>")));
     assert(parseParameter(switches.documentElement(),false,sw) && sw.isSwitch && sw.ecuByte==19 && sw.ecuBit==6);

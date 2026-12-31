@@ -83,6 +83,18 @@ private:
     QVector<bool> available_;
     QVector<int> selected_, units_, cycle_;
     ecu_logger::Bytes rx_;
+    QVector<int> wire_;
+    QVector<ecu_logger::Bytes> replies_;
+    void planInputs();
+    void filterCalculated();
+    void calculateRows();
+    QString outputPath_;
+    QString recordingPath(const QString &path);
+    bool publishRecording();
+    void saveConsole(const QString &path);
+    bool closing_=false;
+    void finishClose(bool released);
+    void restoreLoggerSize();
     int cursor_=0;
     bool awaiting_=false,pending_=false,skipCsvCycle_=false,stopRequested_=false;
     int requestSid_=0,expected_=0,expectedPid_=-1,expectedDidLow_=-1;

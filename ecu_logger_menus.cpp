@@ -71,7 +71,7 @@ void EcuLoggerWindow::updateMenus()
     connectAction_->setEnabled(start_->isEnabled());
     disconnectAction_->setEnabled(stop_->isEnabled());
     autoWrite_->setEnabled(autoRecord_->isEnabled());
-    exitAction_->setEnabled(!ownsTransport()&&!session_.saving());
+    exitAction_->setEnabled(!session_.saving());
     const bool ready=preferences_&&definition()&&!ownsTransport()&&!session_.saving();
     openAction_->setEnabled(ready);
     saveAction_->setEnabled(ready&&selected_.contains(1));
@@ -261,6 +261,8 @@ void EcuLoggerWindow::editOptions()
     if(!preferences_)return;
     QDialog dialog(this);dialog.setWindowTitle(tr("Logger Options"));
     auto *form=new QFormLayout(&dialog);
+    auto *full=new QCheckBox(tr("Open full size logger"),&dialog);
+    full->setChecked(preferences_->value("openFullSize",true).toBool());form->addRow(full);
     auto *pattern=new QLineEdit(preferences_->value("csvPattern","fastecu_logger_{time}").toString(),&dialog);
     pattern->setMaxLength(90);
     form->addRow(tr("CSV name"),pattern);
@@ -284,6 +286,7 @@ void EcuLoggerWindow::editOptions()
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[=]{
+        full->setChecked(true);
         pattern->setText("fastecu_logger_{time}");if(absolute->isEnabled())absolute->setChecked(false);
         family->setCurrentFont(QApplication::font());size->setValue(QApplication::font().pointSize());
         value->setValue(24);columns->setValue(3);extrema->setChecked(true);
@@ -291,6 +294,7 @@ void EcuLoggerWindow::editOptions()
     });
     if(dialog.exec()!=QDialog::Accepted)return;
     preferences_->setValue("csvPattern",pattern->text());
+    preferences_->setValue("openFullSize",full->isChecked());
     preferences_->setValue("absoluteTime",absolute->isChecked());
     preferences_->setValue("display/font",family->currentFont().family());
     preferences_->setValue("display/size",size->value());

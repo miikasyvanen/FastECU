@@ -10,12 +10,16 @@
 #include <QVector>
 #include <QSet>
 #include <map>
+#include <QRegularExpression>
 
 namespace ecu_logger {
 struct Conversion {
     QString units, expression;
     int decimals=2;
     Storage type;
+    QVector<QPair<int,int>> inputs;
+    QStringList fragments;
+    int evaluationCost=1;
 };
 struct Parameter {
     QString id, name, description;
@@ -24,6 +28,7 @@ struct Parameter {
     std::map<std::string,std::vector<std::uint32_t>> byEcu;
     int pid=-1, ecuByte=-1, ecuBit=-1;
     bool isSwitch=false;
+    bool calculated=false;
     QVector<Conversion> conversions;
 };
 struct Definition {
@@ -73,7 +78,9 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
     } else {
         for(QDomElement a=first;!a.isNull();a=a.nextSiblingElement("address")) {
             std::uint32_t addr=0;
-            const int n=decimalAttribute(a,"length",multiple?1:decimalAttribute(e,"length",1));
+            const bool implicitFloat=!subuds&&!multiple&&!addressOwner.isNull()&&
+                e.firstChildElement("conversions").firstChildElement("conversion").attribute("storagetype")=="float";
+            const int n=decimalAttribute(a,"length",multiple?1:decimalAttribute(e,"length",implicitFloat?4:1));
             if(n<1||n>4||!hexAddress(a.text(),addr)||p.addresses.size()+unsigned(n)>4)return false;
             if(subuds){
                 QString hex=a.text().trimmed();
@@ -100,6 +107,20 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
         }
         if(v.type.width<1||v.type.width>4||(!obd&&v.type.width!=static_cast<int>(p.addresses.size())))continue;
         if(obd&&obdWireWidth(unsigned(p.pid),v.type.width)<v.type.width)continue;
+        // v370 encodes unsigned high bytes via signed division. Floating point
+        // division leaks the low word and the MIL flag into the displayed value.
+        if(obd&&v.type.width==4&&v.type.signedValue){
+            if(p.pid==1&&v.expression=="if(256+x/16777216>127,(256+x/16777216)-128,x/16777216)"){
+                v.type.signedValue=false;v.expression="(x>>24)&127";
+            }
+            if((p.pid>=0x24&&p.pid<=0x2b)||(p.pid>=0x34&&p.pid<=0x3b)){
+                for(const QString &factor:QStringList{"","*14.64"}){
+                    if(v.expression==QString("if(65536+x/65536>32767,(65536+x/65536)/32768%1,x/65536/32768%1)").arg(factor)){
+                        v.type.signedValue=false;v.expression="(x>>16)/32768"+factor;
+                    }
+                }
+            }
+        }
         // Validate this restricted expression language without executing XML code.
         double sample=0;const auto expr=v.expression.toStdString();
         if(!evaluate(expr,1,sample)&&!evaluate(expr,0,sample)&&!evaluate(expr,100,sample))continue;
@@ -107,21 +128,75 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
     }
     return !p.conversions.isEmpty();
 }
+// Bind declared SSM inputs to earlier standard rows. This excludes cycles
+// and keeps hidden inputs independent of the display unit selected by the user.
+inline bool parseCalculated(const QDomElement &e,const QVector<Parameter> &rows,Parameter &p)
+{
+    p.id=e.attribute("id");p.name=e.attribute("name");p.description=e.attribute("desc");
+    if(!ecuTarget(e)||p.id.isEmpty()||p.name.isEmpty()||!e.firstChildElement("address").isNull())return false;
+    QSet<QString> declared;
+    for(auto ref=e.firstChildElement("depends").firstChildElement("ref");!ref.isNull();ref=ref.nextSiblingElement("ref"))
+        declared.insert(ref.attribute("parameter"));
+    static const QRegularExpression token(R"(\[(P[0-9]+):([^\]]+)\]|\b(P[0-9]+)\b)");
+    for(auto c=e.firstChildElement("conversions").firstChildElement("conversion");!c.isNull();c=c.nextSiblingElement("conversion")){
+        Conversion v;v.units=c.attribute("units");v.expression=c.attribute("expr");
+        if(v.expression.size()>256)continue;
+        const auto fmt=c.attribute("format","0.00");
+        v.decimals=fmt.contains('.')?qMin(6,int(fmt.size()-fmt.indexOf('.')-1)):0;
+        int pos=0;QString test;
+        auto it=token.globalMatch(v.expression);
+        while(it.hasNext()){
+            const auto m=it.next();
+            const auto id=m.captured(1).isEmpty()?m.captured(3):m.captured(1);
+            if(!declared.contains(id))return false;
+            int row=0,unit=0;
+            while(row<rows.size()&&rows[row].id!=id)++row;
+            if(row==rows.size())return false;
+            const auto &choices=rows[row].conversions;
+            if(!m.captured(2).isEmpty())while(unit<choices.size()&&choices[unit].units!=m.captured(2))++unit;
+            if(unit==choices.size())return false;
+            // Bound expansion of nested formulas, including repeated references.
+            v.evaluationCost+=choices[unit].evaluationCost;
+            if(v.evaluationCost>64)return false;
+            v.inputs.append(qMakePair(row,unit));
+            v.fragments.append(v.expression.mid(pos,m.capturedStart()-pos));
+            test+=v.fragments.last()+"1";pos=m.capturedEnd();
+        }
+        v.fragments.append(v.expression.mid(pos));
+        double value;
+        if(!v.inputs.isEmpty()&&evaluate((test+v.fragments.last()).toStdString(),0,value))p.conversions.append(v);
+    }
+    p.calculated=true;
+    return !p.conversions.isEmpty();
+}
+
 // Resolve variants only by an exact five-byte ECU ID, not CAL ID prefixes or
 // a default address. Reject overlapping ECU IDs for the same parameter.
 inline bool parseEcuParameter(const QDomElement &e,QVector<Parameter> &variants,bool subuds=false) {
     variants.clear();QSet<QString> seen;
     if(e.tagName()!="ecuparam")return false;
+    QSet<QString> conflicts;
+    if(!subuds){
+        for(auto m=e.firstChildElement("ecu");!m.isNull();m=m.nextSiblingElement("ecu"))
+            for(const auto &entry:m.attribute("id").split(',')){
+                const auto id=entry.trimmed().toUpper();
+                if(seen.contains(id))conflicts.insert(id);
+                seen.insert(id);
+            }
+        seen.clear();
+    }
     for(QDomElement m=e.firstChildElement("ecu");!m.isNull();m=m.nextSiblingElement("ecu")) {
         Parameter p;
         if(!parseParameter(e,false,p,m,subuds))return false;
         if(subuds && !variants.isEmpty() && variants.first().addresses.size()!=p.addresses.size())return false;
         for(const QString &entry:m.attribute("id").split(',')) {
             const QString id=entry.trimmed().toUpper();
-            if(!validEcuId(id.toStdString())||seen.contains(id))return false;
+            if(!validEcuId(id.toStdString()))return false;
+            if(conflicts.contains(id))continue;
+            if(seen.contains(id))return false;
             seen.insert(id);p.ecuIds.push_back(id.toStdString());
         }
-        if(p.ecuIds.empty())return false;
+        if(p.ecuIds.empty())continue;
         if(subuds){
             if(variants.isEmpty())variants.append(p);
             auto &group=variants.first();
@@ -211,7 +286,7 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
                     parameterIds.insert(variants.first().id);
                     for(const auto &variant:variants)d.parameters.append(variant);
                 } else {
-                    if((e.tagName()!="parameter"&&e.tagName()!="switch")||!e.firstChildElement("ecu").isNull()||!parseParameter(e,d.id=="OBD",p)||parameterIds.contains(p.id)){++d.skipped;continue;}
+                    if((e.tagName()!="parameter"&&e.tagName()!="switch")||!e.firstChildElement("ecu").isNull()||!(d.id=="SSM"&&!e.firstChildElement("depends").isNull()?parseCalculated(e,d.parameters,p):parseParameter(e,d.id=="OBD",p))||parameterIds.contains(p.id)){++d.skipped;continue;}
                     parameterIds.insert(p.id);d.parameters.append(p);
                 }
             }

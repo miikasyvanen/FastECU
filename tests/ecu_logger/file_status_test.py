@@ -113,6 +113,8 @@ struct EcuLoggerWindow{
     bool absoluteTime_=false;
     QString csvName(){return QStringLiteral("fastecu_logger_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";}
     QString csvTime(){return QString::number(csvClock_.elapsed()/1000.0,'f',3);}
+    QString outputPath_;QString recordingPath(const QString &p){return p;}bool publishRecording(){return true;}
+    void saveConsole(const QString&){}
     void toggleRecording();void appendCsvRow();bool stopRecording(bool=false);
 };
 '''

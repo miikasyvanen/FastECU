@@ -15,14 +15,14 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    Ecu > Open logger (F3) opens or raises the window. Automatic connection
    is off by default.
    Select SSM, OBD or SUBUDS from the loaded XML and choose parameters and units.
-3. Start acquires the free local interface, initializes the ECU, filters the
+3. Connect > Connect to ECU acquires the free local interface, initializes the ECU, filters the
    definitions and automatically starts reading. SSM CAN and SUBUDS request
    ECU ID, CAL ID, CVN and VIN. K-Line SSM2 obtains the ECU ID only.
    OBD checks supported PID bitmaps.
    Exact SSM ecuparams mappings, advertised capability bits and saved legacy
    selections are honored. Generic XML-only candidates are identified as such.
    Start refuses an adapter owned by another operation without resetting it.
-4. Stop stops polling and ends file recording. If a reply is in flight, it
+4. Connect > Disconnect from ECU stops polling and ends file recording. If a reply is in flight, it
    waits for a terminal reply or the existing bounded timeout/transport error
    before releasing its own adapter. After a handshake or polling fault, choose
    Retry to release the old connection, recheck ownership and initialize
@@ -48,9 +48,11 @@ in `ecu_logger.ini` next to `logger.cfg`. Changing the order of parameters
 or conversions in the same XML does not change the selection. Missing units
 fall back to the first conversion. ECU capability checks still apply.
 
-- **Auto record on Start** is off by default. When enabled it opens a new
-  CSV before the first polling cycle on each successful Start or Retry.
-- **Save session** writes `fastecu_session_*.csv` to the datalog directory.
+- **Auto write log on start** is off by default. When enabled it opens a new
+  temporary .csv.part before the first cycle. End file log, disconnect,
+  close or a polling fault finalizes the CSV. An interrupted process can
+  leave the partial file for manual recovery. A write failure is reported.
+- **Save full session** writes `fastecu_session_*.csv` to the datalog directory.
   It includes completed cycles up to the click, even when file logging was
   off, across Stop and Retry. It works while polling or stopped. It does
   not start or stop continuous recording. Time is measured from window
@@ -64,7 +66,7 @@ The CSV viewer's file and sample limits also apply when reopening exports.
 
 ### Console
 
-The Console tab keeps the last 2,000 lines in memory, including across Stop
+The Console tab keeps its history in memory, including across Stop
 and Retry. Copy selected text with Ctrl+C. Each successful polling start
 records local time, logger type, CAL ID, ECU ID and CVN. The SSM and SUBUDS
 console also shows the VIN or "not available". The full VIN is visible
@@ -74,8 +76,10 @@ recording is disabled the console explicitly reports that file logging is off.
 
 Start file log and End file log are independent of polling. The console
 reports the saved CSV path only after successful finalization, including
-when Stop or a polling fault closes the CSV. Save session reports its own
-path. Console messages are not inserted into CSV files.
+when Stop or a polling fault closes the CSV. Save full session reports its own
+path. Every completed CSV has a sibling UTF-8 .txt console snapshot.
+It may include VIN, local paths and events from earlier connections.
+Redact sensitive data before sharing.
 
 SSM CAN reads ECU ID using AA. SUBUDS enters session 10 03 and reads
 ECU ID using 22 F1 82. Both use the selected XML route for these requests
@@ -107,12 +111,14 @@ IDs, units and selection remain scoped to each path, protocol and endpoint.
 
 ## Logger menus and schemes
 
-Connect to ECU and Disconnect from ECU use the same guarded operations as
-Start and Stop. Auto connect on start runs once when opening the logger.
+Use Connect > Connect to ECU to start or retry and Disconnect from ECU to stop.
+Auto connect on start runs once when opening the logger.
 It skips a missing interface, empty selection or unavailable previous profile.
-Disconnect before using Exit to close the logger. Options controls the logger
+Exit drains pending reads and releases the adapter. Options controls the logger
 font and point size, console size, gauge size and columns, and minimum/maximum
-visibility. Auto write log on start is synchronized with Auto record on Start.
+visibility. Open full size logger defaults to maximized. Disable it for the saved
+normal size, bounded by the current screen work area. Reset Data is on Dash.
+The rate counts complete polls per second.
 
 Use Logging > Open Logger Scheme while disconnected. Select the corresponding
 XML definition and protocol first. FastECU reads logscheme/parameter/element
@@ -172,10 +178,16 @@ before vehicle use. Automated tests use simulated responses only.
 
 ## Definition checks
 
-RomRaider logger_METRIC_EN_v370.xml exposes 183 regular SSM parameters,
-104 switches and 202 ECU-specific parameters before vehicle filtering.
-120 entries exclude the ECU target and 12 more are skipped. OBD loads
-81 of 98 entries. DS2 and NCS are outside the logger scope.
+Run the XML test executable with logger_METRIC_EN_v370.xml as its argument
+to exercise the optional v370 assertions. The ECU list contains 183 direct
+SSM channels, 10 calculated ones, 104 switches and 204 extended channels.
+120 non-engine entries are excluded. Formula dependencies are polled
+automatically and only selected outputs are logged. E145 infers four bytes
+from float. E152 excludes ECU ID 7412587207 because the XML maps it to
+both FF6620 and FF8C68. OBD loads 98 of 98 entries. PID1b masks out MIL
+and wideband lambda uses the unsigned upper word. DS2 and NCS are outside
+the logger scope.
+
 Jengacat subaru-dit-defs 889b5f1 loads FA20DIT, FA20 Early and FA24 Early
 SSM/OBD channel counts of 46/32, 46/30 and 45/32 respectively.
 SUBUDS SH725XX, RH850 and experimental MPC574XR load 79, 124 and 130

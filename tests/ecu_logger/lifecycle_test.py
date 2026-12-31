@@ -22,8 +22,7 @@ methods=''.join(extract(sig) for sig in (
  'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
  'void EcuLoggerWindow::updateControls(', 'void EcuLoggerWindow::resetData(',
  'void EcuLoggerWindow::refreshSample(', 'void EcuLoggerWindow::clearSamples('))
-# closeEvent is a one-line definition in the production file; include exactly that line.
-methods += next(line for line in s.splitlines() if line.startswith('void EcuLoggerWindow::closeEvent('))+'\n'
+methods += extract('void EcuLoggerWindow::closeEvent(')
 stub=r'''
 #include "ecu_logger_subuds.h"
 #include <cassert>
@@ -120,6 +119,9 @@ struct EcuLoggerWindow:QDialog{
     SubudsPlan subudsPlan_;int subudsInterval_=33;unsigned revision_=0;
     Definition def;bool hasDefinition=true,owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,awaiting_=false,pending_=false,skipCsvCycle_=false,selectionEdited_=false,stopRequested_=false;
     int requestSid_=0,expected_=0,expectedPid_=-1,cursor_=0;QElapsedTimer requestClock_;Bytes rx_;
+    Vec<int> wire_;Vec<Bytes> replies_;bool closing_=false;
+    void finishClose(bool released){if(closing_&&released)QDialog::reject();closing_=false;}
+    void planInputs(){wire_=cycle_;}void calculateRows(){}void filterCalculated(){}
     Vec<int> selected_{1},units_{0},cycle_;Vec<bool> available_{true};Vec<Sample> samples_{1};bool record=false;int rows=0;
     EcuLoggerWindow(){Parameter p;Conversion c;c.type=storage("uint16",2);p.conversions.append(c);def.parameters.append(p);samples_[0].current=&currentLabel;samples_[0].minLabel=&minLabel;samples_[0].maxLabel=&maxLabel;updateControls();}
     bool ownsTransport()const{return owned_||busy_;}bool recording()const{return record;}const Definition *definition()const{return hasDefinition?&def:nullptr;}
@@ -179,7 +181,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Stop consumes in-flight reply but sends no next request",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.stopPolling();assert(w.timer.active&&w.awaiting_&&w.owned_&&w.adapter.releases==0);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(!w.timer.active&&!w.awaiting_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);w.disconnectEcu();assert(w.adapter.releases==1&&!w.owned_);});
  test("Stop drains in-flight reply then releases automatically",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.disconnectEcu();assert(w.owned_&&w.awaiting_&&w.stopRequested_&&w.adapter.releases==0&&!w.polling_&&!w.startButton.enabled&&!w.stopButton.enabled);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&!w.timer.active&&w.startButton.enabled&&!w.stopButton.enabled);});
  test("Release failure keeps ownership",[]{EcuLoggerWindow w;w.connectOk();w.adapter.releaseOk=false;w.disconnectEcu();assert(w.owned_&&w.fault_&&!w.connected_&&w.adapter.releases==1);assert(!w.connectEcu()&&w.adapter.opens==1);});
- test("Close and Escape cannot release active adapter",[]{EcuLoggerWindow w;w.connectOk();QCloseEvent e;w.closeEvent(&e);w.reject();assert(e.ignored&&w.closed==0&&w.owned_&&w.adapter.releases==0);w.disconnectEcu();QCloseEvent done;w.closeEvent(&done);w.reject();assert(!done.ignored&&w.closed==2);});
+ test("Close drains adapter before closing",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();QCloseEvent e;w.closeEvent(&e);assert(e.ignored&&w.closed==0&&w.owned_);w.adapter.reply({0x41,0x0c,1,2});w.tick();assert(w.closed==1&&!w.owned_&&w.adapter.releases==1);});
  test("CSV skips a cycle already in progress",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.record=true;w.skipCsvCycle_=true;w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.rows==0&&!w.skipCsvCycle_);w.tick();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.rows==1);w.stopPolling();assert(!w.record);});
  test("SSM CAN Connect identifies ECU and CAL before starting automatically",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_=="LF6A200A"&&w.polling_&&w.timer.active&&w.adapter.sent.size()==4&&w.cvn_=="0123ABCD"&&w.vin_=="TESTABC1234567890"&&w.adapter.sent[3]==canFrame(0x7e0,{9,2}));assert(w.adapter.sent[0]==canFrame(0x7e0,{0xaa})&&w.adapter.sent[1]==canFrame(0x7e0,{9,4}));assert(!w.samples_[0].valid);w.adapter.sent.clear();w.beginPoll();assert(w.adapter.sent[0]==canFrame(0x7e0,{0xa8,0,0,0,0xe,0,0,0xf}));w.adapter.reply({0xe8,0x1f,0x40});w.tick();assert(w.samples_[0].value==2000&&w.samples_[0].valid);w.stopPolling();w.disconnectEcu();assert(w.ecuId_.empty()&&w.calId_.empty()&&!w.samples_[0].valid);});
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});

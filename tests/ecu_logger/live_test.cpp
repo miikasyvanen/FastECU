@@ -9,6 +9,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QSettings>
+#include <QScreen>
 #include <QSpinBox>
 #include <QListWidget>
 #include <QCheckBox>
@@ -84,9 +85,14 @@ int main(int argc,char **argv){
         assert(table&&table->rowCount()==2);
         return table;
     };
+        auto action=[](QWidget &w,const QString &label)->QAction*{
+            for(auto *a:w.findChildren<QAction*>())if(a->text()==label)return a;
+            qFatal("Missing action %s",qPrintable(label));
+        };
     write(false);
     {
         EcuLoggerWindow w(&adapter);auto *table=setup(w);
+        assert(w.isMaximized()&&button(w,"Start")->isHidden()&&button(w,"Stop")->isHidden());
         auto *sort=w.findChild<QComboBox*>("parameterSort");sort->setCurrentIndex(1);
         assert(table->visualRow(1)==0);
         sort->setCurrentIndex(2);assert(table->visualRow(1)==1);
@@ -106,8 +112,10 @@ int main(int argc,char **argv){
         auto *units=qobject_cast<QComboBox*>(table->cellWidget(0,2));
         assert(units->currentText()=="psi");
         button(w,"Start")->click();assert(w.polling()&&w.recording());
+        assert(QDir(tmp.path()).entryList({"*.csv.part"}).size()==1);
+        assert(QDir(tmp.path()).entryList({"*.csv"}).isEmpty());
         auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
-        assert(console&&console->isReadOnly()&&console->maximumBlockCount()==2000);
+        assert(console&&console->isReadOnly()&&console->maximumBlockCount()==0);
         const auto text=[&]{return console->toPlainText();};
         assert(text().contains("Log started at: ")&&text().contains("Logger type: OBD"));
         assert(text().contains("CAL ID: LF9B200U")&&text().contains("CVN: 0123ABCD"));
@@ -122,11 +130,13 @@ int main(int argc,char **argv){
         wait([&]{return adapter.reads>=7;});
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         auto files=QDir(tmp.path()).entryList({"fastecu_logger_*.csv"});
-        assert(files.size()==2);
+        assert(files.size()==2&&QDir(tmp.path()).entryList({"*.csv.part"}).isEmpty());
         assert(text().count("Log started at: ")==2&&text().count("End write log file")==2);
         assert(text().count("Save log file: ")==2&&text().contains("Receive/transport error"));
         for(const auto &name:files){
             assert(text().contains("Save log file: "+tmp.filePath(name)));
+            QFile txt(tmp.filePath(QFileInfo(name).completeBaseName()+".txt"));assert(txt.open(QIODevice::ReadOnly));
+            assert(txt.readAll().contains("Save log file: "));
             QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
             assert(csv.readLine().contains("Pressure (psi)")&&csv.readLine().trimmed().endsWith(",14.5"));
         }
@@ -135,12 +145,13 @@ int main(int argc,char **argv){
         button(w,"Start")->click();assert(w.polling()&&!w.recording());
         wait([&]{return adapter.reads>=10;});
         assert(text().count("Start write log file")==2);
-        button(w,"Save session")->click();assert(w.polling()&&!w.recording());
+        button(w,"Save full session")->click();assert(w.polling()&&!w.recording());
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         files=QDir(tmp.path()).entryList({"fastecu_session_*.csv"});
         assert(files.size()==1);
         assert(text().contains("Save log file: "+tmp.filePath(files.first())));
         assert(text().contains("File logging is off."));
+        assert(QFile::exists(tmp.filePath(QFileInfo(files.first()).completeBaseName()+".txt")));
         QFile csv(tmp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
         ecu_logger::LogReader reader;
         while(!csv.atEnd())assert(reader.read(csv.readLine().toStdString()));
@@ -148,7 +159,7 @@ int main(int argc,char **argv){
         assert(reader.points.front().values[0]==14.5&&std::isnan(reader.points.front().values[1]));
         assert(std::isnan(reader.points.back().values[0])&&reader.points.back().values[1]==100);
         button(w,"Unselect All")->click();
-        w.close();w.show();assert(!button(w,"Save session")->isEnabled());
+        w.close();w.show();assert(!button(w,"Save full session")->isEnabled());
     }
     {
         EcuLoggerWindow w(&adapter);auto *table=setup(w);
@@ -223,9 +234,14 @@ int main(int argc,char **argv){
         ssm.write(R"xml(<logger><protocols><protocol id="SSM">
           <transports><transport id="iso15765"><module id="ecu"/></transport></transports>
           <dtcodes><dtcode name="P0335" tmpaddr="0x8e" memaddr="0xae" bit="0"/></dtcodes>
-          <parameters><parameter id="rpm" name="Learning"><address length="2">0x0E</address>
+          <parameters><parameter id="P8" name="Learning"><address length="2">0x0E</address>
           <conversions><conversion units="rpm" expr="x/4"/></conversions>
-          </parameter></parameters></protocol></protocols></logger>)xml");
+          </parameter>
+          <parameter id="P200" name="Double"><depends><ref parameter="P8"/></depends>
+          <conversions><conversion units="rpm" expr="[P8:rpm]*2"/></conversions></parameter>
+          <parameter id="P242" name="Nested"><depends><ref parameter="P200"/></depends>
+          <conversions><conversion units="rpm" expr="P200+1"/></conversions></parameter>
+          </parameters></protocol></protocols></logger>)xml");
         ssm.close();
         EcuLoggerWindow w(&adapter);w.setAcquireGuard([]{return QString();});
         w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
@@ -243,6 +259,25 @@ int main(int argc,char **argv){
             wait([&]{return adapter.reads>before;});
             button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         }
+        w.show();app.processEvents();
+        button(w,"Unselect All")->click();
+        auto *rows=w.findChild<QTableWidget*>("loggerParameters");
+        assert(rows->rowCount()==3);
+        rows->item(2,0)->setCheckState(Qt::Checked);
+        w.findChild<QCheckBox*>("autoRecord")->setChecked(true);
+        const int before=adapter.reads;
+        action(w,"Connect to ECU")->trigger();
+        wait([&]{return adapter.reads>=before+2;});
+        assert(w.recording());
+        w.close();wait([&]{return !w.isVisible()&&!w.ownsTransport();});
+        assert(!w.recording());
+        const auto path=console->toPlainText().section("Save log file: ",-1).section('\n',0,0);
+        QFile result(path);assert(result.open(QIODevice::ReadOnly));
+        const auto header=result.readLine();
+        assert(header.contains("Nested")&&!header.contains("Learning")&&!header.contains("Double"));
+        assert(result.readLine().contains(",4001"));
+        assert(QFile::exists(QFileInfo(path).absolutePath()+"/"+QFileInfo(path).completeBaseName()+".txt"));
+        w.findChild<QCheckBox*>("autoRecord")->setChecked(false);
     }
     {
         QTemporaryDir profile;assert(profile.isValid());
@@ -292,10 +327,6 @@ int main(int argc,char **argv){
           <element name="Boost" trashmin="-3"/><element name="Unknown"/></parameter>
           <graph><element parameter1="boost|psi" parameter1min="0" parameter1max="100"/></graph>
           <custom_dash><element class="4"/></custom_dash></logscheme>)xml");f.close();
-        auto action=[](QWidget &w,const QString &label)->QAction*{
-            for(auto *a:w.findChildren<QAction*>())if(a->text()==label)return a;
-            qFatal("Missing action %s",qPrintable(label));
-        };
         auto choose=[](const QString &path){
             QTimer::singleShot(40,[path]{
                 auto *d=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(d);
@@ -376,6 +407,8 @@ int main(int argc,char **argv){
     {
         QTemporaryDir temp;
         QSettings prefs(temp.filePath("ecu_logger.ini"),QSettings::IniFormat);
+        prefs.setValue("openFullSize",false);
+        prefs.setValue("normalSize",QSize(12000,9000));
         prefs.setValue("csvPattern","run_{protocol}_{cal}_{time}");
         prefs.setValue("absoluteTime",true);prefs.sync();
         QComboBox ports;ports.addItems({"Mock","Backup"});
@@ -383,6 +416,11 @@ int main(int argc,char **argv){
         EcuLoggerWindow w(&adapter);w.bindAdapters(&ports,&refresh);
         w.setAcquireGuard([]{return QString();});
         w.setSource(xml,"iso15765","OBD","Mock",temp.path(),temp.filePath("logger.cfg"));
+        w.show();app.processEvents();
+        const auto bounds=app.primaryScreen()->availableGeometry();
+        assert(!w.isMaximized()&&w.width()<=bounds.width()&&w.height()<=bounds.height());
+        w.resize(720,510);app.processEvents();const auto size=w.size();w.close();
+        w.resize(840,600);w.show();app.processEvents();assert(w.size()==size);
         auto *combo=w.findChild<QComboBox*>("loggerAdapter");
         assert(combo->count()==2);combo->activated(1);assert(ports.currentIndex()==1);
         combo->activated(0);

@@ -61,6 +61,20 @@ private:
         if(take("+")) return unary(d+1);
         if(take("-")) return -unary(d+1);
         if(take("(")) { const double a=bitOr(d+1); if(!take(")")) return fail(); return a; }
+        if(take("if(")){
+            const double lhs=bitOr(d+1);
+            bool match=false;
+            if(take("=="))match=lhs==bitOr(d+1);
+            else if(take(">"))match=lhs>bitOr(d+1);
+            else if(take("<"))match=lhs<bitOr(d+1);
+            else return fail();
+            if(!take(","))return fail();
+            const double yes=bitOr(d+1);
+            if(!take(","))return fail();
+            const double no=bitOr(d+1);
+            if(!take(")"))return fail();
+            return match?yes:no;
+        }
         if(take("x")) return x_;
         space();
         if(pos_>=text_.size()) return fail();
