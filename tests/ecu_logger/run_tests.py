@@ -22,10 +22,12 @@ def extract(s,signature):
 for s,sig,anchor in [(main,'int MainWindow::start_ecu_operations(','if (warn_logger_busy()) return 0;'),(main,'void MainWindow::check_serial_ports(','if (warn_logger_busy()) return;'),(main,'void MainWindow::log_transport_changed(','logger_owns_transport()'),(main,'void MainWindow::open_serial_port(','logger_owns_transport()'),(main,'void MainWindow::update_vbatt(','logger_owns_transport()'),(menu,'void MainWindow::show_terminal_window(','if (warn_logger_busy()) return;'),(menu,'void MainWindow::show_dtc_window(','if (warn_logger_busy()) return;'),(menu,'void MainWindow::show_subaru_biu_window(','if (warn_logger_busy()) return;')]:
     body=extract(s,sig);assert anchor in body and ('serial->reset_connection' not in body or body.index(anchor)<body.index('serial->reset_connection')),sig
 acq=extract(window,'bool EcuLoggerWindow::connectEcu(')
-assert acq.index('acquireGuard_')<acq.index('serial_->set_serial_port_list')<acq.index('open_serial_port_checked')
-assert acq.index('is_serial_port_open()')<acq.index('serial_->set_serial_port_list')
-assert 'reset_connection(' not in window and window.count('release_serial_port_checked()')==1
+assert 'acquireGuard_' in acq and 'is_serial_port_open()' in acq and 'openAndInitialize(error)' in acq
+openi=extract(window,'bool EcuLoggerWindow::openAndInitialize(')
+assert openi.index('serial_->set_serial_port_list')<openi.index('open_serial_port_checked')
+assert 'reset_connection(' not in window and window.count('release_serial_port_checked()')==2
 assert 'release_serial_port_checked()' in extract(window,'void EcuLoggerWindow::disconnectEcu(')
+assert 'release_serial_port_checked()' in extract(window,'void EcuLoggerWindow::attemptReconnect(')
 assert 'release_serial_port_checked' not in extract(window,'void EcuLoggerWindow::stopPolling(')
 assert 'if(!awaiting_)pollTimer_->stop()' in extract(window,'void EcuLoggerWindow::stopPolling(')
 assert 'processEvents' not in extract(window,'void EcuLoggerWindow::pollOne(')
@@ -61,6 +63,14 @@ assert 'QFile::rename' in extract(menusrc,'void EcuLoggerWindow::recoverPartialL
 assert 'QFile::remove' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 assert 'partialRecoveryName' in extract(menusrc,'QString EcuLoggerWindow::partialRecoveryName(')
 assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
+# P0: bounded auto-reconnect after transport faults.
+poll=extract(window,'void EcuLoggerWindow::pollOne(')
+assert 'const bool transportFault=result==Reply::Fault;' in poll
+assert 'else if(transportFault)scheduleReconnect();' in poll
+reconn=extract(window,'void EcuLoggerWindow::attemptReconnect(')
+assert 'autoReconnectMax_' in reconn and 'autoReconnectAttempts_=0;' in reconn
+assert 'startPolling();' in reconn and 'scheduleReconnect();' in reconn
+assert 'autoReconnectAttempts_=0;' in acq
 print('PASS: source guards, explicit release, XML routing and profile links (static)')
 
 subprocess.run([sys.executable,str(base/'ui_routing_test.py')],check=True)

@@ -737,6 +737,28 @@ bool EcuLoggerWindow::installPlan(const SubudsPlan &plan,QString &error)
     }
     return true;
 }
+bool EcuLoggerWindow::openAndInitialize(QString &error)
+{
+    const auto *d=definition();if(!d)return false;
+    // No reset or release of an existing connection, even if opening fails.
+    serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
+    error.clear();
+    owned_=serial_->open_serial_port_checked(error);
+    if(owned_){
+        clearIdentity();clearSamples();
+        connected_=initializeEcu(error);fault_=!connected_;
+        if(!connected_){
+            // A failed handshake has no matching list. Restore editable SUBUDS
+            // candidates for the next attempt without borrowing any address.
+            if(d->subuds&&available_.indexOf(true)<0)available_.fill(true,available_.size());
+            // A timeout must not erase the selection needed for Retry.
+            if(available_.indexOf(true)<0)filterParameters();
+            else updateAvailability();
+        }
+    }
+    return connected_;
+}
+
 bool EcuLoggerWindow::connectEcu(){
     if(busy_||awaiting_||stopRequested_)return false;
     if(owned_&&fault_){
@@ -755,22 +777,10 @@ bool EcuLoggerWindow::connectEcu(){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
     logEvent(tr("Connecting: %1").arg(d->id));
+    autoReconnectAttempts_=0;
     busy_=true;fault_=false;connected_=false;updateControls();setStatus(tr("Opening interface..."));
-    // No reset or release of an existing connection, even if opening fails.
-    serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
-    QString error;owned_=serial_->open_serial_port_checked(error);
-    if(owned_){
-        clearIdentity();clearSamples();
-        connected_=initializeEcu(error);fault_=!connected_;
-        if(!connected_){
-            // A failed handshake has no matching list. Restore editable SUBUDS
-            // candidates for the next attempt without borrowing any address.
-            if(d->subuds&&available_.indexOf(true)<0)available_.fill(true,available_.size());
-            // A timeout must not erase the selection needed for Retry.
-            if(available_.indexOf(true)<0)filterParameters();
-            else updateAvailability();
-        }
-    }
+    QString error;
+    openAndInitialize(error);
     busy_=false;
     if(connected_){
         int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].ecuByte<0)++candidates;
@@ -804,6 +814,7 @@ void EcuLoggerWindow::disconnectEcu()
     const bool released=serial_->release_serial_port_checked();
     const QString lastId=ecuId_,lastCal=calId_,lastCvn=cvn_;
     connected_=false;owned_=!released;fault_=!released;busy_=false;stopRequested_=false;
+    autoReconnectAttempts_=0;
     clearIdentity();clearSamples();
     // Keep the last ECU's available rows editable while stopped. Otherwise
     // ECU-specific parameters could never be selected with only Start/Stop.
@@ -818,6 +829,58 @@ void EcuLoggerWindow::disconnectEcu()
     logEvent(statusText_);
     finishClose(released);
     if(!released)QMessageBox::warning(this,tr("ECU Logger"),statusText_);
+}
+
+// Bounded auto-reconnect after a transport fault (adapter loss, ECU sleep,
+// host resume from sleep). Three attempts with a fixed backoff; every step
+// is logged. Data-stage faults never reach this path.
+void EcuLoggerWindow::scheduleReconnect()
+{
+    if(stopRequested_||!fault_)return;
+    QTimer::singleShot(reconnectBackoffMs_,this,[this]{attemptReconnect();});
+}
+
+void EcuLoggerWindow::attemptReconnect()
+{
+    if(!fault_||stopRequested_||closing_||busy_||awaiting_||polling_||!definition())return;
+    if(autoReconnectAttempts_>=autoReconnectMax_){
+        setStatus(tr("Auto-reconnect failed after %1 attempts. Use the Connect menu to retry or Disconnect from ECU.").arg(autoReconnectMax_));
+        logEvent(statusText_);
+        emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);
+        updateControls();
+        return;
+    }
+    ++autoReconnectAttempts_;
+    const QString attempt=tr("Auto-reconnect %1 of %2...").arg(autoReconnectAttempts_).arg(autoReconnectMax_);
+    logEvent(attempt);
+    debugLog("connect",attempt);
+    busy_=true;updateControls();
+    QString error;
+    bool reopened=false;
+    if(owned_&&!serial_->release_serial_port_checked()){
+        error=tr("Cannot release the interface before auto-reconnect.");
+    }else{
+        owned_=false;
+        reopened=openAndInitialize(error);
+    }
+    busy_=false;
+    if(reopened){
+        autoReconnectAttempts_=0;
+        const QString info=tr("Reconnected | %1").arg(ecuId_.isEmpty()?tr("not available"):ecuId_);
+        setStatus(info);logEvent(info);debugLog("connect",info);
+        identityLabel_->setText(tr("ECU ID: %1 | CAL ID: %2 | CVN: %3")
+            .arg(ecuId_.isEmpty()?tr("not available"):ecuId_)
+            .arg(calId_.isEmpty()?tr("not available"):calId_)
+            .arg(cvn_.isEmpty()?tr("not available"):cvn_));
+        emit LOG_I(tr("ECU Logger: ")+info,true,true);
+        updateControls();
+        startPolling();
+        return;
+    }
+    if(error.isEmpty())error=tr("Auto-reconnect failed.");
+    setStatus(error);logEvent(error);
+    updateControls();
+    scheduleReconnect();
 }
 void EcuLoggerWindow::startGraph()
 {
@@ -948,6 +1011,10 @@ void EcuLoggerWindow::pollOne()
             if(!beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))result=Reply::Fault;
         }
     } else result=receiveStep(response,error);
+    // Transport-level faults (bounded timeout, read/write error) are the only
+    // ones eligible for the bounded auto-reconnect; data-stage failures below
+    // (refusals, batch/conversion mismatches) are not.
+    const bool transportFault=result==Reply::Fault;
     if(result==Reply::Waiting){pollTimer_->start(5);return;}
     std::vector<Bytes> batch;
     if(d->subuds){
@@ -1014,6 +1081,7 @@ void EcuLoggerWindow::pollOne()
         for(int i=0;i<samples_.size();++i){samples_[i].valid=false;refreshSample(i);}
         logEvent(error);stopPolling();setStatus(error);emit LOG_W(tr("ECU Logger: ")+error,true,true);
         if(stopRequested_){disconnectEcu();if(!owned_)setStatus(tr("Stopped: %1").arg(error));}
+        else if(transportFault)scheduleReconnect();
         updateControls();return;
     }
     if(result==Reply::Negative){setStatus(error);logEvent(error);}

@@ -177,6 +177,12 @@ private:
     QElapsedTimer csvClock_;
     const ecu_logger::Definition *definition() const;
     bool connectEcu();
+    bool openAndInitialize(QString &error);
+    void scheduleReconnect();
+    void attemptReconnect();
+    int autoReconnectAttempts_=0;
+    int autoReconnectMax_=3;
+    int reconnectBackoffMs_=1000;
     void disconnectEcu();
     void startPolling();
     void stopPolling();

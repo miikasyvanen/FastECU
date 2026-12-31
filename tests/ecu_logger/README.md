@@ -24,7 +24,11 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    Start refuses an adapter owned by another operation without resetting it.
 4. Connect > Disconnect from ECU stops polling and ends file recording. If a reply is in flight, it
    waits for a terminal reply or the existing bounded timeout/transport error
-   before releasing its own adapter. After a handshake or polling fault, choose
+   before releasing its own adapter. A transport-level fault during polling
+   (adapter loss, ECU sleep, host resume) schedules a bounded auto-reconnect:
+   up to three attempts with a one-second backoff, each logged, that reopens
+   the interface and resumes polling; data-stage faults never take this path.
+   When the attempts are exhausted the existing flow applies: choose
    Retry to release the old connection, recheck ownership and initialize
    the ECU again, or Stop to release it without reconnecting. If the driver
    cannot confirm release, FastECU blocks acquisition. Check the adapter and

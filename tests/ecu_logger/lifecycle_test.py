@@ -18,7 +18,8 @@ methods=''.join(extract(sig) for sig in (
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
  'bool EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
  'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::installPlan(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
- 'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::startPolling(',
+ 'bool EcuLoggerWindow::openAndInitialize(',
+ 'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::attemptReconnect(', 'void EcuLoggerWindow::startPolling(',
  'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
  'void EcuLoggerWindow::updateControls(', 'void EcuLoggerWindow::resetData(',
  'void EcuLoggerWindow::refreshSample(', 'void EcuLoggerWindow::clearSamples('))
@@ -134,7 +135,9 @@ struct EcuLoggerWindow:QDialog{
     void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(){++rows;}
     bool beginExchange(const Bytes&,uint8_t,int,QString&,bool=false);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,bool=false);
     Bytes valueRequest(int)const;bool convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
-    bool installPlan(const SubudsPlan&,QString&);bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();void disconnectEcu();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
+    bool installPlan(const SubudsPlan&,QString&);bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();bool openAndInitialize(QString&);void disconnectEcu();void attemptReconnect();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
+    int autoReconnectAttempts_=0,autoReconnectMax_=3,reconnectBackoffMs_=0,reconnectScheduled=0;
+    void scheduleReconnect(){++reconnectScheduled;}
     void tick(){assert(timer.active);timer.active=false;now+=timer.delay;pollOne();}
     void drain(int max=1000){while(timer.active&&max--)tick();assert(!timer.active||max>0);}
     void vin(bool uds=false){
@@ -190,6 +193,10 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Fast Poll Mode batches SSM addresses by default",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();assert(w.adapter.sent[0]==canFrame(0x7e0,{0xa8,0,0,0,0xe,0,0,0xf,0,0,0xe,0,0,0xf}));w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[1].valid&&w.samples_[0].value==2000&&w.samples_[1].value==2000&&w.adapter.sent.size()==1);w.stopPolling();});
  test("Fast Poll Mode off reads one SSM address per request",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};w.fastPoll_=false;assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();assert(w.adapter.sent[0]==canFrame(0x7e0,{0xa8,0,0,0,0xe,0,0,0xf}));w.adapter.reply({0xe8,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000);w.tick();assert(w.adapter.sent.size()==2&&w.adapter.sent[1]==canFrame(0x7e0,{0xa8,0,0,0,0xe,0,0,0xf}));w.stopPolling();});
  test("Debug log records connect and poll transitions",[]{EcuLoggerWindow w;w.connectOk();assert(w.debugLines.find("connect: connected")!=QString::npos&&w.debugLines.find("poll: start")!=QString::npos&&w.debugLines.find("poll: stop")!=QString::npos);w.disconnectEcu();});
+ test("Transport fault schedules bounded auto-reconnect",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.drain();assert(w.fault_&&w.owned_&&!w.polling_&&w.reconnectScheduled==1);w.disconnectEcu();});
+ test("Data-stage faults never auto-reconnect",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(w.fault_&&!w.polling_&&w.reconnectScheduled==0&&w.adapter.releases==0);w.disconnectEcu();});
+ test("Auto-reconnect reopens and resumes polling",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_&&w.reconnectScheduled==1);w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();w.attemptReconnect();assert(w.adapter.releases==1&&w.adapter.opens==2&&w.owned_&&w.connected_&&!w.fault_&&w.autoReconnectAttempts_==0&&w.polling_&&w.timer.active);w.stopPolling();});
+ test("Auto-reconnect gives up after the bounded attempts",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_);w.adapter.openOk=false;w.attemptReconnect();w.attemptReconnect();w.attemptReconnect();assert(w.autoReconnectAttempts_==3&&!w.owned_&&!w.connected_);w.attemptReconnect();assert(w.statusText_.find("Auto-reconnect failed")!=QString::npos);});
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});
  test("SSM A8 reply alone cannot identify ECU",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xe8,0x1f,0x40});assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);});
  test("Truncated EA cannot establish connected state",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,1,2,3,4});assert(!w.connectEcu()&&w.ecuId_.empty()&&!w.polling_&&w.adapter.sent.size()==1);});
