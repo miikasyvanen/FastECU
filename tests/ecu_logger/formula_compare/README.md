@@ -92,15 +92,25 @@ MISMATCH:
 * storage types the oracle misreads - anything outside `uint8/uint16/uint32/
   int8/int16/int32/float` (`uint24` decodes capacity 3 as 0, `float32` takes
   the integer branch, an unknown or empty `storagetype` is decoded signed);
-* 24-bit widths (the oracle decodes them as 0);
+* 24-bit widths - with or without a `storagetype` attribute (a fallback width
+  of 3 is decoded as 0 by the oracle just the same);
 * non-SUBUDS rows carrying `endian="little"` - FastECU applies the endian
   attribute to SUBUDS only (`ecu_logger_definitions.h`), the oracle would
   decode a different byte order.
 
 Records without a `storagetype` attribute stay comparable: FastECU uses the
 unsigned fallback width and the oracle uses "uint8" with capacity-based
-masking, the same unsigned decode for widths 1/2/4. The classification is pure
-Python; `--selftest` covers it with dedicated cases.
+masking, the same unsigned decode for widths 1/2/4. Excluded records are
+itemized in the report with their reason and are explicitly **not** counted
+as verified coverage. The classification is pure Python; `--selftest` covers
+it with dedicated cases.
+
+The four independent reference contracts are unsigned: `reference_value()`
+additionally requires a matching explicit `uint16`/`uint32` `storagetype`
+(or a fallback width equal to the contract width when the attribute is
+missing), so a signed or differently-typed storage stays
+REFERENCE_UNVERIFIED instead of being checked against a meaningless
+reference value.
 
 ## Independent reference values for parse-fail contracts (review P1-8)
 

@@ -138,20 +138,21 @@ def oracle_applicability(rec):
     """
     if rec.get("kind") != "param":
         return True, ""
+    # Review S06: the 24-bit rule applies with or without a storagetype
+    # attribute - a fallback width of 3 is decoded as 0 by the oracle too.
+    if rec.get("width") == 3:
+        return False, "the oracle decodes 24-bit storage as 0"
     if not rec.get("type_present"):
         # No storagetype attribute: FastECU uses the unsigned fallback width
         # and the oracle uses "uint8" with capacity-based masking - the same
-        # unsigned decode for fallback widths 1/2/4 (width 3 is caught below).
-        pass
-    else:
-        type_attr = rec.get("type_attr", "")
-        if type_attr not in ORACLE_TYPES:
-            return False, "the oracle cannot represent storage type '%s' faithfully" % type_attr
-        if rec.get("width") == 3:
-            return False, "the oracle decodes 24-bit storage as 0"
-        if not rec.get("subuds") and rec.get("endian_attr") == "little":
-            return False, ("FastECU applies the endian attribute only to SUBUDS; "
-                           "the oracle would decode a different byte order")
+        # unsigned decode for fallback widths 1/2/4.
+        return True, ""
+    type_attr = rec.get("type_attr", "")
+    if type_attr not in ORACLE_TYPES:
+        return False, "the oracle cannot represent storage type '%s' faithfully" % type_attr
+    if not rec.get("subuds") and rec.get("endian_attr") == "little":
+        return False, ("FastECU applies the endian attribute only to SUBUDS; "
+                       "the oracle would decode a different byte order")
     return True, ""
 
 
@@ -167,6 +168,14 @@ def reference_value(rec, raw):
         return None
     width, compute = contract
     if rec.get("width") != width or rec.get("endian_attr") != "big":
+        return None
+    # Review S06: the reference contracts are unsigned - a signed or
+    # differently-typed storage would make the reference value meaningless,
+    # so such comparisons stay explicitly unverified.
+    if rec.get("type_present"):
+        if rec.get("type_attr") != ("uint16" if width == 2 else "uint32"):
+            return None
+    elif rec.get("fallback") != width:
         return None
     if rec.get("subuds") or rec.get("bit", -1) != -1:
         return None
@@ -563,6 +572,7 @@ def selftest():
         applicability_cases = [
             ({"kind": "switch"}, True),
             ({"kind": "param", "type_present": False}, True),
+            ({"kind": "param", "type_present": False, "fallback": 3, "width": 3}, False),
             ({"kind": "param", "type_present": True, "type_attr": "uint16", "width": 2}, True),
             ({"kind": "param", "type_present": True, "type_attr": "int8", "width": 1}, True),
             ({"kind": "param", "type_present": True, "type_attr": "float", "width": 4}, True),
@@ -1095,6 +1105,12 @@ def main():
     for cat in sorted(categories, key=lambda k: (-categories[k], k)):
         w(f"| {cat} | {categories[cat]} | {meanings.get(cat, '')} |")
     w("")
+    excl = categories.get("ORACLE_NOT_APPLICABLE", 0)
+    if excl:
+        w(f"ORACLE_NOT_APPLICABLE excludes {excl} record(s) from the numeric "
+          "comparison (no faithful oracle); they are listed below and are NOT "
+          "counted as verified coverage.")
+        w("")
     w("## Calculated (depends) channels")
     w("")
     w(f"Expanded expressions evaluated on both engines: match {derived_match}, "
@@ -1140,6 +1156,8 @@ def main():
                 parts.append(f"FastECU={extra['fastecu_status']}")
             if "romraider_status" in extra:
                 parts.append(f"RomRaider={extra['romraider_status']}")
+            if extra.get("reason"):
+                parts.append(f"reason={extra['reason']}")
             values = (" | " + ", ".join(parts)) if parts else ""
             w(f"- {where} | {item['name']!r} units={item['units']!r} "
               f"expr=`{item['expr']}`{values}")
@@ -1157,7 +1175,7 @@ def main():
                 "FASTECU_EXPR_REJECTED", "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID",
                 "FASTECU_DECODE_FAIL", "EXPR_FAIL_VS_ROMRAIDER_OK", "ROMRAIDER_NAN_ZERO",
                 "ROMRAIDER_ERROR", "BOTH_REJECT", "DERIVED_REJECT", "FASTECU_EXPR_FAIL",
-                "FASTECU_OTHER"):
+                "FASTECU_OTHER", "ORACLE_NOT_APPLICABLE"):
         itemize(cat)
     w("## Known intentional deviations (documented, not failures)")
     w("")
