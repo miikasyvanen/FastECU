@@ -443,7 +443,9 @@ void EcuLoggerWindow::editOptions()
         if(polling_||recording())
             logEvent(tr("Debug log enabled during an active session. Restart polling (Stop/Start) to capture the RAW trace from the beginning of the session."));
     }
-    else if(!debugLogEnabled_&&debugLog_.isOpen())closeDebugLog();
+    // Review S03: unchecking must close a trace-only capture too (a failed
+    // ring log closes itself and must not strand the trace).
+    else if(!debugLogEnabled_&&(debugLog_.isOpen()||trace_.isOpen()))closeDebugLog();
     preferences_->setValue("display/font",family->currentFont().family());
     preferences_->setValue("display/size",size->value());
     preferences_->setValue("display/value",value->value());

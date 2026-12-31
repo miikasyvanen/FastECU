@@ -9,6 +9,7 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QDateTime>
+#include <QHash>
 #include <QFile>
 #include <QTextStream>
 #include <QTimer>
@@ -80,6 +81,10 @@ private:
     int subudsInterval_=10;
     ecu_logger::SubudsPlan subudsPlan_;
     QVector<ecu_logger::Definition> definitions_;
+    // Review S05: the definition XML hash is fixed when a file is loaded,
+    // never re-read from disk later - the log must describe the exact
+    // content the loaded definitions were built from.
+    QHash<QString,QString> sourceShas_;
     QStringList unsupported_;
     QVector<Sample> samples_;
     QVector<bool> available_;
@@ -130,10 +135,20 @@ private:
     // independent, but the user must learn when ring data is incomplete.
     bool ringFailedReported_=false;
     std::size_t ringDroppedReported_=0;
+    // Review S02: the detailed verification record for a recording whose RAW
+    // capture started mid-session is emitted with the first CSV row written
+    // after the trace opened - with that cycle's RAW data, never a stale or
+    // empty snapshot.
+    bool pendingVerify_=false;
+    // Review S05: the rotation banner is never re-emitted from inside its own
+    // emission, so a banner write that triggers another rotation cannot
+    // recurse.
+    bool bannerBuilding_=false;
     QFile trace_;
     QVector<int> traceOrder_;
     void traceRow(const QString &time);
     int cycles_=0,errors_=0,reqs_=0,groupCount_=1,lastNrc_=0;
+    qint64 statsCycleNs_=0;
     bool recovered_=false,absoluteTime_=false;
     int diagnostic_=0,flkcRows_=0,flkcCols_=0,flkcIndex_=-1;
     uint32_t flkcBase_=0;

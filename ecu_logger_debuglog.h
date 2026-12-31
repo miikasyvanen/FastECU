@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace ecu_logger {
@@ -49,7 +50,10 @@ public:
     virtual bool open(const std::string &path, bool append) = 0;
     // Writes exactly one line; the sink adds the terminating '\n'.
     virtual bool write(const std::string &line) = 0;
-    virtual void close() = 0;
+    // Closes the file and reports whether the final flush succeeded; the
+    // caller latches the failure instead of losing buffered records
+    // silently (review S04).
+    virtual bool close() = 0;
 };
 
 // Default sink: buffered std::ofstream (Qt-free, narrow paths).
@@ -63,9 +67,12 @@ public:
         file_<<line<<'\n';
         return static_cast<bool>(file_);
     }
-    void close() override {
-        if(file_.is_open())file_.flush();
+    bool close() override {
+        if(!file_.is_open())return true;
+        file_.flush();
+        const bool ok=static_cast<bool>(file_);
         file_.close();
+        return ok;
     }
 private:
     std::ofstream file_;
@@ -75,6 +82,13 @@ class DebugLog {
 public:
     static constexpr std::size_t defaultMaxBytes = 8u*1024u*1024u;
     static constexpr int defaultMaxBackups = 3;
+
+    // The sink is owned exclusively (review S04): no copies, and the
+    // destructor flushes and releases whatever close() was not asked for.
+    DebugLog() = default;
+    ~DebugLog() { close(); }
+    DebugLog(const DebugLog &) = delete;
+    DebugLog &operator=(const DebugLog &) = delete;
 
     // Filesystem operations. rename returns 0 on success, 1 when the source
     // is missing (normal while shifting backups, fewer files than slots) and
@@ -108,7 +122,7 @@ public:
         dropped_=0;
         rotations_=0;
         failed_=false;
-        sink_=ops_.createSink?ops_.createSink():nullptr;
+        sink_.reset(ops_.createSink?ops_.createSink():nullptr);
         opened_=sink_&&sink_->open(path_,false);
         return opened_;
     }
@@ -128,13 +142,17 @@ public:
         if(!sink_->write(flat))failed_=true;
         bytes_+=flat.size()+1;
     }
-    void close() {
+    // Returns false when the sink could not flush its buffered records;
+    // failed() latches the error either way so the caller can report it.
+    bool close() {
+        bool ok=true;
         if(sink_) {
-            sink_->close();
-            delete sink_;
-            sink_=nullptr;
+            ok=sink_->close();
+            sink_.reset();
         }
         opened_=false;
+        if(!ok)failed_=true;
+        return ok;
     }
     bool isOpen()const{return opened_;}
     bool failed()const{return failed_;}
@@ -163,7 +181,7 @@ private:
         ops_.remove(first);
         if(ops_.rename(path_,first)!=0)return abortRotation();
         ++rotations_;
-        sink_=ops_.createSink?ops_.createSink():nullptr;
+        sink_.reset(ops_.createSink?ops_.createSink():nullptr);
         opened_=sink_&&sink_->open(path_,false);
         if(opened_)bytes_=0;
         else failed_=true;
@@ -175,7 +193,7 @@ private:
         return false;
     }
     Ops ops_;
-    DebugLogSink *sink_=nullptr;
+    std::unique_ptr<DebugLogSink> sink_;
     bool opened_=false;
     bool failed_=false;
     std::size_t bytes_=0;
