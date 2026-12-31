@@ -46,6 +46,10 @@ void EcuLoggerWindow::createMenus()
     connection->addAction(tr("Options..."),this,&EcuLoggerWindow::editOptions);
     exitAction_=connection->addAction(tr("Exit"),this,&QWidget::close);
 
+    auto *diagnostics=bar->addMenu(tr("Diagnostics"));
+    learn_=diagnostics->addAction(tr("Learning Table Values"),this,[this]{queueDiagnostic(1);});
+    readCodes_=diagnostics->addAction(tr("Read DTC"),this,[this]{queueDiagnostic(2);});
+    clearCodes_=diagnostics->addAction(tr("Clear DTC..."),this,[this]{queueDiagnostic(3);});
     auto *logging=bar->addMenu(tr("Logging"));
     openAction_=logging->addAction(tr("Open Logger Scheme..."),this,[this]{chooseScheme(false);});
     saveAction_=logging->addAction(tr("Save Logger Scheme..."),this,[this]{chooseScheme(true);});
@@ -59,6 +63,11 @@ void EcuLoggerWindow::createMenus()
 
 void EcuLoggerWindow::updateMenus()
 {
+    adapter_->setEnabled(!ownsTransport());refreshAdapter_->setEnabled(!ownsTransport());
+    const auto *d=definition();
+    const bool diagnostic=polling_&&!stopRequested_&&!diagnostic_&&d&&(d->subuds||d->id=="SSM");
+    learn_->setEnabled(diagnostic);readCodes_->setEnabled(diagnostic);
+    clearCodes_->setEnabled(diagnostic&&d->can);
     connectAction_->setEnabled(start_->isEnabled());
     disconnectAction_->setEnabled(stop_->isEnabled());
     autoWrite_->setEnabled(autoRecord_->isEnabled());
@@ -231,6 +240,7 @@ void EcuLoggerWindow::saveScheme(const QString &path)
 void EcuLoggerWindow::restoreOptions()
 {
     const QSignalBlocker block(autoConnect_);
+    if(!recording())absoluteTime_=preferences_->value("absoluteTime",false).toBool();
     autoConnect_->setChecked(preferences_->value("autoConnect",false).toBool());
     autoWrite_->setChecked(autoRecord_->isChecked());
     auto font=QApplication::font();
@@ -251,6 +261,12 @@ void EcuLoggerWindow::editOptions()
     if(!preferences_)return;
     QDialog dialog(this);dialog.setWindowTitle(tr("Logger Options"));
     auto *form=new QFormLayout(&dialog);
+    auto *pattern=new QLineEdit(preferences_->value("csvPattern","fastecu_logger_{time}").toString(),&dialog);
+    pattern->setMaxLength(90);
+    form->addRow(tr("CSV name"),pattern);
+    form->addRow(new QLabel(tr("Tokens: {time}, {ecu}, {cal}, {protocol}. Timestamp is always included.")));
+    auto *absolute=new QCheckBox(tr("Absolute CSV time (HH:mm:ss.zzz)"),&dialog);
+    absolute->setChecked(absoluteTime_);absolute->setEnabled(!recording());form->addRow(absolute);
     auto *family=new QFontComboBox(&dialog);family->setCurrentFont(font());
     form->addRow(tr("Logger font"),family);
     const auto spin=[&](const QString &label,const char *name,int low,int high,int current){
@@ -268,11 +284,14 @@ void EcuLoggerWindow::editOptions()
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[=]{
+        pattern->setText("fastecu_logger_{time}");if(absolute->isEnabled())absolute->setChecked(false);
         family->setCurrentFont(QApplication::font());size->setValue(QApplication::font().pointSize());
         value->setValue(24);columns->setValue(3);extrema->setChecked(true);
         console->setValue(QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize());
     });
     if(dialog.exec()!=QDialog::Accepted)return;
+    preferences_->setValue("csvPattern",pattern->text());
+    preferences_->setValue("absoluteTime",absolute->isChecked());
     preferences_->setValue("display/font",family->currentFont().family());
     preferences_->setValue("display/size",size->value());
     preferences_->setValue("display/value",value->value());

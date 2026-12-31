@@ -31,6 +31,9 @@ int main(int argc,char **argv) {
     if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))qputenv("QT_QPA_PLATFORM","offscreen");
     QApplication app(argc,argv);
     using namespace ecu_logger;
+    QDomDocument switches; Parameter sw;
+    assert(switches.setContent(QByteArray("<switch id='S1' name='Test' byte='0x000061' bit='6' ecubyteindex='19' target='1'/>")));
+    assert(parseParameter(switches.documentElement(),false,sw) && sw.isSwitch && sw.ecuByte==19 && sw.ecuBit==6);
     QTemporaryDir directory; assert(directory.isValid());
     const QString fileName=directory.filePath("logger.xml");
     const QByteArray fixture=R"xml(<logger><protocols>

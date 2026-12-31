@@ -14,10 +14,10 @@ def extract(signature):
     end=line_end if s[start:line_end].endswith('}') else s.index('\n}',start)+2
     return s[start:end]+'\n'
 methods=''.join(extract(sig) for sig in (
- 'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
+ 'bool EcuLoggerWindow::recoverSession(', 'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
  'bool EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
- 'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
+ 'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::installPlan(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::startPolling(',
  'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
  'void EcuLoggerWindow::updateControls(', 'void EcuLoggerWindow::resetData(',
@@ -105,6 +105,10 @@ struct EcuLoggerWindow:QDialog{
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
     struct Session{bool saving()const{return false;}}session_;
+    int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0;
+    QElapsedTimer statsClock_;bool recovered_=false,singleSsm_=false;
+    bool recoverSession(QString&);void updateStats(bool){}
+    bool runDiagnostic(QString&){return false;}
     void updateSessionControls(){}
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
@@ -125,7 +129,7 @@ struct EcuLoggerWindow:QDialog{
     void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(){++rows;}
     bool beginExchange(const Bytes&,uint8_t,int,QString&,bool=false);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,bool=false);
     Bytes valueRequest(int)const;bool convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
-    bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();void disconnectEcu();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
+    bool installPlan(const SubudsPlan&,QString&);bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();void disconnectEcu();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
     void tick(){assert(timer.active);timer.active=false;now+=timer.delay;pollOne();}
     void drain(int max=1000){while(timer.active&&max--)tick();assert(!timer.active||max>0);}
     void vin(bool uds=false){
@@ -223,6 +227,22 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Empty SUBUDS selection never opens the port",[]{
     EcuLoggerWindow w;w.subuds();w.selected_[0]=0;w.selectionEdited_=true;
     assert(!w.connectEcu()&&!w.adapter.opens&&w.adapter.sent.empty());
+ });
+ test("SSM combines two channels and splits one complete reply",[]{
+    EcuLoggerWindow w;w.def.id="SSM";auto p=w.def.parameters[0];p.addresses={8,9};w.addParameter(p);w.selected_[1]=1;
+    w.ssmIdentity();assert(w.connectEcu());w.tick();
+    assert(w.adapter.sent.back()==canFrame(0x7e0,{0xa8,0,0,0,14,0,0,15,0,0,8,0,0,9}));
+    w.adapter.reply({0xe8,0x1f,0x40,0,8});w.tick();
+    assert(w.samples_[0].value==2000&&w.samples_[1].value==2&&w.graphs==1);w.stopPolling();
+ });
+ test("Lost SUBUDS session revalidates ID and resumes without an empty row",[]{
+    EcuLoggerWindow w;w.subudsOk();w.record=true;w.tick();
+    w.adapter.reply({0x7f,0x22,0x31});w.adapter.reply({0x50,3});
+    w.adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,7});
+    w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,0});w.tick();
+    assert(w.polling_&&w.record&&!w.rows&&w.errors_==1);
+    w.tick();w.adapter.reply({0x62,0xf3,0,0,8});w.tick();
+    assert(w.rows==1&&w.samples_[0].value==2);w.stopPolling();
  });
  test("Unknown SUBUDS ID sends no dynamic definitions",[]{
     EcuLoggerWindow w;w.subuds(false);assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==5);

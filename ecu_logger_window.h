@@ -26,10 +26,11 @@ class QLineEdit;
 class QLabel;
 class QPushButton;
 class QTimer;
+class QTabWidget;
 class QPlainTextEdit;
 class QCloseEvent;
 
-// One read-only diagnostic owner. MainWindow is responsible for preventing
+// One diagnostic owner. MainWindow is responsible for preventing
 // any other transport operation while this dialog owns/is acquiring it.
 class EcuLoggerWindow : public QDialog {
     Q_OBJECT
@@ -39,6 +40,7 @@ public:
                    const QString &port,const QString &datalogDirectory,const QString &profileFile,
                    const QStringList &subudsFiles=QStringList(),int subudsInterval=10,
                    const QStringList &additionalFiles=QStringList());
+    void bindAdapters(QComboBox *ports,QPushButton *refresh);
     void setLogTablesFile(const QString &path) { logTablesFile_=path; }
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
     bool ownsTransport() const { return owned_||busy_; }
@@ -60,7 +62,9 @@ private:
     std::function<QString()> acquireGuard_;
     QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
     QString logTablesFile_,cvn_,vin_,lastCanReason_;
-    QPlainTextEdit *console_;
+    QTabWidget *tabs_;
+    QPlainTextEdit *console_,*diagnosticText_;
+    bool installPlan(const ecu_logger::SubudsPlan &plan,QString &error);
     QElapsedTimer lastCanWarning_;
     int suppressedWarnings_=0;
     bool timedOut_=false;
@@ -85,7 +89,22 @@ private:
     std::uint32_t requestRx_=0;
     QElapsedTimer requestClock_;
     bool owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,selectionEdited_=false;
-    QComboBox *protocol_,*sort_;
+    QComboBox *protocol_,*sort_,*adapter_;
+    QPushButton *refreshAdapter_;
+    QLabel *metrics_;
+    QElapsedTimer statsClock_;
+    int cycles_=0,errors_=0,groupCount_=1,lastNrc_=0;
+    bool recovered_=false,absoluteTime_=false;
+    int diagnostic_=0,flkcRows_=0,flkcCols_=0,flkcIndex_=-1;
+    uint32_t flkcBase_=0;
+    bool singleSsm_=false;
+    void updateStats(bool cycle);
+    bool recoverSession(QString &error);
+    bool runDiagnostic(QString &error);
+    void queueDiagnostic(int operation);
+    QAction *learn_,*readCodes_,*clearCodes_;
+    QString csvName() const;
+    QString csvTime() const;
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
     QCheckBox *autoRecord_;
     QSettings *preferences_=nullptr;

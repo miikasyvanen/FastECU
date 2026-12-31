@@ -29,6 +29,7 @@ struct Parameter {
 struct Definition {
     QString id;
     QString source;
+    QDomElement diagnostics;
     bool can=false,subuds=false;
     std::uint32_t tester=0x7e0, ecu=0x7e8;
     QVector<Parameter> parameters;
@@ -54,6 +55,8 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
     p.id=e.attribute("id").trimmed();p.name=e.attribute("name").trimmed();p.description=e.attribute("desc");
     if(p.id.isEmpty()||p.name.isEmpty()||!ecuTarget(e))return false;
     p.ecuByte=decimalAttribute(e,"ecubyteindex",-1);p.ecuBit=decimalAttribute(e,"ecubit",-1);
+    // RomRaider switches share the data bit with the capability mask.
+    if(e.tagName()=="switch"&&e.hasAttribute("ecubyteindex")&&!e.hasAttribute("ecubit"))p.ecuBit=decimalAttribute(e,"bit",-1);
     if(!obd&&(e.hasAttribute("ecubyteindex")||e.hasAttribute("ecubit"))&&(p.ecuByte<8||p.ecuBit<0||p.ecuBit>7))return false;
     p.isSwitch=e.tagName()=="switch";
     if(p.isSwitch) {
@@ -162,7 +165,7 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
     QSet<QString> ids;
     for(QDomElement pr=protocols.firstChildElement("protocol");!pr.isNull();pr=pr.nextSiblingElement("protocol")) {
         Definition d;d.id=pr.attribute("id").toUpper();d.can=can;
-        d.source=fileName;
+        d.source=fileName;d.diagnostics=pr;
         d.subuds=d.id=="SH725XX"||d.id=="RH850"||d.id=="MPC574XR"||d.id=="SUBUDS";
         if(d.subuds&&(!can||decimalAttribute(pr,"baud",500000)!=500000))continue;
         if(d.id!="SSM"&&d.id!="OBD"&&!d.subuds){if(!d.id.isEmpty())unsupported.append(d.id);continue;}

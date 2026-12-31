@@ -68,6 +68,11 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     saveSession_=new QPushButton(tr("Save session"),this);
     saveSession_->setObjectName("saveSession");
     saveSession_->setToolTip(tr("Save all completed cycles since opening this window, including previous starts and stops. Temporary data is discarded on close."));
+    adapter_=new QComboBox(this);adapter_->setObjectName("loggerAdapter");
+    refreshAdapter_=new QPushButton(QIcon(":/icons/view-refresh.png"),tr("Refresh"),this);
+    files->addWidget(adapter_);files->addWidget(refreshAdapter_);
+    metrics_=new QLabel(this);metrics_->setObjectName("loggerMetrics");
+    files->addWidget(metrics_);
     files->addWidget(autoRecord_);files->addWidget(saveSession_);files->addStretch();
     layout->addLayout(files);
     connect(autoRecord_,&QCheckBox::toggled,this,[this](bool on){
@@ -93,7 +98,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
         sortParameters();
     });
     parameters_=new QTableWidget(left);parameters_->setObjectName("loggerParameters");parameters_->setColumnCount(3);parameters_->setHorizontalHeaderLabels({tr("Select"),tr("Parameter"),tr("Units")});parameters_->verticalHeader()->hide();parameters_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);parameters_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);parameters_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);parameters_->setEditTriggers(QAbstractItemView::NoEditTriggers);parameters_->setSelectionBehavior(QAbstractItemView::SelectRows);leftLayout->addWidget(parameters_);
-    auto *tabs=new QTabWidget(split);
+    auto *tabs=new QTabWidget(split);tabs_=tabs;
     auto *scroll=new QScrollArea(tabs);scroll->setWidgetResizable(true);auto *panel=new QWidget(scroll);gauges_=new QGridLayout(panel);gauges_->setAlignment(Qt::AlignTop);gauges_->setContentsMargins(8,8,8,8);gauges_->setSpacing(8);scroll->setWidget(panel);tabs->addTab(scroll,tr("Gauges"));
     graph_=new LoggerGraph(true,tabs);
     tabs->addTab(graph_,tr("Live graph"));
@@ -103,6 +108,9 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     console_->setMaximumBlockCount(2000);
     console_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     tabs->addTab(console_,tr("Console"));
+    diagnosticText_=new QPlainTextEdit(tabs);diagnosticText_->setObjectName("diagnosticResults");
+    diagnosticText_->setReadOnly(true);diagnosticText_->setFont(console_->font());
+    tabs->addTab(diagnosticText_,tr("Diagnostics"));
     split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});layout->addWidget(split,1);
     status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(status_);
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
@@ -131,7 +139,10 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         restoreOptions();refreshRecent();
     }
     if(port_!=port)++revision_;
-    port_=port;datalogDirectory_=directory;profileFile_=profileFile;
+    port_=port;
+    if(adapter_->findText(port)<0&&!port.isEmpty())adapter_->addItem(port);
+    adapter_->setCurrentIndex(adapter_->findText(port));
+    datalogDirectory_=directory;profileFile_=profileFile;
     subudsInterval_=qBound(10,subudsInterval,1000);
     QStringList standard;
     if(!xml.isEmpty())standard.append(xml);
@@ -160,7 +171,22 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         unsupported_.append(unsupported);
         const auto before=definitions_.size();
         const bool regular=standard.contains(file);
-        for(const auto &d:loaded){
+        for(auto &d:loaded){
+            // Collapse ECU-specific variants only when their wire format is identical.
+            if(d.id=="SSM"){
+                QVector<Parameter> rows;
+                QHash<QString,int> indexes;
+                for(const auto &p:d.parameters){
+                    if(p.ecuIds.empty()){rows.append(p);continue;}
+                    const auto key=p.id+"/"+QString::number(p.addresses.size());
+                    if(!indexes.contains(key)){
+                        indexes.insert(key,rows.size());rows.append(p);rows.last().ecuIds.clear();
+                    }
+                    auto &row=rows[indexes.value(key)];
+                    for(const auto &id:p.ecuIds){row.ecuIds.push_back(id);row.byEcu[id]=p.addresses;}
+                }
+                d.parameters=rows;
+            }
             if(file==xml||(d.subuds?subudsFiles.contains(file):regular))definitions_.append(d);
         }
         if(before==definitions_.size()&&error.isEmpty())
@@ -220,6 +246,7 @@ void EcuLoggerWindow::logCanProblem(const QString &reason,const Bytes &payload)
 {
     const auto *d=definition();
     if(!d||!d->can)return;
+    if(polling_&&awaiting_)++errors_;
     // Keep a noisy bus from flooding the UI. Never log the entire data batch.
     if(reason==lastCanReason_&&lastCanWarning_.isValid()&&lastCanWarning_.elapsed()<250){
         ++suppressedWarnings_;return;
@@ -387,7 +414,7 @@ void EcuLoggerWindow::updateControls(){
 }
 bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,bool obdPair)
 {
-    timedOut_=false;error.clear();
+    lastNrc_=0;timedOut_=false;error.clear();
     const auto *d=definition();
     if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
     // A second flow filter leaves the primary XML route intact. Bind each
@@ -436,7 +463,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     }
     if(payload.size()>=3&&payload[0]==0x7f&&payload[1]==requestSid_){
         if(payload[2]==0x78){pending_=true;return Reply::Waiting;}
-        awaiting_=false;error=tr("ECU refused request (NRC 0x%1).").arg(payload[2],2,16,QLatin1Char('0'));return Reply::Negative;
+        lastNrc_=payload[2];awaiting_=false;error=tr("ECU refused request (NRC 0x%1).").arg(payload[2],2,16,QLatin1Char('0'));return Reply::Negative;
     }
     if(!payload.empty()&&payload[0]==expected_&&(expectedPid_<0||(payload.size()>=2&&payload[1]==expectedPid_))&&
        (expectedDidLow_<0||(payload.size()>=3&&payload[2]==expectedDidLow_))){
@@ -465,7 +492,10 @@ Bytes EcuLoggerWindow::valueRequest(int row) const
     const auto *d=definition();
     if(!d||row<0||row>=d->parameters.size()||!available_[row])return {};
     const auto &p=d->parameters[row];
-    return d->id=="OBD"?Bytes{1,static_cast<uint8_t>(p.pid)}:ssmRequest(p.addresses);
+    if(d->id=="OBD")return {1,static_cast<uint8_t>(p.pid)};
+    if(p.byEcu.empty())return ssmRequest(p.addresses);
+    const auto found=p.byEcu.find(ecuId_.toStdString());
+    return found==p.byEcu.end()?Bytes():ssmRequest(found->second);
 }
 
 bool EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,QString &error) const
@@ -650,11 +680,16 @@ bool EcuLoggerWindow::configureSubuds(QString &error)
     if(!subudsPlan_.build(channels,d->id=="MPC574XR")){
         error=tr("SUBUDS request exceeds ECU limits. Select fewer channels.");return false;
     }
+    return installPlan(subudsPlan_,error);
+}
+
+bool EcuLoggerWindow::installPlan(const SubudsPlan &plan,QString &error)
+{
     // Clear temporary logger definitions only after the ECU and plan match.
     Bytes response;
     if(exchange({0x2c,0x03},0x6c,0x03,response,error)!=Reply::Positive)return false;
     if(response.size()!=2){error=tr("Invalid clear-DID response.");logCanProblem(error,response);return false;}
-    for(const auto &frame:subudsPlan_.definitions){
+    for(const auto &frame:plan.definitions){
         if(exchange(frame,0x6c,0x02,response,error)!=Reply::Positive)return false;
         if(response!=Bytes{0x6c,0x02,frame[2],frame[3]}){
             error=tr("Unexpected SUBUDS definition acknowledgement.");logCanProblem(error,response);return false;
@@ -767,6 +802,7 @@ void EcuLoggerWindow::startPolling()
     if(!connected_||fault_||busy_||polling_)return;
     cycle_.clear();for(int i=0;i<selected_.size();++i)if(selected_[i]&&available_[i])cycle_.append(i);
     if(cycle_.isEmpty()){setStatus(tr("Select at least one parameter."));return;}
+    singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=0;statsClock_.start();updateStats(false);
     logStart();
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
@@ -796,26 +832,62 @@ void EcuLoggerWindow::pollOne()
         const bool obd=d->id=="OBD";
         if(d->subuds){
             if(!beginExchange(subudsPlan_.request,0x62,-1,error))result=Reply::Fault;
-        }else if(!beginExchange(valueRequest(row),obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))result=Reply::Fault;
+        }else{
+            auto request=valueRequest(row);
+            groupCount_=1;
+            if(!obd&&!singleSsm_&&!request.empty()){
+                for(int i=cursor_+1;i<cycle_.size();++i){
+                    const auto next=valueRequest(cycle_[i]);
+                    if(next.size()<5||request.size()+next.size()-2>50)break;
+                    request.insert(request.end(),next.begin()+2,next.end());++groupCount_;
+                }
+            }
+            if(!beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))result=Reply::Fault;
+        }
     } else result=receiveStep(response,error);
     if(result==Reply::Waiting){pollTimer_->start(5);return;}
     std::vector<Bytes> batch;
     if(d->subuds){
+        if(result==Reply::Negative&&lastNrc_==0x31&&!recovered_&&polling_&&!stopRequested_){
+            recovered_=true;
+            if(recoverSession(error)){
+                ++errors_;updateStats(false);busy_=false;updateControls();pollTimer_->start(0);return;
+            }
+        }
         if(result==Reply::Negative)result=Reply::Fault;
         if(result==Reply::Positive&&(!subudsPlan_.unpack(response,batch)||batch.size()!=std::size_t(cycle_.size()))){
             error=tr("Invalid SUBUDS batch length or DID order.");logCanProblem(error,response);result=Reply::Fault;
         }
     }
-    const int count=d->subuds?cycle_.size():1;
+    const int count=d->subuds?cycle_.size():groupCount_;
+    if(!d->subuds&&count>1&&result==Reply::Negative&&polling_&&!stopRequested_){
+        singleSsm_=true;busy_=false;++errors_;updateStats(false);
+        logEvent(tr("Grouped SSM read refused. Retrying individual channels."));
+        updateControls();pollTimer_->start(10);return;
+    }
+    if(!d->subuds&&count>1&&result==Reply::Positive){
+        std::size_t offset=1;
+        for(int i=0;i<count;++i){
+            const auto width=d->parameters[cycle_[cursor_+i]].addresses.size();
+            if(offset+width>response.size())break;
+            Bytes part{0xe8};
+            part.insert(part.end(),response.begin()+offset,response.begin()+offset+width);
+            batch.push_back(part);offset+=width;
+        }
+        if(batch.size()!=std::size_t(count)||offset!=response.size()){
+            error=tr("Invalid SSM group length.");logCanProblem(error,response);result=Reply::Fault;
+        }
+    }
     std::vector<double> values(count);
     if(result==Reply::Positive){
         for(int i=0;i<count;++i){
-            if(!convertValue(cycle_[cursor_+i],d->subuds?batch[i]:response,values[i],error)){
+            if(!convertValue(cycle_[cursor_+i],(d->subuds||count>1)?batch[i]:response,values[i],error)){
                 if(!d->subuds)logCanProblem(error,response);
                 result=Reply::Fault;break;
             }
         }
     }
+    if(result==Reply::Positive)recovered_=false;
     if(result!=Reply::Fault)for(int i=0;i<count;++i){
         const int index=cycle_[cursor_+i];
         auto &sample=samples_[index];sample.valid=result==Reply::Positive;
@@ -827,6 +899,11 @@ void EcuLoggerWindow::pollOne()
         }
         refreshSample(index);
     }
+    if(result!=Reply::Fault&&polling_&&!stopRequested_&&diagnostic_&&cursor_+count==cycle_.size()){
+        if(!runDiagnostic(error))result=Reply::Fault;
+        diagnostic_=0;
+    }
+    if(result==Reply::Fault||result==Reply::Negative){++errors_;updateStats(false);}
     busy_=false;
     if(result==Reply::Fault){
         fault_=true;connected_=false;
@@ -840,7 +917,7 @@ void EcuLoggerWindow::pollOne()
     cursor_+=count;
     if(cursor_==cycle_.size()){
         cursor_=0;
-        if(polling_)appendGraph();
+        if(polling_){updateStats(true);appendGraph();}
         if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow();}
     }
     if(!polling_)setStatus(tr("Polling stopped."));
@@ -864,14 +941,14 @@ void EcuLoggerWindow::toggleRecording()
         logEvent(tr("Cannot access datalog directory."));
         QMessageBox::warning(this,tr("File log"),tr("Cannot access datalog directory."));return;
     }
-    const QString name=QStringLiteral("fastecu_logger_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";
+    const QString name=csvName();
     csv_.setFileName(QDir(datalogDirectory_).filePath(name));
     if(!csv_.open(QIODevice::WriteOnly|QIODevice::NewOnly|QIODevice::Text)){
         setStatus(tr("Cannot open CSV: %1").arg(csv_.fileName()));logEvent(statusText_);
         QMessageBox::warning(this,tr("File log"),csv_.errorString());return;
     }
     csvStream_.setDevice(&csv_);csvStream_.resetStatus();csvClock_.start();
-    csvStream_<<"Time (s)";const auto *d=definition();
+    csvStream_<<(absoluteTime_?"Time":"Time (s)");const auto *d=definition();
     for(int row:cycle_)csvStream_<<","<<csvQuoted(d->parameters[row].name+" ("+d->parameters[row].conversions[units_[row]].units+")");
     csvStream_<<"\n";csvStream_.flush();
     if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){
@@ -883,7 +960,7 @@ void EcuLoggerWindow::toggleRecording()
     }
     updateControls();
 }
-void EcuLoggerWindow::appendCsvRow(){csvStream_<<QString::number(csvClock_.elapsed()/1000.0,'f',3);const auto *d=definition();for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}csvStream_<<"\n";csvStream_.flush();if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){stopRecording(true);setStatus(tr("CSV write failed. Polling continues without file logging."));}}
+void EcuLoggerWindow::appendCsvRow(){csvStream_<<csvTime();const auto *d=definition();for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}csvStream_<<"\n";csvStream_.flush();if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){stopRecording(true);setStatus(tr("CSV write failed. Polling continues without file logging."));}}
 bool EcuLoggerWindow::stopRecording(bool writeFailed)
 {
     if(!recording())return true;
@@ -1005,4 +1082,55 @@ void EcuLoggerWindow::saveSessionChunk()
     setStatus((session_.failed()?tr("Partial session saved: %1"):tr("Session saved: %1")).arg(snapshotPath_));
     logEvent(session_.failed()?statusText_:tr("Save log file: %1").arg(snapshotPath_));
     emit LOG_I(statusText_,true,true);
+}
+
+bool EcuLoggerWindow::recoverSession(QString &error)
+{
+    logEvent(tr("SUBUDS lost dynamic DIDs. Rechecking ECU identity."));
+    Bytes r;
+    if(exchange({0x10,3},0x50,3,r,error)!=Reply::Positive||
+       exchange({0x22,0xf1,0x82},0x62,0xf1,r,error)!=Reply::Positive)return false;
+    if(subudsEcuId(r)!=ecuId_.toStdString()){error=tr("ECU changed during recovery.");return false;}
+    if(!configureSubuds(error))return false;
+    logEvent(tr("SUBUDS session restored."));
+    return true;
+}
+
+void EcuLoggerWindow::bindAdapters(QComboBox *ports,QPushButton *refresh)
+{
+    adapter_->setModel(ports->model());
+    adapter_->setCurrentIndex(ports->currentIndex());
+    connect(adapter_,QOverload<int>::of(&QComboBox::activated),ports,[ports](int i){
+        if(!ports->isEnabled()||i<0)return;
+        ports->setCurrentIndex(i);
+        emit ports->activated(i);
+    });
+    connect(refreshAdapter_,&QPushButton::clicked,refresh,&QPushButton::click);
+}
+
+void EcuLoggerWindow::updateStats(bool cycle)
+{
+    if(cycle)++cycles_;
+    const auto ms=statsClock_.elapsed();
+    if(cycle&&ms<500)return;
+    metrics_->setText(tr("%1 Hz | %2 ms/cycle | Errors: %3")
+        .arg(ms?cycles_*1000.0/ms:0,0,'f',1)
+        .arg(cycles_?double(ms)/cycles_:0,0,'f',1).arg(errors_));
+    if(ms>=500){cycles_=0;statsClock_.start();}
+}
+
+QString EcuLoggerWindow::csvName() const
+{
+    const auto stamp=QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz");
+    auto name=preferences_->value("csvPattern","fastecu_logger_{time}").toString().trimmed();
+    if(!name.contains("{time}"))name+="_{time}";
+    name.replace("{time}",stamp).replace("{ecu}",ecuId_).replace("{cal}",calId_).replace("{protocol}",definition()->id);
+    for(int i=0;i<name.size();++i)
+        if(!name.at(i).isLetterOrNumber()&&!QString("_-").contains(name.at(i)))name[i]='_';
+    return name+".csv";
+}
+
+QString EcuLoggerWindow::csvTime() const
+{
+    return absoluteTime_?QDateTime::currentDateTime().toString("HH:mm:ss.zzz"):QString::number(csvClock_.elapsed()/1000.0,'f',3);
 }

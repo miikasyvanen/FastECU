@@ -153,10 +153,33 @@ After the optional calibration lookup, Start enters the extended diagnostic sess
 ECU ID against the selected ecuparams. Only an exact match is used. Each
 successful setup clears all temporary dynamic DIDs (2C 03), defines logging
 DIDs and reads them in one 22 request per cycle. This changes temporary
-diagnostic state. There is no flash or memory write, security access, DTC
-clearing or learning-table operation. Stop drains the pending read, releases
-the interface and lets the diagnostic session time out. A negative response
-or malformed batch stops polling. Choose Retry or Stop.
+diagnostic state. A lost dynamic DID response (7F 22 31) triggers one
+session recovery with an ECU ID check and DID rebuild. Transport loss
+still requires Retry. SSM groups up to 16 addresses per A8 request.
+The live rate and cycle duration measure complete polling cycles.
+
+The logger shares adapter selection with the main window. Connect > Options
+controls the CSV filename ({time}, {protocol}, {ecu}, {cal}) and optional
+local time of day with milliseconds. Session export is separate.
+
+Diagnostics runs between cycles. Learning reads use exact SUBUDS learning
+mappings or available SSM parameters. Only enter SSM FLKC dimensions
+verified against the ROM. Leave them at zero to skip the matrix.
+DTC clearing requires explicit confirmation. SUBUDS requests all groups.
+SSM engine CAN uses OBD Mode 04 for emissions codes, which can also reset
+readiness monitors. K-Line clearing is unavailable. Verify on a bench
+before vehicle use. Automated tests use simulated responses only.
+
+## Definition checks
+
+RomRaider logger_METRIC_EN_v370.xml exposes 183 regular SSM parameters,
+104 switches and 202 ECU-specific parameters before vehicle filtering.
+120 entries exclude the ECU target and 12 more are skipped. OBD loads
+81 of 98 entries. DS2 and NCS are outside the logger scope.
+Jengacat subaru-dit-defs 889b5f1 loads FA20DIT, FA20 Early and FA24 Early
+SSM/OBD channel counts of 46/32, 46/30 and 45/32 respectively.
+SUBUDS SH725XX, RH850 and experimental MPC574XR load 79, 124 and 130
+channels respectively. Parsing does not establish hardware support.
 
 For a first bench check select one verified channel, compare values and units
 with a separate reference recording, then add a second channel, record CSV,

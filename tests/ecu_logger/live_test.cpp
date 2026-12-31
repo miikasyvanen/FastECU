@@ -7,6 +7,8 @@
 #include <QDialogButtonBox>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QSettings>
 #include <QSpinBox>
 #include <QListWidget>
 #include <QCheckBox>
@@ -51,6 +53,29 @@ int main(int argc,char **argv){
         assert(condition());
     };
     SerialPortActions adapter;
+    auto diagnostics=[&](EcuLoggerWindow &w,bool uds){
+        auto *output=w.findChild<QPlainTextEdit*>("diagnosticResults");
+        auto request=[&](QString label){
+            for(auto *a:w.findChildren<QAction*>())if(a->text()==label){assert(a->isEnabled());a->trigger();return;}
+            assert(false);
+        };
+        request("Read DTC");
+        wait([&]{return output->toPlainText().contains("P0335");});
+        assert(output->toPlainText().contains(uds?"confirmed":"temporary"));
+        request("Learning Table Values");
+        wait([&]{return output->toPlainText().contains(uds?"DAM":"Learning");});
+        const int before=adapter.clears;
+        for(auto answer:{QMessageBox::Cancel,QMessageBox::Yes}){
+            QTimer::singleShot(20,[answer]{
+                auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                assert(box);box->button(answer)->click();
+            });
+            request("Clear DTC...");
+            if(answer==QMessageBox::Cancel)assert(adapter.clears==before);
+        }
+        wait([&]{return output->toPlainText().contains("Clear acknowledged");});
+        assert(w.polling()&&adapter.clears==before+1);
+    };
     auto setup=[&](EcuLoggerWindow &w){
         w.setAcquireGuard([]{return QString();});
         w.setSource(xml,"iso15765","OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"));
@@ -137,7 +162,9 @@ int main(int argc,char **argv){
           <module id="ecu" tester="7A2" address="7AA"/></transport></transports>
           <ecuparams><ecuparam id="map" name="Pressure"><ecu id="92045C7007"><address>0x1234</address></ecu>
           <conversions><conversion units="kPa"/><conversion units="psi" expr="x*0.145"/></conversions>
-          </ecuparam></ecuparams></protocol></protocols></logger>)xml");
+          </ecuparam></ecuparams>
+          <learning damtype="uint8" damexpr="x/16"><learningecu ids="92045C7007" dam="0xf81100"/></learning>
+          <dtcodes><dtcode name="P0335" tmpaddr="0x000335"/></dtcodes></protocol></protocols></logger>)xml");
         sub.close();
         for(int pass=0;pass<2;++pass){
             EcuLoggerWindow w(&adapter);
@@ -165,6 +192,7 @@ int main(int argc,char **argv){
                 assert(text.contains("Logger type: SUBUDS / SH725XX"));
                 assert(text.contains("CAL ID: LF9B200U")&&text.contains("ECU ID: 92045C7007"));
                 assert(text.contains("CVN: 0123ABCD")&&text.contains("VIN: TESTABC1234567890"));
+                diagnostics(w,true);
                 button(w,"Start file log")->click();
                 wait([&]{return adapter.batches>=2;});
                 button(w,"End file log")->click();
@@ -194,7 +222,8 @@ int main(int argc,char **argv){
         QFile ssm(tmp.filePath("ssm.xml"));assert(ssm.open(QIODevice::WriteOnly));
         ssm.write(R"xml(<logger><protocols><protocol id="SSM">
           <transports><transport id="iso15765"><module id="ecu"/></transport></transports>
-          <parameters><parameter id="rpm" name="Speed"><address length="2">0x0E</address>
+          <dtcodes><dtcode name="P0335" tmpaddr="0x8e" memaddr="0xae" bit="0"/></dtcodes>
+          <parameters><parameter id="rpm" name="Learning"><address length="2">0x0E</address>
           <conversions><conversion units="rpm" expr="x/4"/></conversions>
           </parameter></parameters></protocol></protocols></logger>)xml");
         ssm.close();
@@ -206,6 +235,7 @@ int main(int argc,char **argv){
             button(w,"Start")->click();assert(w.polling());
             const auto text=console->toPlainText();
             assert(text.contains("ECU ID: 92045C7007")&&text.contains("CVN: 0123ABCD")&&text.contains("CAL ID: LF9B200U"));
+            if(!bad)diagnostics(w,false);
             if(bad){
                 assert(text.contains("VIN: not available")&&text.contains("Invalid VIN response"));
                 assert(!text.contains("TESTABC")&&!text.contains("54 45 53 54"));
@@ -279,7 +309,7 @@ int main(int argc,char **argv){
             EcuLoggerWindow w(&adapter);w.setAcquireGuard([]{return QString();});
             w.setSource(xml,"iso15765","OBD","Mock",profile.path(),cfg);
             auto *table=w.findChild<QTableWidget*>("loggerParameters");
-            auto *bar=w.findChild<QMenuBar*>();assert(bar&&bar->actions().size()==2);
+            auto *bar=w.findChild<QMenuBar*>();assert(bar&&bar->actions().size()==3);
             auto *recent=action(w,"Recent Logger Scheme")->menu();
             auto *autoconnect=action(w,"Auto connect on start");
             auto *write=action(w,"Auto write log on start");
@@ -342,6 +372,30 @@ int main(int argc,char **argv){
             action(w,"Exit")->trigger();assert(!w.isVisible());
         }
         std::cout<<"PASS scheme mapping, XML round trip, graph selection, recent files, options and automatic start\n";
+    }
+    {
+        QTemporaryDir temp;
+        QSettings prefs(temp.filePath("ecu_logger.ini"),QSettings::IniFormat);
+        prefs.setValue("csvPattern","run_{protocol}_{cal}_{time}");
+        prefs.setValue("absoluteTime",true);prefs.sync();
+        QComboBox ports;ports.addItems({"Mock","Backup"});
+        QPushButton refresh;
+        EcuLoggerWindow w(&adapter);w.bindAdapters(&ports,&refresh);
+        w.setAcquireGuard([]{return QString();});
+        w.setSource(xml,"iso15765","OBD","Mock",temp.path(),temp.filePath("logger.cfg"));
+        auto *combo=w.findChild<QComboBox*>("loggerAdapter");
+        assert(combo->count()==2);combo->activated(1);assert(ports.currentIndex()==1);
+        combo->activated(0);
+        button(w,"Start")->click();assert(!combo->isEnabled());
+        button(w,"Start file log")->click();
+        const int before=adapter.reads;wait([&]{return adapter.reads>=before+4;});
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        auto files=QDir(temp.path()).entryList({"run_OBD_LF9B200U_*.csv"});assert(files.size()==1);
+        QFile csv(temp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
+        ecu_logger::LogReader reader;
+        while(!csv.atEnd())assert(reader.read(csv.readLine().toStdString()));
+        assert(!reader.points.empty()&&combo->isEnabled());
+        std::cout<<"PASS diagnostics, confirmation, adapter selection, CSV pattern and absolute time\n";
     }
     {
         LoggerSession history;history.reset();

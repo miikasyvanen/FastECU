@@ -2333,6 +2333,7 @@ EcuLoggerWindow *MainWindow::show_ecu_logger()
     if (!ecuLoggerWindow)
     {
         ecuLoggerWindow = new EcuLoggerWindow(serial, this);
+        ecuLoggerWindow->bindAdapters(serial_port_list, refresh_serial_port_list);
         ecuLoggerWindow->setAcquireGuard([this] { return logger_acquire_blocker(); });
         connect(ecuLoggerWindow, &EcuLoggerWindow::stateChanged, this, &MainWindow::sync_logger_state);
         connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_I, syslogger, &SystemLogger::log_messages);
