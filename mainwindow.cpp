@@ -153,6 +153,9 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     configValues = fileActions->read_config_file(configValues);
     if (!configValues)
         exit(1);
+    // Expose the build version app-wide (QCoreApplication::applicationVersion)
+    // so components such as the ECU Logger debug log can identify the recording.
+    QCoreApplication::setApplicationVersion(configValues->software_version);
     appearance::setTablePalette(configValues->table_palette);
     appearance::applyTheme(configValues->theme);
 

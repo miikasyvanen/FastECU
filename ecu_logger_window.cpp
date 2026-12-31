@@ -16,6 +16,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
@@ -259,6 +260,19 @@ void EcuLoggerWindow::openDebugLog()
     const auto *d=definition();
     debugLog("debug",tr("FastECU ECU Logger | XML: %1 | protocol: %2 | transport: %3 | interface: %4")
         .arg(d?d->source:xml_).arg(d?d->id:QString()).arg(transport_).arg(port_));
+    // Build and definition identity for independent RAW -> CSV verification:
+    // the app version and a SHA-256 of the definition file pin exactly which
+    // software and which conversion table produced the recording.
+    const QString appVersion=QCoreApplication::applicationVersion();
+    QString xmlSha;
+    if(d&&!d->source.isEmpty()){
+        QFile f(d->source);
+        if(f.open(QIODevice::ReadOnly))
+            xmlSha=QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());
+    }
+    debugLog("debug",tr("FastECU version: %1 | definition XML SHA-256: %2")
+        .arg(appVersion.isEmpty()?tr("unknown"):appVersion)
+        .arg(xmlSha.isEmpty()?tr("unavailable"):xmlSha));
     logEvent(tr("Debug log: %1").arg(path));
 }
 
@@ -1112,9 +1126,15 @@ void EcuLoggerWindow::pollOne()
         if(bad)debugLog("convert",tr("%1 of %2 value(s) not computable this exchange; last: %3").arg(bad).arg(count).arg(error));
     }
     if(result==Reply::Positive)recovered_=false;
+    // Capture the exact raw bytes convertValue() consumed while the debug log
+    // is open (independent RAW -> CSV verification trail). A no-op when the log
+    // is closed, so acquisition performance is unaffected by default.
+    const bool captureRaw=debugLog_.isOpen()&&result!=Reply::Fault;
+    if(captureRaw&&int(verifyRaw_.size())<d->parameters.size())verifyRaw_.resize(d->parameters.size());
     if(result!=Reply::Fault)for(int i=0;i<count;++i){
         const int index=wire_[cursor_+i];
         if(!replies_.isEmpty())replies_[index]=result==Reply::Positive?(count>1?batch[i]:response):Bytes{};
+        if(captureRaw)verifyRaw_[index]=result==Reply::Positive?((d->subuds||count>1)?batch[i]:response):Bytes{};
         auto &sample=samples_[index];sample.valid=result==Reply::Positive&&computed[i];
         if(sample.valid){
             const auto value=values[i];
@@ -1185,7 +1205,7 @@ void EcuLoggerWindow::toggleRecording()
         debugLog("csv",tr("open failed: %1").arg(csv_.fileName()));
         QMessageBox::warning(this,tr("File log"),csv_.errorString());return;
     }
-    csvStream_.setDevice(&csv_);csvStream_.resetStatus();csvClock_.start();
+    csvStream_.setDevice(&csv_);csvStream_.resetStatus();csvClock_.start();csvRows_=0;
     csvStream_<<(absoluteTime_?"Time":"Time (s)");const auto *d=definition();
     for(int row:cycle_)csvStream_<<","<<csvQuoted(d->parameters[row].name+" ("+d->parameters[row].conversions[units_[row]].units+")");
     csvStream_<<"\n";csvStream_.flush();
@@ -1200,7 +1220,36 @@ void EcuLoggerWindow::toggleRecording()
     }
     updateControls();
 }
-void EcuLoggerWindow::appendCsvRow(){csvStream_<<csvTime();const auto *d=definition();for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}csvStream_<<"\n";csvStream_.flush();if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){stopRecording(true);setStatus(tr("CSV write failed. Polling continues without file logging."));}}
+void EcuLoggerWindow::appendCsvRow()
+{
+    const QString time=csvTime();
+    csvStream_<<time;
+    const auto *d=definition();
+    for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}
+    csvStream_<<"\n";csvStream_.flush();
+    if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){stopRecording(true);setStatus(tr("CSV write failed. Polling continues without file logging."));return;}
+    ++csvRows_;
+    if(debugLog_.isOpen())logCsvVerifyRow(d,time);
+}
+// Independent RAW -> CSV verification trail (CONTRIBUTION.md 7): one line per
+// recorded row listing, for every channel, the raw bytes the conversion
+// consumed, the conversion (expression or <address bit>), the unit and the
+// unrounded value, keyed by the CSV row number and cycle time. Calculated
+// channels are derived from other channels and carry no raw of their own.
+void EcuLoggerWindow::logCsvVerifyRow(const Definition *d,const QString &time)
+{
+    QString line=QStringLiteral("row %1 t=%2").arg(csvRows_).arg(time);
+    for(int row:cycle_){
+        const auto &p=d->parameters[row];const auto &c=p.conversions[units_[row]];
+        line+=QStringLiteral(" | ")+p.id;
+        if(p.calculated)line+=QStringLiteral(" calc");
+        else line+=QStringLiteral(" raw=")+QString::fromLatin1(array(verifyRaw_.value(row)).toHex(' ').toUpper())
+            +(p.bit>=0?QStringLiteral(" bit=")+QString::number(p.bit):QStringLiteral(" expr=")+c.expression);
+        line+=QStringLiteral(" units=")+c.units+QStringLiteral(" =")
+            +(samples_[row].valid?QString::number(samples_[row].value,'g',17):QStringLiteral("--"));
+    }
+    debugLog("csv",line);
+}
 bool EcuLoggerWindow::stopRecording(bool writeFailed)
 {
     if(!recording())return true;

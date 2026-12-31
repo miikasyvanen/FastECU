@@ -102,7 +102,7 @@ struct Definition{Vec<Parameter> parameters{Parameter{}};};
 struct EcuLoggerWindow{
     struct Sample{bool valid=true;double value=1500;};
     bool owned_=true,polling_=true,awaiting_=false,skipCsvCycle_=false;
-    int cursor_=0,controls=0,infos=0,warnings=0;
+    int cursor_=0,controls=0,infos=0,warnings=0,csvRows_=0;
     QFile csv_;QTextStream csvStream_;Clock csvClock_;QString datalogDirectory_="/profile/datalogs",statusText_="Reading data";
     Definition def;Vec<int> cycle_{0},units_{0};Vec<Sample> samples_{Sample{}};
     bool recording()const{return csv_.isOpen();}const Definition*definition()const{return &def;}
@@ -111,6 +111,8 @@ struct EcuLoggerWindow{
     QString events;
     void logEvent(const QString&s){events+=s;events+="|";}
     void debugLog(const QString&,const QString&){}
+    struct DebugLog{bool isOpen()const{return false;}}debugLog_;
+    void logCsvVerifyRow(const Definition*,const QString&){}
     bool absoluteTime_=false;
     QString csvName(){return QStringLiteral("fastecu_logger_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";}
     QString csvTime(){return QString::number(csvClock_.elapsed()/1000.0,'f',3);}

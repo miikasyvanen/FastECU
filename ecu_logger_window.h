@@ -86,6 +86,10 @@ private:
     ecu_logger::Bytes rx_;
     QVector<int> wire_;
     QVector<ecu_logger::Bytes> replies_;
+    // Exact raw bytes convertValue() consumed per row, captured only while the
+    // debug log is open, for the independent RAW -> CSV verification trail.
+    QVector<ecu_logger::Bytes> verifyRaw_;
+    int csvRows_=0;
     void planInputs();
     void filterCalculated();
     void calculateRows();
@@ -210,6 +214,7 @@ private:
     void pollOne();
     bool stopRecording(bool writeFailed=false);
     void appendCsvRow();
+    void logCsvVerifyRow(const ecu_logger::Definition *d,const QString &time);
     bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error,bool obdPair=false);
     Reply receiveStep(ecu_logger::Bytes &response,QString &error);
     ecu_logger::Bytes valueRequest(int row) const;
