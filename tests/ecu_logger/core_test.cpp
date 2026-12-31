@@ -215,7 +215,7 @@ int main() {
                 struct Failing : DebugLogSink {
                     bool open(const std::string&,bool){return false;}
                     bool write(const std::string&){return false;}
-                    void close(){}
+                    bool close(){return true;}
                 };
                 return static_cast<DebugLogSink*>(new Failing());
             };
@@ -255,6 +255,42 @@ int main() {
                 log5.close();
                 std::remove(p4.c_str());
                 for(int i=1;i<=3;++i)std::remove((p4+"."+std::to_string(i)).c_str());
+            }
+            // Review S04: the final flush result is checked and latched, the
+            // sink is owned exclusively (no copies; the destructor flushes).
+            static_assert(!std::is_copy_constructible<DebugLog>::value,"DebugLog must not be copyable");
+            static_assert(!std::is_copy_assignable<DebugLog>::value,"DebugLog must not be copy-assignable");
+            {
+                const std::string p6="ecu_logger_debuglog_flushfail.tmp";
+                struct FlushFailing : DebugLogSink {
+                    bool open(const std::string&,bool){return true;}
+                    bool write(const std::string&){return true;}
+                    bool close(){return false;}   // buffered records lost
+                };
+                DebugLog::Ops ops6;
+                ops6.createSink=[] { return static_cast<DebugLogSink*>(new FlushFailing()); };
+                DebugLog log6;
+                check(log6.open(p6,1000,3,ops6));
+                log6.write("buffered record");
+                check(!log6.failed());
+                check(!log6.close());          // flush failure reported
+                check(log6.failed());          // ... and latched for the UI
+                // A closed-again call stays honest and does not crash.
+                check(!log6.close()||log6.failed());
+                std::remove(p6.c_str());
+            }
+            {
+                // The destructor flushes what close() was not asked for.
+                const std::string p7="ecu_logger_debuglog_dtorflush.tmp";
+                {
+                    DebugLog log7;
+                    check(log7.open(p7,1000,3));
+                    log7.write("flushed by destructor");
+                }
+                std::ifstream in7(p7);
+                const std::string saved7((std::istreambuf_iterator<char>(in7)),std::istreambuf_iterator<char>());
+                check(saved7=="flushed by destructor\n");
+                std::remove(p7.c_str());
             }
         }
     }

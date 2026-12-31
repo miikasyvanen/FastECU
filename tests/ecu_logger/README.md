@@ -30,9 +30,11 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    the interface and resumes polling; data-stage faults never take this path.
    A known-but-different CAL ID, CVN or VIN on reconnect warns and continues;
    only a different ECU ID stops the reconnect by itself.
-   When the attempts are exhausted the logger releases the adapter itself
-   through the normal disconnect path and reports the release result; Start
-   (or Retry when the release failed) reconnects from a clean state. If the
+   Every terminal reconnect failure - exhausted attempts, a successful
+   re-initialization that answers with a different ECU ID, or an interface/
+   definition change - releases the adapter through the normal disconnect
+   path and reports the release result; Start (or Retry when the release
+   failed) reconnects from a clean state. If the
    driver cannot confirm release, FastECU blocks acquisition. Check the
    adapter and try again. A persistent driver error may require restarting
    FastECU.
@@ -155,7 +157,9 @@ setting is stored in log_viewer.ini.
 
 The Hz rate counts the data requests actually sent: one polling cycle may
 issue several, or batch several addresses into one. The ms/cycle field is the
-time of polling all selected parameters. The slow counter counts completed
+accumulated duration of the completed cycles in the window divided by their
+count - the time of polling all selected parameters, unaffected by a
+statistics reset in the middle of a cycle. The slow counter counts completed
 cycles longer than 100 ms, including the configured interval. Disconnect
 resets the current rate to zero and preserves counters until the next start.
 Timing fields use milliseconds with three decimals. TX includes request
@@ -170,13 +174,18 @@ alongside the CSV and TXT files. This separate file retains initialization,
 VIN payloads, the definition hash, and RAW samples beyond normal log rotation.
 The ring log and the RAW trace are independent files: a ring failure (write
 error, aborted rotation, full file) never stops a healthy trace and vice
-versa; ring data loss is reported once per file. Every rotated ring file
-re-emits the build/definition banner, including the session identity.
+versa; ring data loss is reported once per file, and closing or disabling the
+debug log considers each file separately. A final flush failure is reported.
+Every rotated ring file re-emits the build/definition banner, including the
+session identity; the definition XML hash is fixed when the file is loaded,
+so a file changed on disk later can never lend its hash to a recording.
 Capture stops below 64 MiB free - checked before the trace opens and every 64
 rows during a recording - to reserve space for CSV; the ring log and CSV
 recording are unaffected. Enabling the Debug log during an active session
-covers it from that point on; restart polling to capture the RAW trace from
-the beginning. Check free space and review vehicle identifiers before
+covers it from that point on; the detailed verification record arrives with
+the first CSV row written after RAW capture starts - with that cycle's RAW
+data, never an empty or stale snapshot - and restart polling captures the RAW
+trace from the beginning. Check free space and review vehicle identifiers before
 sharing. After updating from older builds,
 run qmake once to install the build-time Git revision rule. Subsequent builds
 refresh the revision automatically. Source archives can report unavailable.
@@ -184,8 +193,10 @@ refresh the revision automatically. Source archives can report unavailable.
 RAW rows follow completed polls, even when CSV recording is off. Row numbers
 span reconnects and CSV files in the window. While a CSV recording runs, every
 RAW row carries the exact stamp of its CSV row, so each recorded row maps
-unambiguously to its RAW data; otherwise time is relative to the session, as
-in Save full session. A CSV's detailed first row names its session_cycle.
+unambiguously to its RAW data; the session clock is appended (`st=`) whenever
+it differs, so the row still cross-references the Save full session timeline,
+and a cycle whose CSV row was skipped is marked (`nocsv`). Without a
+recording the time is relative to the session, as in Save full session. A CSV's detailed first row names its session_cycle.
 Columns include hidden inputs. Hex contains decoder input (including service
 and PID for OBD), with a dash for missing replies. Each recording TXT contains
 its own connection details and events. Full-session TXT includes all connections

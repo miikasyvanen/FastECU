@@ -133,7 +133,10 @@ assert 'captureSession(cycleStamp);' in poll and 'appendCsvRow(cycleStamp);' in 
 assert 'void EcuLoggerWindow::captureSession(const QString &csvStamp)' in window
 assert 'void EcuLoggerWindow::appendCsvRow(const QString &time)' in window
 odb=extract(window,'void EcuLoggerWindow::openDebugLog(')
-assert 'if(recording()&&trace_.isOpen())' in odb and 'logCsvVerifyRow(rd,csvTime());' in odb
+# Review S02: the anchor is armed at open (pendingVerify_) and emitted by
+# appendCsvRow with the first CSV row - never an immediate empty/stale record.
+assert 'pendingVerify_=recording()&&trace_.isOpen();' in odb
+assert 'logCsvVerifyRow(rd,csvTime());' not in odb
 # Review R14: the RAW trace keeps a named 64 MiB reserve, checked at open and
 # every 64 rows.
 assert 'constexpr qint64 traceMinFreeBytes=64*1024*1024;' in window
@@ -152,6 +155,47 @@ assert 'rotations()!=rotationsBefore' in dbg and 'logBuildBanner();' in dbg
 assert 'ringFailedReported_' in dbg and 'ringDroppedReported_' in dbg
 assert 'void EcuLoggerWindow::logBuildBanner()' in window
 assert 'Session: %1' in extract(window,'void EcuLoggerWindow::logBuildBanner(')
+# Review S01: every terminal reconnect failure - exhausted attempts, a
+# different ECU after successful init, an interface/definition change -
+# releases the adapter through the same path.
+assert 'const auto terminalFailure=[&](const QString &base){' in reconn
+assert reconn.count('terminalFailure(')>=3
+assert 'Auto-reconnect stopped: the interface or definition changed.' in reconn
+# Review S02: the detailed anchor is armed at trace open and rides the first
+# CSV row written after it - with that cycle's RAW data.
+assert 'pendingVerify_=recording()&&trace_.isOpen();' in odb
+assert 'const bool anchor=csvRows_==1||pendingVerify_;' in window
+assert 'void EcuLoggerWindow::captureSession(' in window
+# Review S03: both files are considered separately wherever the debug capture
+# is closed, reopened or fed.
+cdl=extract(window,'void EcuLoggerWindow::closeDebugLog(')
+assert '!debugLog_.isOpen()&&!trace_.isOpen()' in cdl
+assert 'if(!debugLog_.close())' in cdl
+assert '(debugLog_.isOpen()||trace_.isOpen())&&result!=Reply::Fault' in poll
+ssrc=extract(window,'void EcuLoggerWindow::setSource(')
+assert '(debugLog_.isOpen()||trace_.isOpen())&&(datalogDirectory_!=directory||!debugLogEnabled_)' in ssrc
+assert 'debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen())' in ssrc
+assert 'else if(!debugLogEnabled_&&(debugLog_.isOpen()||trace_.isOpen()))closeDebugLog();' in menusrc
+# Review S05: the banner cannot recurse, and the XML hash is fixed at load.
+assert '!bannerBuilding_' in dbg and 'bannerBuilding_=true;logBuildBanner();bannerBuilding_=false;' in dbg
+dsha=extract(window,'QString EcuLoggerWindow::definitionXmlSha() const')
+assert 'sourceShas_.value(d->source)' in dsha and 'QCryptographicHash' not in dsha
+assert 'sourceShas_.insert(file,xmlFileSha(file));' in ssrc
+# Review S07: the cycle number stays primary; both stamps when they differ;
+# cycles without a CSV row are marked.
+cs=extract(window,'void EcuLoggerWindow::captureSession(')
+assert 'st=' in cs and 'nocsv' in cs and 'recording()&&skipCsvCycle_' in cs
+# Review S08: ms/cycle uses the accumulated duration of completed cycles.
+assert 'statsCycleNs_+=elapsed;' in extract(window,'void EcuLoggerWindow::finishCycleTiming(')
+assert 'statsCycleNs_/1e6/cycles_' in window
+assert 'cycles_=reqs_=statsCycleNs_=0;' in window
+# Review S04: the debug log sink is owned exclusively and the final flush is
+# checked and latched.
+dbgsrc=(root/'ecu_logger_debuglog.h').read_text()
+assert 'std::unique_ptr<DebugLogSink> sink_;' in dbgsrc
+assert 'DebugLog(const DebugLog &) = delete;' in dbgsrc
+assert 'virtual bool close() = 0;' in dbgsrc
+assert 'if(!ok)failed_=true;' in dbgsrc
 inits=extract(window,'bool EcuLoggerWindow::initializeEcu(')
 assert 'd->subuds&&!reconnectEcuId_.isEmpty()&&ecuId_!=reconnectEcuId_' in inits
 assert inits.index('reconnectEcuId_')<inits.index('configureSubuds(error)')

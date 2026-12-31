@@ -42,7 +42,10 @@ methods+=''.join(extract(logger,name) for name in (
     'void EcuLoggerWindow::debugLog(',
     'void EcuLoggerWindow::logBuildBanner(',
     'void EcuLoggerWindow::openDebugLog(',
-    'void EcuLoggerWindow::traceRow('))
+    'void EcuLoggerWindow::traceRow(',
+    'void EcuLoggerWindow::closeDebugLog(',
+    'void EcuLoggerWindow::captureSession(',
+    'void EcuLoggerWindow::updateStats('))
 
 stub=r'''
 #include <cassert>
@@ -77,6 +80,7 @@ struct QByteArray:std::string{
     }
     QByteArray toUpper() const {QByteArray out;for(char c:*this)out+=(c>='a'&&c<='z'?static_cast<char>(c-32):c);return out;}
     std::string toStdString()const{return *this;}
+    static QByteArray number(double x,char f,int n){std::ostringstream o;if(f=='g')o<<std::defaultfloat;else o<<std::fixed;o<<std::setprecision(n)<<x;const std::string v=o.str();return QByteArray(v.data(),int(v.size()));}
 };
 struct QString:std::string{
     using std::string::string;
@@ -93,6 +97,12 @@ struct QString:std::string{
         return s;
     }
     QString arg(int v)const{return arg(QString(std::to_string(v)));}
+    QString arg(double v,int fieldWidth,char f,int precision)const{
+        (void)fieldWidth;
+        std::ostringstream o;if(f=='g')o<<std::defaultfloat;else o<<std::fixed;
+        o<<std::setprecision(precision)<<v;const std::string sv=o.str();
+        return arg(QString(sv.data(),int(sv.size())));
+    }
     QByteArray toUtf8()const{return QByteArray(begin(),end());}
     static QString fromStdString(const std::string&s){return QString(s);}
     static QString number(double x,char f,int n){std::ostringstream s;if(f=='g')s<<std::defaultfloat;else s<<std::fixed;s<<std::setprecision(n)<<x;return s.str();}
@@ -165,7 +175,7 @@ struct QTextStream{
     QTextStream&operator<<(const QString&s){assert(device&&device->opened);device->content+=s;return *this;}
 };
 struct QDateTime{static int n;static QDateTime currentDateTime(){return {};}QString toString(const char*)const{return "test_"+std::to_string(++n);}};int QDateTime::n=0;
-struct Clock{void start(){}int elapsed()const{return 1234;}};
+struct Clock{void start(){}bool isValid()const{return false;}qint64 restart(){return 0;}int elapsed()const{return 1234;}};
 struct QMessageBox{static int warnings;static void warning(void*,const QString&,const QString&){++warnings;}};int QMessageBox::warnings=0;
 static QString csvQuoted(const QString&s){return "\""+s+"\"";}
 static QString displayNumber(double x,int n){return QString::number(x,'f',n);}
@@ -189,7 +199,7 @@ struct MemSink:DebugLogSink{
     std::string path;
     bool open(const std::string&p,bool){path=p;memFiles[p].clear();return true;}
     bool write(const std::string&l){if(memSinkFailWrite)return false;memFiles[path]+=l+"\n";return true;}
-    void close(){}
+    bool close(){return true;}
 };
 static DebugLog::Ops debugLogQtOps(){
     DebugLog::Ops ops;
@@ -207,7 +217,13 @@ struct EcuLoggerWindow{
     int cursor_=0,controls=0,infos=0,warnings=0,csvRows_=0;
     QString xml_,transport_;bool debugLogEnabled_=true;
     bool ringFailedReported_=false;std::size_t ringDroppedReported_=0;
+    bool pendingVerify_=false,bannerBuilding_=false;
+    int cycles_=0,errors_=0,reqs_=0,slowCycles_=0;qint64 statsCycleNs_=0;Clock statsClock_;
+    int debugCycles_=0;Clock debugStatsClock_;void showStoppedRate(){}
     Vec<int> traceOrder_,wire_{0};
+    struct Session{bool saving()const{return false;}bool failed()const{return false;}
+        bool append(const QByteArray&,QByteArray*time){*time=QByteArray("45.678");return true;}}session_;
+    IdLabel saveSessionObj_,metricsObj_;IdLabel*saveSession_=nullptr;IdLabel*metrics_=nullptr;
     unsigned revision_=0;
     int autoReconnectAttempts_=0,autoReconnectMax_=3,schedules_=0,opens_=0;
     bool reconnectPending_=false,reconnectStabilizing_=false,recordingBeforeFault_=false;
@@ -219,7 +235,8 @@ struct EcuLoggerWindow{
     IdLabel identityLabelObj_;IdLabel*identityLabel_=nullptr;
     QFile csv_;QTextStream csvStream_;Clock csvClock_;QString datalogDirectory_="/profile/datalogs",statusText_="Reading data";
     Definition def;Vec<int> cycle_{0},units_{0};Vec<Sample> samples_{Sample{}};Vec<Bytes> verifyRaw_;
-    EcuLoggerWindow(){serial_=&serialObj_;identityLabel_=&identityLabelObj_;}
+    EcuLoggerWindow(){serial_=&serialObj_;identityLabel_=&identityLabelObj_;
+        saveSession_=&saveSessionObj_;metrics_=&metricsObj_;}
     bool recording()const{return csv_.isOpen();}const Definition*definition()const{return &def;}
     void updateControls(){++controls;}void setStatus(const QString&s){statusText_=s;}
     void LOG_I(const QString&,bool,bool){++infos;}void LOG_W(const QString&,bool,bool){++warnings;}
@@ -248,6 +265,7 @@ struct EcuLoggerWindow{
     void disconnectEcu(){owned_=false;connected_=false;fault_=false;polling_=false;reconnectPending_=false;reconnectStabilizing_=false;}
     void debugLog(const QString&category,const QString&message);
     void logBuildBanner();void openDebugLog();void traceRow(const QString&time);
+    void closeDebugLog();void captureSession(const QString&csvStamp);void updateStats(bool cycle);
 };
 '''
 cases=r'''
@@ -464,16 +482,102 @@ int main(){
   assert(w.events.find("RAW trace not started: less than 64 MiB free")!=std::string::npos);
   assert(w.debugLines().find("Session: ")!=std::string::npos);
  });
- test("Open debug log starts the trace and anchors a detailed row while recording (R14/R09)",[]{
+ test("Open debug log arms the detailed anchor; the first CSV row fires it (S02/R09/R14)",[]{
   EcuLoggerWindow w;
   w.toggleRecording();
+  // Stale values from a cycle before the trace opened - the anchor must not
+  // use them (review S02).
+  w.samples_[0].valid=true;w.samples_[0].value=999;
+  w.verifyRaw_.resize(1);w.verifyRaw_[0]={0x00};
   w.openDebugLog();
   assert(w.debugLog_.isOpen()&&w.trace_.isOpen()&&w.trace_.fileName().find(".trace")!=std::string::npos);
-  // The anchor detailed record ties the recording to its definition even
-  // though RAW capture started mid-session.
-  assert(w.debugLines().find("session_cycle=42")!=std::string::npos);
-  assert(w.debugLines().find("t=1.234")!=std::string::npos);
   assert(w.events.find("Debug log: ")!=std::string::npos);
+  // Review S02: no detailed record at open time - no RAW of the current cycle
+  // exists yet, and emitting one would capture empty RAW and stale samples.
+  assert(w.debugLines().find("session_cycle=")==std::string::npos);
+  // The cycle captured after the trace opened carries fresh RAW and value.
+  // (openDebugLog cleared the previous capture.)
+  w.verifyRaw_.resize(1);w.verifyRaw_[0]={0x41,0xc,0x1f,0x40};
+  w.samples_[0].value=1500;
+  // The first CSV row written after the trace opened carries the anchor.
+  w.appendCsvRow(w.csvTime());
+  assert(w.debugLines().find("session_cycle=42")!=std::string::npos);
+  assert(w.debugLines().find("row 1 t=1.234")!=std::string::npos);
+  assert(w.debugLines().find("raw=41 0C 1F 40")!=std::string::npos);
+  assert(w.debugLines().find("=1500")!=std::string::npos);
+  assert(w.debugLines().find("=999")==std::string::npos);
+  // It fires exactly once per trace.
+  w.appendCsvRow(w.csvTime());
+  assert(countOcc(w.debugLines(),"session_cycle=")==1);
+ });
+ // Review S03: the ring log and the RAW trace close independently.
+ test("closeDebugLog closes a trace-only capture, a ring and a no-op (S03)",[]{
+  EcuLoggerWindow w;
+  // A ring whose rotation failed closed itself; the healthy trace kept going.
+  assert(w.debugLog_.open("/log/s03a.log",16,2,debugLogQtOps()));
+  w.trace_.setFileName("/log/s03a.trace");assert(w.trace_.open(QIODevice::WriteOnly|QIODevice::NewOnly));
+  memRenameFail=true;
+  w.debugLog("poll","record-that-fills-the-tiny-ring");
+  assert(!w.debugLog_.isOpen()&&w.trace_.isOpen());
+  memRenameFail=false;
+  w.closeDebugLog();
+  assert(!w.trace_.isOpen()&&!w.debugLog_.isOpen());
+  // Ring-only state closes normally.
+  assert(w.debugLog_.open("/log/s03b.log",1024*1024,1,debugLogQtOps()));
+  w.closeDebugLog();
+  assert(!w.debugLog_.isOpen()&&w.debugLines().find("Debug capture stopped.")!=std::string::npos);
+  // Both closed: a no-op without events.
+  const size_t ev=w.events.size();
+  w.closeDebugLog();
+  assert(w.events.size()==ev);
+ });
+ // Review S05: the rotation banner must never recurse into its own emission.
+ test("The rotation banner cannot recurse into itself (S05)",[]{
+  EcuLoggerWindow w;w.def.source="/defs/s05.xml";
+  // A cap smaller than any banner line: every banner write would trigger
+  // another rotation. The re-entrancy guard bounds the chain; the loop ends.
+  assert(w.debugLog_.open("/log/s05.log",40,2,debugLogQtOps()));
+  w.debugLog("poll",QString(200,'x'));
+  assert(w.debugLog_.rotations()>=1&&w.debugLog_.rotations()<20);
+  assert(w.debugLog_.isOpen());
+  w.debugLog("poll","after");
+  assert(w.debugLog_.isOpen());
+ });
+ // Review S07: the cycle number stays primary; both stamps when they differ;
+ // cycles without a CSV row are marked.
+ test("Trace rows carry both stamps when they differ and mark skipped rows (S07/R09)",[]{
+  EcuLoggerWindow w;
+  assert(w.debugLog_.open("/log/s07.log",1024*1024,1,debugLogQtOps()));
+  w.trace_.setFileName("/log/s07.trace");assert(w.trace_.open(QIODevice::WriteOnly|QIODevice::NewOnly));
+  w.traceOrder_={0};w.verifyRaw_.resize(1);w.verifyRaw_[0]={0x41,0xc,0x1f,0x40};
+  w.cycle_={0};w.units_={0};w.samples_[0].valid=true;w.samples_[0].value=1500;
+  // Recording: CSV stamp 1.234 vs session clock 45.678 -> both stamps.
+  w.toggleRecording();
+  w.sessionCycle_=0;
+  w.captureSession("1.234");
+  assert(w.trace_.content.find("row 1 t=1.234 st=45.678 ")!=std::string::npos);
+  // A cycle whose CSV row was skipped is marked.
+  w.skipCsvCycle_=true;w.sessionCycle_=1;
+  w.captureSession("1.244");
+  assert(w.trace_.content.find("row 2 t=1.244 st=45.678 nocsv ")!=std::string::npos);
+  // Without a recording the session clock stamps the row alone.
+  w.toggleRecording();
+  w.skipCsvCycle_=false;w.sessionCycle_=2;
+  w.captureSession(QString());
+  assert(w.trace_.content.find("row 3 t=45.678 ")!=std::string::npos);
+ });
+ // Review S08: ms/cycle is the accumulated duration of completed cycles.
+ test("ms/cycle uses the accumulated duration of completed cycles (S08)",[]{
+  EcuLoggerWindow w;
+  // updateStats(true) counts the cycle it completes: seeded with 1 completed
+  // cycle of 3 ms total, this call makes it 2 cycles over 3 ms.
+  w.cycles_=1;w.reqs_=5;w.errors_=1;w.slowCycles_=0;w.statsCycleNs_=3000000;
+  w.updateStats(true);
+  // 5 requests over the 1234 ms stub window -> 4.1 Hz; 3 ms of cycle time
+  // over 2 cycles -> 1.5 ms/cycle (not the 617 ms the window length would
+  // suggest after a mid-window reset).
+  assert(w.metrics_->text.find("4.1 Hz | 1.5 ms/cycle | Errors: 1")!=std::string::npos);
+  assert(w.cycles_==0&&w.reqs_==0&&w.statsCycleNs_==0);
  });
  test("Trace disk check runs every 64 rows, not every row (R14)",[]{
   EcuLoggerWindow w;
