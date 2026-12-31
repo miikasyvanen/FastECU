@@ -13,99 +13,169 @@
 // (maxBackups == 0) or cannot be performed; write errors are latched in
 // failed() rather than going unnoticed.
 //
-// Note on Windows: the file name and the datalog directory are passed as a
-// narrow (UTF-8) string. Qt's QFile, used for the CSV recordings, is
-// Unicode-safe, but this narrow-character sink relies on the platform runtime
-// and may fail to open a datalog directory whose path contains non-ASCII
-// (e.g. Cyrillic) characters on Windows. That path needs a dedicated,
-// Windows-tested follow-up (wide-character open/rename/remove); it cannot be
-// verified from this environment.
+// Rotation checks every filesystem result (review P0-1): the current file is
+// truncated only after it has actually been moved to .1. If the move or a
+// backup shift fails, the original stays intact on disk, failed() latches the
+// error and the triggering record is dropped - a failed rotation never
+// destroys diagnostic data.
+//
+// File access goes through Ops/Sink so the caller controls the platform
+// behaviour (review P1-7, CONTRIBUTION.md 9: paths with spaces and Cyrillic).
+// The defaults use the narrow C++ runtime; the window injects QFile-backed
+// operations - existing cross-platform Qt facilities - because on Windows a
+// narrow path is encoded with the ANSI code page and non-ASCII (e.g.
+// Cyrillic) datalog directories would fail. Real Windows verification still
+// requires a run on Windows and is not claimed from this environment.
+#include <cerrno>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <string>
 
 namespace ecu_logger {
 
+// One writable log file. The sink owns the file handle; DebugLog deletes the
+// sink it created through Ops::createSink.
+class DebugLogSink {
+public:
+    virtual ~DebugLogSink() = default;
+    virtual bool open(const std::string &path, bool append) = 0;
+    // Writes exactly one line; the sink adds the terminating '\n'.
+    virtual bool write(const std::string &line) = 0;
+    virtual void close() = 0;
+};
+
+// Default sink: buffered std::ofstream (Qt-free, narrow paths).
+class StdFileSink : public DebugLogSink {
+public:
+    bool open(const std::string &path, bool append) override {
+        file_.open(path,std::ios::out|std::ios::binary|(append?std::ios::app:std::ios::trunc));
+        return file_.is_open();
+    }
+    bool write(const std::string &line) override {
+        file_<<line<<'\n';
+        return static_cast<bool>(file_);
+    }
+    void close() override {
+        if(file_.is_open())file_.flush();
+        file_.close();
+    }
+private:
+    std::ofstream file_;
+};
+
 class DebugLog {
 public:
-    static constexpr std::size_t defaultMaxBytes = 8u * 1024u * 1024u;
+    static constexpr std::size_t defaultMaxBytes = 8u*1024u*1024u;
     static constexpr int defaultMaxBackups = 3;
 
-    bool open(const std::string &path, std::size_t maxBytes = defaultMaxBytes,
-              int maxBackups = defaultMaxBackups) {
+    // Filesystem operations. rename returns 0 on success, 1 when the source
+    // is missing (normal while shifting backups, fewer files than slots) and
+    // -1 on any other error. remove is best effort: its failure only matters
+    // when a following rename reports it, and that rename result is
+    // authoritative (POSIX rename replaces the target, Windows fails on it -
+    // both are covered by checking the rename result).
+    struct Ops {
+        std::function<DebugLogSink*()> createSink;
+        std::function<int(const std::string &from,const std::string &to)> rename;
+        std::function<bool(const std::string &path)> remove;
+        Ops() {
+            createSink=[] { return static_cast<DebugLogSink*>(new StdFileSink()); };
+            rename=[](const std::string &from,const std::string &to) {
+                if(std::rename(from.c_str(),to.c_str())==0)return 0;
+                return errno==ENOENT?1:-1;
+            };
+            remove=[](const std::string &path) { return std::remove(path.c_str())==0; };
+        }
+    };
+
+    bool open(const std::string &path,std::size_t maxBytes=defaultMaxBytes,
+              int maxBackups=defaultMaxBackups,const Ops &ops=Ops()) {
         close();
-        if (maxBytes == 0 || maxBackups < 0) return false;
-        path_ = path;
-        maxBytes_ = maxBytes;
-        maxBackups_ = maxBackups;
-        bytes_ = 0;
-        dropped_ = 0;
-        rotations_ = 0;
-        failed_ = false;
-        stream_.open(path, std::ios::out | std::ios::trunc | std::ios::binary);
-        opened_ = stream_.is_open();
+        if(maxBytes==0||maxBackups<0)return false;
+        ops_=ops;
+        path_=path;
+        maxBytes_=maxBytes;
+        maxBackups_=maxBackups;
+        bytes_=0;
+        dropped_=0;
+        rotations_=0;
+        failed_=false;
+        sink_=ops_.createSink?ops_.createSink():nullptr;
+        opened_=sink_&&sink_->open(path_,false);
         return opened_;
     }
     void write(const std::string &line) {
-        if (!opened_) return;
+        if(!opened_)return;
         std::string flat;
-        if (line.find('\n') != std::string::npos) {
+        if(line.find('\n')!=std::string::npos) {
             // One line per record; embedded newlines would corrupt the layout.
             flat.reserve(line.size());
-            for (char c : line) flat.push_back(c == '\n' || c == '\r' ? ' ' : c);
+            for(char c:line)flat.push_back(c=='\n'||c=='\r'?' ':c);
         } else {
-            flat = line;
+            flat=line;
         }
-        if (bytes_ + flat.size() + 1 > maxBytes_) {
-            if (!rotate()) { ++dropped_; return; }
+        if(bytes_+flat.size()+1>maxBytes_) {
+            if(!rotate()){++dropped_;return;}
         }
-        stream_ << flat << '\n';
-        bytes_ += flat.size() + 1;
-        if (!stream_) failed_ = true;
+        if(!sink_->write(flat))failed_=true;
+        bytes_+=flat.size()+1;
     }
     void close() {
-        if (stream_.is_open()) stream_.flush();
-        stream_.close();
-        opened_ = false;
+        if(sink_) {
+            sink_->close();
+            delete sink_;
+            sink_=nullptr;
+        }
+        opened_=false;
     }
-    bool isOpen() const { return opened_; }
-    bool failed() const { return failed_; }
-    std::size_t dropped() const { return dropped_; }
-    std::size_t bytes() const { return bytes_; }
-    int rotations() const { return rotations_; }
-    const std::string &path() const { return path_; }
+    bool isOpen()const{return opened_;}
+    bool failed()const{return failed_;}
+    std::size_t dropped()const{return dropped_;}
+    std::size_t bytes()const{return bytes_;}
+    int rotations()const{return rotations_;}
+    const std::string &path()const{return path_;}
 
 private:
     // Shift the existing backups up one slot (the oldest falls off the end),
-    // move the full file to .1 and start a fresh one. Returns false when no
-    // rotation is possible, so the caller can count a dropped record.
+    // move the full file to .1 and start a fresh one. On any checked failure
+    // the current file is NOT reopened for truncating: the original stays
+    // intact, failed() latches the error and false is returned so write()
+    // drops the triggering record.
     bool rotate() {
-        if (maxBackups_ < 1) return false;
-        stream_.close();
-        for (int i = maxBackups_; i >= 2; --i) {
-            const std::string from = path_ + "." + std::to_string(i - 1);
-            const std::string to = path_ + "." + std::to_string(i);
-            std::remove(to.c_str());
-            std::rename(from.c_str(), to.c_str());
+        if(maxBackups_<1)return false;
+        close();
+        for(int i=maxBackups_;i>=2;--i) {
+            const std::string from=path_+"."+std::to_string(i-1);
+            const std::string to=path_+"."+std::to_string(i);
+            ops_.remove(to);
+            const int r=ops_.rename(from,to);
+            if(r!=0&&r!=1)return abortRotation();
         }
-        const std::string first = path_ + ".1";
-        std::remove(first.c_str());
-        const bool moved = std::rename(path_.c_str(), first.c_str()) == 0;
-        if (moved) ++rotations_;
-        stream_.open(path_, std::ios::out | std::ios::trunc | std::ios::binary);
-        opened_ = stream_.is_open();
-        if (opened_) bytes_ = 0;
-        else failed_ = true;
+        const std::string first=path_+".1";
+        ops_.remove(first);
+        if(ops_.rename(path_,first)!=0)return abortRotation();
+        ++rotations_;
+        sink_=ops_.createSink?ops_.createSink():nullptr;
+        opened_=sink_&&sink_->open(path_,false);
+        if(opened_)bytes_=0;
+        else failed_=true;
         return opened_;
     }
-    std::ofstream stream_;
-    bool opened_ = false;
-    bool failed_ = false;
-    std::size_t bytes_ = 0;
-    std::size_t dropped_ = 0;
-    std::size_t maxBytes_ = defaultMaxBytes;
-    int maxBackups_ = defaultMaxBackups;
-    int rotations_ = 0;
+    bool abortRotation() {
+        failed_=true;
+        opened_=false;
+        return false;
+    }
+    Ops ops_;
+    DebugLogSink *sink_=nullptr;
+    bool opened_=false;
+    bool failed_=false;
+    std::size_t bytes_=0;
+    std::size_t dropped_=0;
+    std::size_t maxBytes_=defaultMaxBytes;
+    int maxBackups_=defaultMaxBackups;
+    int rotations_=0;
     std::string path_;
 };
 

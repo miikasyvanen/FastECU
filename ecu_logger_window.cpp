@@ -50,6 +50,41 @@ QString profileGroup(const Definition &d){
 }
 QString csvQuoted(const QString &v) { return QString::fromStdString(csvCell(v.toStdString())); }
 QString displayNumber(double n,int decimals) { return QString::number(n,'f',decimals); }
+// Debug log file access through QFile: Qt's cross-platform Unicode-safe file
+// handling (CONTRIBUTION.md 9). The default narrow-runtime sink cannot open
+// Windows datalog paths with non-ASCII (e.g. Cyrillic) characters, where a
+// narrow path is encoded with the ANSI code page.
+class QFileSink : public DebugLogSink {
+public:
+    bool open(const std::string &path,bool append)override{
+        file_.close();
+        file_.setFileName(QString::fromStdString(path));
+        QIODevice::OpenMode mode=QIODevice::WriteOnly|QIODevice::Text;
+        mode|=append?QIODevice::Append:QIODevice::Truncate;
+        return file_.open(mode);
+    }
+    bool write(const std::string &line)override{
+        return file_.write(line.data(),static_cast<qint64>(line.size()))==static_cast<qint64>(line.size())
+            &&file_.write("\n",1)==1;
+    }
+    void close()override{if(file_.isOpen())file_.flush();file_.close();}
+private:
+    QFile file_;
+};
+// Ops wiring the debug log to Qt facilities: Unicode-safe open/write and
+// rename/remove for the rotation. rename reports 0/1/-1 (ok/missing/error)
+// like the default ops; QFile::exists decides the missing case.
+DebugLog::Ops debugLogQtOps(){
+    DebugLog::Ops ops;
+    ops.createSink=[] { return static_cast<DebugLogSink*>(new QFileSink()); };
+    ops.rename=[](const std::string &from,const std::string &to){
+        const QString f=QString::fromStdString(from),t=QString::fromStdString(to);
+        if(!QFile::exists(f))return 1;
+        return QFile::rename(f,t)?0:-1;
+    };
+    ops.remove=[](const std::string &path){return QFile::remove(QString::fromStdString(path));};
+    return ops;
+}
 }
 EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QDialog(parent,Qt::Window),serial_(serial) {
     setObjectName("EcuLoggerWindow");setWindowTitle(tr("ECU Logger"));setModal(false);resize(1050,650);
@@ -253,7 +288,7 @@ void EcuLoggerWindow::openDebugLog()
     }
     const QString path=QDir(datalogDirectory_).filePath(
         QStringLiteral("fastecu_debug_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+QStringLiteral(".log"));
-    if(!debugLog_.open(path.toStdString())){
+    if(!debugLog_.open(path.toStdString(),DebugLog::defaultMaxBytes,DebugLog::defaultMaxBackups,debugLogQtOps())){
         logEvent(tr("Cannot open debug log: %1").arg(path));
         return;
     }

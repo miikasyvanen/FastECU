@@ -164,6 +164,66 @@ int main() {
         const std::string last((std::istreambuf_iterator<char>(again)),std::istreambuf_iterator<char>());
         check(last=="01234567890123456789\n");
         for(const std::string &s:{path,path+".1",path+".2",path+".3"})std::remove(s.c_str());
+        // Review P0-1: a failed rotation must never destroy the original.
+        {
+            // The move of the current file to .1 fails: the original stays intact.
+            const std::string p1="ecu_logger_debuglog_movefail.tmp";
+            DebugLog log;
+            DebugLog::Ops bad;
+            bad.rename=[p1](const std::string &from,const std::string &){
+                return from==p1?-1:1;   // backup shift: missing (normal); main move: error
+            };
+            check(log.open(p1,30,3,bad));
+            log.write("01234567890123456789");
+            log.write("abcdefghijklmnopqrst");   // overflow -> rotation aborts
+            check(log.dropped()==1&&log.failed()&&log.rotations()==0&&!log.isOpen());
+            log.close();
+            std::ifstream in(p1);
+            const std::string kept((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+            check(kept=="01234567890123456789\n");   // not truncated
+            std::remove(p1.c_str());
+            // A backup-shift error (other than missing) also aborts before the
+            // current file is touched.
+            const std::string p2="ecu_logger_debuglog_shiftfail.tmp";
+            DebugLog log2;
+            DebugLog::Ops bad2;
+            bad2.rename=[](const std::string&,const std::string&){return -1;};
+            check(log2.open(p2,30,3,bad2));
+            log2.write("01234567890123456789");
+            log2.write("abcdefghijklmnopqrst");
+            check(log2.dropped()==1&&log2.failed()&&log2.rotations()==0);
+            log2.close();
+            std::ifstream in2(p2);
+            const std::string kept2((std::istreambuf_iterator<char>(in2)),std::istreambuf_iterator<char>());
+            check(kept2=="01234567890123456789\n");
+            std::remove(p2.c_str());
+            // The move succeeds but the fresh file cannot be opened: the data
+            // survives in .1 instead of being truncated away. The first sink
+            // (the initial open) works; every later one fails.
+            const std::string p3="ecu_logger_debuglog_reopenfail.tmp";
+            DebugLog log3;
+            DebugLog::Ops bad3;
+            int sinkCalls=0;
+            bad3.createSink=[&sinkCalls] {
+                ++sinkCalls;
+                if(sinkCalls==1)return static_cast<DebugLogSink*>(new StdFileSink());
+                struct Failing : DebugLogSink {
+                    bool open(const std::string&,bool){return false;}
+                    bool write(const std::string&){return false;}
+                    void close(){}
+                };
+                return static_cast<DebugLogSink*>(new Failing());
+            };
+            check(log3.open(p3,30,3,bad3));
+            log3.write("01234567890123456789");
+            log3.write("abcdefghijklmnopqrst");   // move OK, fresh open fails
+            check(log3.rotations()==1&&log3.dropped()==1&&log3.failed()&&!log3.isOpen());
+            log3.close();
+            std::ifstream in3(p3+".1");
+            const std::string saved((std::istreambuf_iterator<char>(in3)),std::istreambuf_iterator<char>());
+            check(saved=="01234567890123456789\n");
+            std::remove(p3.c_str());std::remove((p3+".1").c_str());
+        }
     }
     // Partial log recovery naming.
     {
