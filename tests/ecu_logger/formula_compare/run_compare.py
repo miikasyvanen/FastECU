@@ -115,6 +115,46 @@ def reference_contracts():
     }
 
 
+# Storage types the oracle (EcuParameterConvertorImpl.convert) decodes
+# faithfully: the Java switch reads capacities 1/2/4 with an unsigned mask for
+# "uint"-prefixed types and getFloat() for "float" only. Anything else
+# (uint24 -> capacity 3 reads 0, "float32" -> integer decode, unknown types
+# -> signed decode, empty storagetype -> signed decode) is not representable.
+ORACLE_TYPES = ("uint8", "uint16", "uint32", "int8", "int16", "int32", "float")
+
+
+def oracle_applicability(rec):
+    """Review tail-2: can the RomRaider oracle represent this record?
+
+    Returns (applicable, reason). A comparison only means something when both
+    engines decode the identical RAW bytes with identical semantics. Records
+    the oracle cannot represent faithfully - storage types it misreads, 24-bit
+    widths (it decodes them as 0), or non-SUBUDS rows carrying endian="little"
+    (FastECU applies the endian attribute only to SUBUDS, the oracle would
+    decode a different byte order) - have no oracle: they are reported as
+    ORACLE_NOT_APPLICABLE instead of compared, so a vacuous "match" can never
+    prop up the verdict and a documented engine difference is not flagged as a
+    MISMATCH.
+    """
+    if rec.get("kind") != "param":
+        return True, ""
+    if not rec.get("type_present"):
+        # No storagetype attribute: FastECU uses the unsigned fallback width
+        # and the oracle uses "uint8" with capacity-based masking - the same
+        # unsigned decode for fallback widths 1/2/4 (width 3 is caught below).
+        pass
+    else:
+        type_attr = rec.get("type_attr", "")
+        if type_attr not in ORACLE_TYPES:
+            return False, "the oracle cannot represent storage type '%s' faithfully" % type_attr
+        if rec.get("width") == 3:
+            return False, "the oracle decodes 24-bit storage as 0"
+        if not rec.get("subuds") and rec.get("endian_attr") == "little":
+            return False, ("FastECU applies the endian attribute only to SUBUDS; "
+                           "the oracle would decode a different byte order")
+    return True, ""
+
+
 def reference_value(rec, raw):
     """Independent expected value for a known parse-fail contract.
 
@@ -518,10 +558,32 @@ def selftest():
             if not (got_status == "OK" and math.isclose(got_value, expected, rel_tol=1e-12, abs_tol=1e-12)):
                 failures += 1
                 print(f"FAIL {recid} raw={raw}: expected reference {expected}, got {got_status} {got_value}")
+        # Review tail-2: oracle applicability is pure Python classification;
+        # check it without the Java or FastECU engines.
+        applicability_cases = [
+            ({"kind": "switch"}, True),
+            ({"kind": "param", "type_present": False}, True),
+            ({"kind": "param", "type_present": True, "type_attr": "uint16", "width": 2}, True),
+            ({"kind": "param", "type_present": True, "type_attr": "int8", "width": 1}, True),
+            ({"kind": "param", "type_present": True, "type_attr": "float", "width": 4}, True),
+            ({"kind": "param", "type_present": True, "type_attr": "uint16", "width": 2, "endian_attr": "little", "subuds": True}, True),
+            ({"kind": "param", "type_present": True, "type_attr": "uint24", "width": 3}, False),
+            ({"kind": "param", "type_present": True, "type_attr": "uint16", "width": 3}, False),
+            ({"kind": "param", "type_present": True, "type_attr": "float32", "width": 4}, False),
+            ({"kind": "param", "type_present": True, "type_attr": "bogus", "width": 0}, False),
+            ({"kind": "param", "type_present": True, "type_attr": "", "width": 2}, False),
+            ({"kind": "param", "type_present": True, "type_attr": "uint16", "width": 2, "endian_attr": "little"}, False),
+        ]
+        for rec, expected in applicability_cases:
+            got, reason = oracle_applicability(rec)
+            if got != expected:
+                failures += 1
+                print(f"FAIL applicability {rec}: expected {expected}, got {got} ({reason})")
         if failures:
             raise SystemExit(f"SELFTEST FAILURES: {failures}")
         print(f"PASS: formula_compare selftest ({len(SELFTEST)} fixtures + "
-              f"{len(ref_expect)} independent reference vectors, FastECU side)")
+              f"{len(ref_expect)} independent reference vectors + "
+              f"{len(applicability_cases)} oracle-applicability cases, FastECU side)")
 
 
 # ---------------------------------------------------------------------------
@@ -885,7 +947,8 @@ def main():
                   "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID", "FASTECU_DECODE_FAIL",
                   "FASTECU_EXPR_FAIL", "FASTECU_OTHER", "EXPR_FAIL_VS_ROMRAIDER_OK",
                   "BOTH_REJECT", "DERIVED_REJECT", "DERIVED_CYCLE",
-                  "REFERENCE_MATCH", "REFERENCE_MISMATCH", "REFERENCE_UNVERIFIED")
+                  "REFERENCE_MATCH", "REFERENCE_MISMATCH", "REFERENCE_UNVERIFIED",
+                  "ORACLE_NOT_APPLICABLE")
 
     def add(category, rec, vec, extra=None):
         categories[category] = categories.get(category, 0) + 1
@@ -907,6 +970,13 @@ def main():
             if rec["subuds"] and rec["endian_attr"] not in ("big", "little"):
                 cat = "FASTECU_ENDIAN_INVALID"
             add(cat, rec, "v0", {"fastecu": fe})
+            continue
+        # Review tail-2: records the oracle cannot represent faithfully are
+        # excluded from the numeric comparison instead of producing a vacuous
+        # match or a false mismatch.
+        applicable, reason = oracle_applicability(rec)
+        if not applicable:
+            add("ORACLE_NOT_APPLICABLE", rec, "v0", {"reason": reason})
             continue
         for vid, raw in rec["vecids"].items():
             fe_status, fe_value = fastecu.get((rec["recid"], vid), ("MISSING", 0.0))
@@ -1020,6 +1090,7 @@ def main():
         "REFERENCE_MATCH": "FastECU agrees with the independent Python reference value for this contract (review P1-8)",
         "REFERENCE_MISMATCH": "FastECU disagrees with the independent Python reference (unexpected)",
         "REFERENCE_UNVERIFIED": "JEP cannot parse this expression and no independent reference contract covers it",
+        "ORACLE_NOT_APPLICABLE": "the record is outside the oracle's faithful range (storage type the oracle misreads, 24-bit width, or a non-SUBUDS little-endian row that FastECU reads big-endian); excluded from the numeric comparison",
     }
     for cat in sorted(categories, key=lambda k: (-categories[k], k)):
         w(f"| {cat} | {categories[cat]} | {meanings.get(cat, '')} |")

@@ -78,6 +78,29 @@ conversions).
 | DERIVED_MISMATCH | calculated-channel expansion differs (fails the run) |
 | DERIVED_REJECT | expanded calculated formula divides by zero for the sampled dependency values |
 | DERIVED_CYCLE | circular/too deep calculated reference (not compared) |
+| ORACLE_NOT_APPLICABLE | record outside the oracle's faithful range (see below); excluded from the numeric comparison |
+
+## Oracle applicability (review tail-2)
+
+A comparison only means something when both engines decode the identical RAW
+bytes with identical semantics. `oracle_applicability()` classifies records the
+RomRaider oracle cannot represent faithfully and reports them as
+ORACLE_NOT_APPLICABLE instead of comparing them, so a vacuous "match" can never
+prop up the verdict and a documented engine difference is not flagged as a
+MISMATCH:
+
+* storage types the oracle misreads - anything outside `uint8/uint16/uint32/
+  int8/int16/int32/float` (`uint24` decodes capacity 3 as 0, `float32` takes
+  the integer branch, an unknown or empty `storagetype` is decoded signed);
+* 24-bit widths (the oracle decodes them as 0);
+* non-SUBUDS rows carrying `endian="little"` - FastECU applies the endian
+  attribute to SUBUDS only (`ecu_logger_definitions.h`), the oracle would
+  decode a different byte order.
+
+Records without a `storagetype` attribute stay comparable: FastECU uses the
+unsigned fallback width and the oracle uses "uint8" with capacity-based
+masking, the same unsigned decode for widths 1/2/4. The classification is pure
+Python; `--selftest` covers it with dedicated cases.
 
 ## Independent reference values for parse-fail contracts (review P1-8)
 
