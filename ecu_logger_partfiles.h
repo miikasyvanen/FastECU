@@ -98,8 +98,10 @@ inline bool sanitizePartialCsv(const std::string &raw, std::string &cleaned,
 
 // "dir/X.csv.part" -> "dir/X.csv"; "X.part" -> "X.csv"; case-insensitive.
 // An existing target never gets overwritten: the name becomes
-// "dir/X.recovered_<stamp>.csv". Returns an empty string when the path is
-// not a .csv.part file or carries no usable stem.
+// "dir/X.recovered_<stamp>.csv" and, when that is taken too (repeated
+// recovery within the same second), "dir/X.recovered_<stamp>.1.csv", ".2.csv",
+// ... (review R15). Returns an empty string when the path is not a .csv.part
+// file or carries no usable stem.
 inline std::string partialRecoveryName(const std::string &path, const std::string &stamp,
                                        const std::function<bool(const std::string &)> &exists) {
     const auto slash = path.find_last_of("/\\");
@@ -118,7 +120,11 @@ inline std::string partialRecoveryName(const std::string &path, const std::strin
     if (lowName.size() > 4 && lowName.compare(lowName.size() - 4, 4, ".csv") == 0)
         stem = name.substr(0, name.size() - 4);
     std::string target = dir + stem + ".csv";
-    if (exists(target)) target = dir + stem + ".recovered_" + stamp + ".csv";
+    if (exists(target)) {
+        target = dir + stem + ".recovered_" + stamp + ".csv";
+        for (int i = 1; exists(target); ++i)
+            target = dir + stem + ".recovered_" + stamp + "." + std::to_string(i) + ".csv";
+    }
     return target;
 }
 

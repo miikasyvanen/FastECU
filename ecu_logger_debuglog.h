@@ -13,6 +13,13 @@
 // (maxBackups == 0) or cannot be performed; write errors are latched in
 // failed() rather than going unnoticed.
 //
+// A single record larger than the whole cap is never dropped for its size:
+// the file is rotated first and the record is written to the fresh file, so
+// the cap may be exceeded by exactly that one record (rotation review tail:
+// losing diagnostics is worse than a bounded overshoot). With rotation
+// disabled such a record is dropped and counted like any other record that
+// cannot fit.
+//
 // Rotation checks every filesystem result (review P0-1): the current file is
 // truncated only after it has actually been moved to .1. If the move or a
 // backup shift fails, the original stays intact on disk, failed() latches the

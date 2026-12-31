@@ -435,7 +435,14 @@ void EcuLoggerWindow::editOptions()
     preferences_->setValue("absoluteTime",absolute->isChecked());
     preferences_->setValue("debugLog",debug->isChecked());
     debugLogEnabled_=debug->isChecked();
-    if(debugLogEnabled_&&!debugLog_.isOpen())openDebugLog();
+    if(debugLogEnabled_&&!debugLog_.isOpen()){
+        openDebugLog();
+        // Review R09: RAW capture starts now; an active session would only be
+        // covered from this point on, so say that a session restart completes
+        // the trail from the beginning.
+        if(polling_||recording())
+            logEvent(tr("Debug log enabled during an active session. Restart polling (Stop/Start) to capture the RAW trace from the beginning of the session."));
+    }
     else if(!debugLogEnabled_&&debugLog_.isOpen())closeDebugLog();
     preferences_->setValue("display/font",family->currentFont().family());
     preferences_->setValue("display/size",size->value());

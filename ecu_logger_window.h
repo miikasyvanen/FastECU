@@ -117,15 +117,23 @@ private:
     void showStoppedRate();
     void traceVin(const ecu_logger::Bytes &request,const ecu_logger::Bytes &response,const QString &error);
     void beginConsoleSession();
+    // Build/definition banner (XML, session identity, Git revision, version,
+    // XML SHA-256). Emitted when the debug log opens and re-emitted after
+    // every rotation so each rotated file stays self-describing.
+    void logBuildBanner();
     void beginConsoleRecording();
     QString consoleHeader_;
     int windowOffset_=0,sessionOffset_=0,recordOffset_=0;
     QString snapshotConsole_;
     qint64 sessionCycle_=0;
+    // Ring-log failure reporting latches (review R13): the RAW trace stays
+    // independent, but the user must learn when ring data is incomplete.
+    bool ringFailedReported_=false;
+    std::size_t ringDroppedReported_=0;
     QFile trace_;
     QVector<int> traceOrder_;
     void traceRow(const QString &time);
-    int cycles_=0,errors_=0,groupCount_=1,lastNrc_=0;
+    int cycles_=0,errors_=0,reqs_=0,groupCount_=1,lastNrc_=0;
     bool recovered_=false,absoluteTime_=false;
     int diagnostic_=0,flkcRows_=0,flkcCols_=0,flkcIndex_=-1;
     uint32_t flkcBase_=0;
@@ -185,7 +193,7 @@ private:
     void saveSessionChunk();
     void updateSessionControls();
     void beginSessionCycle(const QStringList &names);
-    void captureSession();
+    void captureSession(const QString &csvStamp);
     void startAutoRecording();
     void showEvent(QShowEvent *event) override;
     QTableWidget *parameters_;
@@ -248,12 +256,16 @@ private:
     void filterParameters();
     void pollOne();
     bool stopRecording(bool writeFailed=false);
-    void appendCsvRow();
+    void appendCsvRow(const QString &time);
     void logCsvVerifyRow(const ecu_logger::Definition *d,const QString &time);
     bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error,bool obdPair=false);
     Reply receiveStep(ecu_logger::Bytes &response,QString &error);
     ecu_logger::Bytes valueRequest(int row) const;
     int convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
+    // convertValue with an explicit conversion unit: the verification trail
+    // needs the value a calculated dependency actually references (row, unit
+    // pair), which may differ from the unit displayed for that channel.
+    int convertValueAt(int row,int unit,const ecu_logger::Bytes &response,double &value,QString &error) const;
     Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,bool obdPair=false);
     void updateAvailability();
     QString identityText(bool last=false) const;

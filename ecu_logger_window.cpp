@@ -42,6 +42,9 @@
 
 using namespace ecu_logger;
 namespace {
+// Review R14: keep this much free disk for the CSV; the RAW trace stops below
+// it (the ring log and CSV recording are unaffected).
+constexpr qint64 traceMinFreeBytes=64*1024*1024;
 Bytes bytes(const QByteArray &v) { return Bytes(v.begin(),v.end()); }
 QByteArray array(const Bytes &v) { return QByteArray(reinterpret_cast<const char*>(v.data()),static_cast<int>(v.size())); }
 QString keyPart(const QString &value){return QString::fromLatin1(value.toUtf8().toHex());}
@@ -287,11 +290,29 @@ void EcuLoggerWindow::logEvent(const QString &message)
 // to the car it came from during later analysis.
 void EcuLoggerWindow::debugLog(const QString &category,const QString &message)
 {
-    if(!debugLog_.isOpen())return;
+    // Review R13: the ring log and the RAW trace are independent files with
+    // independent error handling. A ring failure (write error, aborted
+    // rotation, full file) must never stop a healthy trace, and a trace
+    // failure must never stop the ring.
+    if(!debugLog_.isOpen()&&!trace_.isOpen())return;
     const auto line=(QStringLiteral("[")+QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
         +QStringLiteral("] ")+category+QStringLiteral(": ")+message).toUtf8();
-    if(category!="raw")debugLog_.write(line.toStdString());
-    // Keep initialization, the recording map and raw samples outside the ring.
+    if(debugLog_.isOpen()){
+        const int rotationsBefore=debugLog_.rotations();
+        // Keep initialization, the recording map and raw samples outside the ring.
+        if(category!="raw")debugLog_.write(line.toStdString());
+        // Review tail: re-emit the build/definition banner (including the
+        // session identity) so every rotated file stays self-describing.
+        if(debugLog_.rotations()!=rotationsBefore)logBuildBanner();
+        if(debugLog_.failed()&&!ringFailedReported_){
+            ringFailedReported_=true;
+            logEvent(tr("Debug log write failed. Diagnostic data is incomplete."));
+        }
+        if(debugLog_.dropped()>ringDroppedReported_){
+            ringDroppedReported_=debugLog_.dropped();
+            logEvent(tr("Debug log: %1 record(s) dropped (file full or rotation failed); diagnostic data is incomplete.").arg(debugLog_.dropped()));
+        }
+    }
     if(trace_.isOpen()&&category!="timing"&&category!="stats"){
         if(trace_.write(line)!=line.size()||trace_.write("\n",1)!=1||!trace_.flush()){
             trace_.close();
@@ -313,17 +334,38 @@ void EcuLoggerWindow::openDebugLog()
         logEvent(tr("Cannot open debug log: %1").arg(path));
         return;
     }
+    ringFailedReported_=false;ringDroppedReported_=0;
     trace_.setFileName(path+".trace");
     traceOrder_.clear();
     verifyRaw_.clear();
-    if(!trace_.open(QIODevice::WriteOnly|QIODevice::NewOnly))
+    // Review R14: reserve disk space for the CSV before starting the RAW
+    // trace. The ring log and CSV recording stay unaffected either way.
+    const auto freeBytes=QStorageInfo(QFileInfo(trace_.fileName()).absolutePath()).bytesAvailable();
+    if(freeBytes>=0&&freeBytes<traceMinFreeBytes)
+        logEvent(tr("RAW trace not started: less than %1 MiB free on disk; CSV recording is unaffected.").arg(traceMinFreeBytes/(1024*1024)));
+    else if(!trace_.open(QIODevice::WriteOnly|QIODevice::NewOnly))
         logEvent(tr("Cannot create RAW trace: %1").arg(trace_.errorString()));
+    logBuildBanner();
+    // Review R09: anchor the detailed verification record when RAW capture
+    // starts - including a Debug Log enabled during an active CSV recording,
+    // which would otherwise get no detailed row at all.
+    if(recording()&&trace_.isOpen()){
+        const auto *rd=definition();
+        if(rd)logCsvVerifyRow(rd,csvTime());
+    }
+    logEvent(tr("Debug log: %1").arg(path));
+}
+
+// Build and definition identity for independent RAW -> CSV verification: the
+// app version, the Git revision and a SHA-256 of the definition file pin
+// exactly which software and which conversion table produced the recording.
+// Re-emitted after every rotation so rotated files stay self-describing.
+void EcuLoggerWindow::logBuildBanner()
+{
     const auto *d=definition();
     debugLog("debug",tr("FastECU ECU Logger | XML: %1 | protocol: %2 | transport: %3 | interface: %4")
         .arg(d?d->source:xml_).arg(d?d->id:QString()).arg(transport_).arg(port_));
-    // Build and definition identity for independent RAW -> CSV verification:
-    // the app version and a SHA-256 of the definition file pin exactly which
-    // software and which conversion table produced the recording.
+    debugLog("debug",tr("Session: %1").arg(QString::fromStdString(debugLog_.path())));
 #ifdef FASTECU_BUILD_REVISION
     extern const char fastEcuBuildRevision[];
     debugLog("debug",QStringLiteral("Git commit: ")+QString::fromLatin1(fastEcuBuildRevision));
@@ -335,7 +377,6 @@ void EcuLoggerWindow::openDebugLog()
     debugLog("debug",tr("FastECU version: %1 | definition XML SHA-256: %2")
         .arg(appVersion.isEmpty()?tr("unknown"):appVersion)
         .arg(xmlSha.isEmpty()?tr("unavailable"):xmlSha));
-    logEvent(tr("Debug log: %1").arg(path));
 }
 
 QString EcuLoggerWindow::definitionXmlSha() const
@@ -634,9 +675,19 @@ Bytes EcuLoggerWindow::valueRequest(int row) const
 // whole exchange like a short or misaligned frame.
 int EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,QString &error) const
 {
+    return convertValueAt(row,units_[row],response,value,error);
+}
+// The verification trail needs the value a calculated dependency actually
+// references: the (row, unit) pair can differ from the unit displayed for
+// that channel (review R10). Same conversion path as convertValue, explicit
+// unit, with a bounds check because the trail walks arbitrary references.
+int EcuLoggerWindow::convertValueAt(int row,int unit,const Bytes &response,double &value,QString &error) const
+{
     const auto *d=definition();
     if(!d||row<0||row>=d->parameters.size())return 0;
-    const auto &p=d->parameters[row];const auto &c=p.conversions[units_[row]];
+    const auto &p=d->parameters[row];
+    if(unit<0||unit>=p.conversions.size())return 0;
+    const auto &c=p.conversions[unit];
     Bytes data;double raw=0;
     if(d->subuds)data=response;
     else if(!valueBytes(response,d->id=="OBD",unsigned(qMax(0,p.pid)),c.type.width,data)){
@@ -983,7 +1034,19 @@ void EcuLoggerWindow::attemptReconnect()
     reconnectPending_=false;
     if(!fault_||stopRequested_||closing_||busy_||awaiting_||polling_||!definition())return;
     if(autoReconnectAttempts_>=autoReconnectMax_){
-        setStatus(tr("Auto-reconnect failed after %1 attempts. Use the Connect menu to retry or Disconnect from ECU.").arg(autoReconnectMax_));
+        // Review R12: never end auto-reconnect with the interface still held
+        // by the logger and no working path forward. Release the adapter
+        // through the normal disconnect path; if that release fails, stay in
+        // Fault with Retry available and the explicit release-failure warning
+        // (disconnectEcu shows it). The state afterwards is consistent:
+        // released -> owned_=false, fault_=false, Start available;
+        // release failed -> owned_=true, fault_=true, Retry/Disconnect work.
+        const bool held=owned_;
+        if(held)disconnectEcu();
+        const QString note=!held?tr(" Use Connect to ECU to retry.")
+                        :!owned_?tr(" The interface was released. Use Connect to ECU to retry.")
+                                :tr(" The interface could not be released. Use Connect to ECU to retry or Disconnect from ECU.");
+        setStatus(tr("Auto-reconnect failed after %1 attempts.%2").arg(autoReconnectMax_).arg(note));
         logEvent(statusText_);
         debugLog("connect",statusText_);
         emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);
@@ -1031,20 +1094,21 @@ void EcuLoggerWindow::attemptReconnect()
             setStatus(tr("Auto-reconnect stopped: a different ECU responded (expected %1, got %2). Use the Connect menu to reconnect.").arg(reconnectEcuId_).arg(ecuId_.isEmpty()?tr("none"):ecuId_));
             logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
         }
-        // CAL ID, CVN and VIN are optional reads; a known-but-different value
-        // means a different ECU or calibration answered the handshake.
-        if(!reconnectCalId_.isEmpty()&&!calId_.isEmpty()&&calId_!=reconnectCalId_){
-            setStatus(tr("Auto-reconnect stopped: a different calibration responded (expected CAL %1, got %2). Use the Connect menu to reconnect.").arg(reconnectCalId_).arg(calId_));
-            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
-        }
-        if(!reconnectCvn_.isEmpty()&&!cvn_.isEmpty()&&cvn_!=reconnectCvn_){
-            setStatus(tr("Auto-reconnect stopped: the CVN changed (expected %1, got %2). Use the Connect menu to reconnect.").arg(reconnectCvn_).arg(cvn_));
-            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
-        }
-        if(!reconnectVin_.isEmpty()&&!vin_.isEmpty()&&vin_!=reconnectVin_){
-            setStatus(tr("Auto-reconnect stopped: a different vehicle responded (expected VIN %1, got %2). Use the Connect menu to reconnect.").arg(reconnectVin_).arg(vin_));
-            logEvent(statusText_);debugLog("connect",statusText_);updateControls();return;
-        }
+        // Review R11: CAL ID, CVN and VIN are informational on every market -
+        // a known-but-different value warns and continues; it never blocks
+        // the reconnect by itself. Only the ECU ID above (needed for safe
+        // address selection) stops the reconnect.
+        const auto identityChanged=[&](const QString &label,const QString &expected,const QString &actual){
+            if(!expected.isEmpty()&&!actual.isEmpty()&&actual!=expected){
+                const QString warning=tr("Auto-reconnect warning: the %1 changed (expected %2, got %3). Continuing; verify the vehicle identity.")
+                    .arg(label).arg(expected).arg(actual);
+                logEvent(warning);debugLog("connect",warning);
+                emit LOG_W(tr("ECU Logger: ")+warning,true,true);
+            }
+        };
+        identityChanged(tr("CAL ID"),reconnectCalId_,calId_);
+        identityChanged(tr("CVN"),reconnectCvn_,cvn_);
+        identityChanged(tr("VIN"),reconnectVin_,vin_);
         reconnectStabilizing_=true;reconnectStableCycles_=0;
         const QString info=tr("Reconnected | %1").arg(ecuId_.isEmpty()?tr("not available"):ecuId_);
         setStatus(info);logEvent(info);
@@ -1177,7 +1241,7 @@ void EcuLoggerWindow::startPolling()
     if(cycle_.isEmpty()){setStatus(tr("Select at least one parameter."));return;}
     planInputs();
     slowCycles_=0;txNs_=rxNs_=waitNs_=decodeNs_=uiNs_=0;cycleClock_.invalidate();
-    singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=0;cycleStartErrors_=0;statsClock_.start();updateStats(false);
+    singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=reqs_=0;cycleStartErrors_=0;statsClock_.start();updateStats(false);
     logStart();
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
@@ -1214,7 +1278,7 @@ void EcuLoggerWindow::pollOne()
         uiNs_+=requestStart-stageStart;
         const bool obd=d->id=="OBD";
         if(d->subuds){
-            if(!beginExchange(subudsPlan_.request,0x62,-1,error))result=Reply::Fault;
+            if(beginExchange(subudsPlan_.request,0x62,-1,error))++reqs_;else result=Reply::Fault;
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
@@ -1230,7 +1294,7 @@ void EcuLoggerWindow::pollOne()
                     request.insert(request.end(),next.begin()+2,next.end());++groupCount_;
                 }
             }
-            if(!beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))result=Reply::Fault;
+            if(beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))++reqs_;else result=Reply::Fault;
         }
         waitStartNs_=cycleClock_.nsecsElapsed();
         txNs_+=waitStartNs_-requestStart;
@@ -1282,7 +1346,11 @@ void EcuLoggerWindow::pollOne()
     }
     // Only a matched, individual reply can identify a bad channel safely.
     // Keep the CSV schema and the user's selection intact until reconnect.
-    const bool individual=!d->subuds&&count==1&&wire_.size()>1;
+    // Review F1: the last channel is excluded too - when wire_ empties,
+    // pollOne stops cleanly with an explicit message instead of erroring
+    // forever. An excluded channel is not a transport fault: no auto-reconnect
+    // is started for it.
+    const bool individual=!d->subuds&&count==1;
     bool exclude=individual&&result==Reply::Negative&&lastNrc_==0x31;
     std::vector<double> values(count);
     std::vector<char> computed(count,1);
@@ -1370,9 +1438,23 @@ void EcuLoggerWindow::pollOne()
             cycleStartErrors_=errors_;
         }
         const auto csvStart=cycleClock_.nsecsElapsed();
-        if(polling_)captureSession();
-        if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow();}
+        // Review R09: one stamp per completed cycle - the CSV row and its RAW
+        // trace row share it exactly.
+        const QString cycleStamp=recording()?csvTime():QString();
+        if(polling_)captureSession(cycleStamp);
+        if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow(cycleStamp);}
         if(polling_)finishCycleTiming(cycleClock_.nsecsElapsed()-csvStart);
+    }
+    // Review F1: every channel was excluded after invalid responses - stop
+    // cleanly (stopPolling finalizes the CSV and zeroes the rate) instead of
+    // idling. This is not a transport fault: no auto-reconnect is started and
+    // the user's selection stays intact for the next Start/Reconnect.
+    if(polling_&&wire_.isEmpty()){
+        stopPolling();
+        const QString message=tr("No readable parameters remain: every channel was excluded after invalid responses. Reconnect or adjust the selection.");
+        setStatus(message);logEvent(message);debugLog("poll",message);
+        updateControls();
+        return;
     }
     if(!polling_)setStatus(tr("Polling stopped."));
     updateControls();if(polling_)pollTimer_->start(d->subuds?subudsInterval_:10);
@@ -1426,9 +1508,8 @@ void EcuLoggerWindow::toggleRecording()
     }
     updateControls();
 }
-void EcuLoggerWindow::appendCsvRow()
+void EcuLoggerWindow::appendCsvRow(const QString &time)
 {
-    const QString time=csvTime();
     csvStream_<<time;
     const auto *d=definition();
     for(int row:cycle_){csvStream_<<",";if(samples_[row].valid)csvStream_<<displayNumber(samples_[row].value,d->parameters[row].conversions[units_[row]].decimals);}
@@ -1450,11 +1531,13 @@ void EcuLoggerWindow::appendCsvRow()
 void EcuLoggerWindow::traceRow(const QString &time)
 {
     if(!trace_.isOpen())return;
-    if(traceOrder_.isEmpty()||sessionCycle_%256==0){
+    // Review R14: check the disk reserve regularly during long recordings
+    // (every 64 rows and on the first row of each polling session).
+    if(traceOrder_.isEmpty()||sessionCycle_%64==0){
         const auto freeBytes=QStorageInfo(QFileInfo(trace_).absolutePath()).bytesAvailable();
-        if(freeBytes>=0&&freeBytes<64*1024*1024){
+        if(freeBytes>=0&&freeBytes<traceMinFreeBytes){
             trace_.close();
-            logEvent(tr("RAW trace stopped to reserve disk space for CSV. Less than 64 MiB free."));
+            logEvent(tr("RAW trace stopped to reserve disk space for CSV. Less than %1 MiB free.").arg(traceMinFreeBytes/(1024*1024)));
             return;
         }
     }
@@ -1476,19 +1559,29 @@ void EcuLoggerWindow::traceRow(const QString &time)
 void EcuLoggerWindow::logCsvVerifyRow(const Definition *d,const QString &time)
 {
     QString line=QStringLiteral("row %1 t=%2").arg(csvRows_).arg(time);
-    QSet<int> logged(cycle_.begin(),cycle_.end());
+    // Review R10: dependencies are identified by the (row, unit) pair - the
+    // same channel can feed a calculated formula through a different unit
+    // than the one displayed for it. Each dependency value is recomputed
+    // with the conversion actually referenced, never the displayed sample.
+    QSet<QPair<int,int>> logged;
+    for(int row:cycle_)logged.insert(qMakePair(row,units_[row]));
     std::function<void(int,int)> walk=[&](int row,int unit){
-        const auto &p=d->parameters[row];const auto &c=p.conversions[unit];
+        const auto &p=d->parameters[row];
+        if(unit<0||unit>=p.conversions.size()){line+=QStringLiteral(" | dep=")+p.id+QStringLiteral(" =--");return;}
+        const auto &c=p.conversions[unit];
         if(p.calculated){
             line+=QStringLiteral(" | dep=")+p.id+QStringLiteral(" calc");
             for(const auto &ref:c.inputs)
-                if(!logged.contains(ref.first)){logged.insert(ref.first);walk(ref.first,ref.second);}
+                if(!logged.contains(ref)){logged.insert(ref);walk(ref.first,ref.second);}
             return;
         }
-        line+=QStringLiteral(" | dep=")+p.id+QStringLiteral(" raw=")+QString::fromLatin1(array(verifyRaw_.value(row)).toHex(' ').toUpper())
+        const auto &raw=verifyRaw_.value(row);
+        double value=0;QString depError;
+        const int status=convertValueAt(row,unit,raw,value,depError);
+        line+=QStringLiteral(" | dep=")+p.id+QStringLiteral(" raw=")+QString::fromLatin1(array(raw).toHex(' ').toUpper())
             +(p.bit>=0?QStringLiteral(" bit=")+QString::number(p.bit):QStringLiteral(" expr=")+c.expression)
             +QStringLiteral(" units=")+c.units+QStringLiteral(" =")
-            +(samples_[row].valid?QString::number(samples_[row].value,'g',17):QStringLiteral("--"));
+            +(status==1?QString::number(value,'g',17):QStringLiteral("--"));
     };
     for(int row:cycle_){
         const auto &p=d->parameters[row];const auto &c=p.conversions[units_[row]];
@@ -1500,7 +1593,7 @@ void EcuLoggerWindow::logCsvVerifyRow(const Definition *d,const QString &time)
             +(samples_[row].valid?QString::number(samples_[row].value,'g',17):QStringLiteral("--"));
         if(p.calculated)
             for(const auto &ref:c.inputs)
-                if(!logged.contains(ref.first)){logged.insert(ref.first);walk(ref.first,ref.second);}
+                if(!logged.contains(ref)){logged.insert(ref);walk(ref.first,ref.second);}
     }
     debugLog("csv",line+QStringLiteral(" | session_cycle=")+QString::number(sessionCycle_));
 }
@@ -1661,7 +1754,7 @@ void EcuLoggerWindow::beginSessionCycle(const QStringList &names)
     session_.begin(keys,names);
 }
 
-void EcuLoggerWindow::captureSession()
+void EcuLoggerWindow::captureSession(const QString &csvStamp)
 {
     ++sessionCycle_;
     QByteArray values;
@@ -1674,7 +1767,15 @@ void EcuLoggerWindow::captureSession()
     QByteArray time;
     const bool failed=session_.failed();
     const bool written=session_.append(values,&time);
-    if(trace_.isOpen())traceRow(time.isEmpty()?QStringLiteral("-"):QString::fromLatin1(time));
+    // Review R09: while a CSV recording runs, every trace row carries the
+    // exact CSV row stamp, so each recorded row maps unambiguously to its
+    // RAW data by session cycle number and time. Without a recording the
+    // session clock stamps the row, matching "Save full session".
+    if(trace_.isOpen()){
+        const QString stamp=!csvStamp.isEmpty()?csvStamp
+            :(time.isEmpty()?QStringLiteral("-"):QString::fromLatin1(time));
+        traceRow(stamp);
+    }
     if(!failed&&!written){
         saveSession_->setText(tr("Save partial session"));
         setStatus(tr("Temporary storage failed. Session history is incomplete."));logEvent(statusText_);
@@ -1760,7 +1861,7 @@ void EcuLoggerWindow::finishCycleTiming(qint64 csvNs)
 
 void EcuLoggerWindow::showStoppedRate()
 {
-    metrics_->setText(tr("0.0 polls/s (0.0 Hz) | -- ms/cycle | Errors: %1 | >100 ms: %2")
+    metrics_->setText(tr("0.0 Hz | -- ms/cycle | Errors: %1 | >100 ms: %2")
         .arg(errors_).arg(slowCycles_));
 }
 
@@ -1785,10 +1886,14 @@ void EcuLoggerWindow::updateStats(bool cycle)
     }
     const auto ms=statsClock_.elapsed();
     if(cycle&&ms<500)return;
-    metrics_->setText(tr("%1 polls/s (%1 Hz) | %2 ms/cycle | Errors: %3 | >100 ms: %4")
-        .arg(ms?cycles_*1000.0/ms:0,0,'f',1)
+    // Review R16: Hz is the rate of the data requests actually sent (one poll
+    // cycle may issue several, or batch several addresses into one); ms/cycle
+    // stays the time of polling all selected parameters. Cycle completion is
+    // never presented as a request or diagnostic rate.
+    metrics_->setText(tr("%1 Hz | %2 ms/cycle | Errors: %3 | >100 ms: %4")
+        .arg(reqs_?reqs_*1000.0/ms:0,0,'f',1)
         .arg(cycles_?double(ms)/cycles_:0,0,'f',1).arg(errors_).arg(slowCycles_));
-    if(ms>=500){cycles_=0;statsClock_.start();}
+    if(ms>=500){cycles_=reqs_=0;statsClock_.start();}
 }
 
 QString EcuLoggerWindow::csvName() const
