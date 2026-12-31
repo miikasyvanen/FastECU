@@ -5,6 +5,7 @@
 #include <QWidget>
 #include <QStringList>
 #include <QMap>
+#include <QSet>
 
 class QCheckBox;
 class QComboBox;
@@ -19,6 +20,9 @@ public:
     explicit LoggerGraph(bool live,QWidget *parent=nullptr,QSettings *profile=nullptr);
     void reset(const QStringList &names,ecu_logger::History points={});
     void append(ecu_logger::LogPoint point);
+    void setLiveLayout(const QVector<QVector<int>> &groups,const QSet<int> &checked,
+                       const QMap<int,QPair<double,double>> &limits);
+    const QVector<int> &checkedChannels() const { return selected_; }
     const ecu_logger::History &points() const { return data_; }
 private:
     class Canvas;
@@ -31,7 +35,9 @@ private:
     QSpinBox *groupSize_=nullptr;
     QCheckBox *pause_=nullptr;
     QStringList names_,keys_;
-    QVector<int> selected_;
+    QVector<int> selected_,bandOffsets_;
+    QVector<QVector<int>> liveGroups_;
+    int maxTraces_=1;
     QMap<int,QPair<double,double>> limits_;
     ecu_logger::History data_,snapshot_;
     bool paused_=false,dirty_=false;

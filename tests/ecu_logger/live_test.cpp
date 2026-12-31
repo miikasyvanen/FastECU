@@ -2,6 +2,13 @@
 #include "fake/serial_port_actions.h"
 #include "ecu_logger_csv.h"
 #include <QApplication>
+#include <QAction>
+#include <QFileDialog>
+#include <QDialogButtonBox>
+#include <QMenu>
+#include <QMenuBar>
+#include <QSpinBox>
+#include <QListWidget>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -19,6 +26,7 @@
 
 int main(int argc,char **argv){
     if(qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))qputenv("QT_QPA_PLATFORM","offscreen");
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv);
     QTemporaryDir tmp;assert(tmp.isValid());
     const QString xml=tmp.filePath("test.xml");
@@ -231,6 +239,109 @@ int main(int argc,char **argv){
             }
         }
         std::cout<<"PASS distinct OBD files, missing and duplicate paths, saved profiles and selection\n";
+    }
+    {
+        using namespace ecu_logger;
+        Definition d;d.id="SSM";d.can=true;
+        Parameter p;p.id="P1";p.name="Speed";Conversion v;v.units="km/h";
+        p.conversions.append(v);d.parameters.append(p);
+        LoggerScheme empty,parsed;
+        auto xml=empty.serialize(d,{1},{0},{},false);
+        assert(parsed.parse(xml,d).isEmpty()&&parsed.matched.size()==1&&parsed.units.value("P1")=="km/h");
+        d.parameters[0].name="Battery";
+        assert(parsed.parse(xml,d).isEmpty()&&parsed.matched.isEmpty()&&parsed.missing.size()==1);
+        d.id="OBD";assert(!parsed.parse(xml,d).isEmpty());
+        assert(!parsed.parse("<logger/>",d).isEmpty());
+        assert(!parsed.parse("<!DOCTYPE logscheme><logscheme/>",d).isEmpty());
+    }
+    {
+        QTemporaryDir profile;assert(profile.isValid());
+        const auto vendor=profile.filePath("import.xml"),saved=profile.filePath("saved.xml");
+        QFile f(vendor);assert(f.open(QIODevice::WriteOnly));
+        f.write(R"xml(<logscheme><parameter><element name="Speed (OBD)" read_freq="1"/>
+          <element name="Boost" trashmin="-3"/><element name="Unknown"/></parameter>
+          <graph><element parameter1="boost|psi" parameter1min="0" parameter1max="100"/></graph>
+          <custom_dash><element class="4"/></custom_dash></logscheme>)xml");f.close();
+        auto action=[](QWidget &w,const QString &label)->QAction*{
+            for(auto *a:w.findChildren<QAction*>())if(a->text()==label)return a;
+            qFatal("Missing action %s",qPrintable(label));
+        };
+        auto choose=[](const QString &path){
+            QTimer::singleShot(40,[path]{
+                auto *d=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(d);
+                d->setDirectory(QFileInfo(path).absolutePath());d->selectFile(path);
+                d->findChild<QLineEdit*>("fileNameEdit")->setText(path);
+                QMetaObject::invokeMethod(d,"accept");
+            });
+        };
+        const auto cfg=profile.filePath("logger.cfg");
+        for(int pass=0;pass<2;++pass){
+            EcuLoggerWindow w(&adapter);w.setAcquireGuard([]{return QString();});
+            w.setSource(xml,"iso15765","OBD","Mock",profile.path(),cfg);
+            auto *table=w.findChild<QTableWidget*>("loggerParameters");
+            auto *bar=w.findChild<QMenuBar*>();assert(bar&&bar->actions().size()==2);
+            auto *recent=action(w,"Recent Logger Scheme")->menu();
+            auto *autoconnect=action(w,"Auto connect on start");
+            auto *write=action(w,"Auto write log on start");
+            auto *open=action(w,"Open Logger Scheme...");
+            auto *save=action(w,"Save Logger Scheme...");
+            auto *stop=action(w,"Disconnect from ECU");
+            const int opens=adapter.opens;
+            w.show();app.processEvents();
+            if(!pass){
+                assert(!autoconnect->isChecked()&&!write->isChecked()&&!adapter.open);
+                assert(!stop->isEnabled()&&open->isEnabled());
+                choose(vendor);
+                QTimer::singleShot(100,[]{
+                    auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d);
+                    auto *matches=d->findChild<QTableWidget*>();assert(matches&&matches->rowCount()==2);
+                    auto *pick=qobject_cast<QComboBox*>(matches->cellWidget(0,1));
+                    assert(pick&&pick->count()==2);pick->setCurrentIndex(1);
+                    d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply)->click();
+                });
+                open->trigger();
+                assert(table->item(0,0)->checkState()&&table->item(1,0)->checkState());
+                int map=table->item(0,1)->text()=="Pressure"?0:1;
+                qobject_cast<QComboBox*>(table->cellWidget(map,2))->setCurrentText("psi");
+                action(w,"Connect to ECU")->trigger();
+                assert(w.polling()&&stop->isEnabled()&&!open->isEnabled()&&!save->isEnabled());
+                auto *graph=w.findChild<QListWidget*>("graphChannels");
+                assert(graph->item(map)->checkState()&&!graph->item(1-map)->checkState());
+                stop->trigger();wait([&]{return !w.ownsTransport();});
+                choose(saved);save->trigger();
+                QFile result(saved);assert(result.open(QIODevice::ReadOnly));
+                const auto data=result.readAll();
+                assert(data.contains("custom_dash")&&data.contains("Unknown")&&data.contains("trashmin"));
+                assert(data.contains("fastecu_units=\"psi\"")&&data.contains("fastecu_id=\"map\""));
+                assert(recent->actions().first()->data()==saved);
+                button(w,"Unselect All")->click();
+                qobject_cast<QComboBox*>(table->cellWidget(map,2))->setCurrentText("kPa");
+                QTimer::singleShot(60,[]{
+                    auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d);
+                    d->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply)->click();
+                });
+                recent->actions().first()->trigger();
+                wait([&]{return table->item(map,0)->checkState()==Qt::Checked;});
+                assert(qobject_cast<QComboBox*>(table->cellWidget(map,2))->currentText()=="psi");
+                QTimer::singleShot(40,[]{
+                    auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d);
+                    d->findChild<QSpinBox*>("consoleSize")->setValue(17);
+                    d->findChild<QSpinBox*>("gaugeColumns")->setValue(2);d->accept();
+                });
+                action(w,"Options...")->trigger();
+                write->trigger();assert(w.findChild<QCheckBox*>("autoRecord")->isChecked());
+                autoconnect->trigger();
+            }else{
+                wait([&]{return w.polling()&&w.recording();});
+                assert(autoconnect->isChecked()&&write->isChecked()&&adapter.opens==opens+1);
+                assert(w.findChild<QPlainTextEdit*>("loggerConsole")->font().pointSize()==17);
+                assert(recent->actions().first()->data()==saved);
+                stop->trigger();wait([&]{return !w.ownsTransport();});
+                assert(!w.recording());autoconnect->trigger();
+            }
+            action(w,"Exit")->trigger();assert(!w.isVisible());
+        }
+        std::cout<<"PASS scheme mapping, XML round trip, graph selection, recent files, options and automatic start\n";
     }
     {
         LoggerSession history;history.reset();

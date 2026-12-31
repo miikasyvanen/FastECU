@@ -2,6 +2,7 @@
 #include "ecu_logger_graph.h"
 #include "ecu_log_viewer.h"
 #include <QTabWidget>
+#include <QAction>
 #include <QPlainTextEdit>
 #include <QFontDatabase>
 #include <QCheckBox>
@@ -113,7 +114,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     }});
     connect(filter_,&QLineEdit::textChanged,this,[this]{filterParameters();});
     connect(parameters_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item){if(rebuilding_||polling_||busy_||recording()||item->column()!=0)return;const int row=item->row();if(row<0||row>=available_.size()||!available_[row])return;selectionEdited_=true;selected_[row]=item->checkState()==Qt::Checked;saveSelection();rebuildGauges();updateControls();});
-    updateControls();
+    createMenus();updateControls();
 }
 const Definition *EcuLoggerWindow::definition() const {const int i=protocol_->currentIndex();return i>=0&&i<definitions_.size()?&definitions_[i]:nullptr;}
 void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,const QString &preferred,const QString &port,const QString &directory,const QString &profileFile,
@@ -127,6 +128,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         const QSignalBlocker block(autoRecord_),order(sort_);
         autoRecord_->setChecked(preferences_->value("autoRecord",false).toBool());
         sort_->setCurrentIndex(qBound(0,preferences_->value("sort",0).toInt(),2));
+        restoreOptions();refreshRecent();
     }
     if(port_!=port)++revision_;
     port_=port;datalogDirectory_=directory;profileFile_=profileFile;
@@ -285,6 +287,7 @@ void EcuLoggerWindow::sortParameters()
 }
 
 void EcuLoggerWindow::populateParameters() {
+    scheme_=LoggerScheme();setWindowTitle(tr("ECU Logger"));
     graph_->reset({});
     rebuilding_=true;selectionEdited_=false;parameters_->clearContents();parameters_->setRowCount(0);samples_.clear();available_.clear();selected_.clear();units_.clear();cycle_.clear();
     const auto *d=definition();
@@ -326,7 +329,30 @@ void EcuLoggerWindow::rebuildGauges() {
     while(auto *item=gauges_->takeAt(0)){delete item->widget();delete item;}
     for(auto &s:samples_)s.current=s.minLabel=s.maxLabel=nullptr;
     const auto *d=definition();if(!d)return;int n=0;
-    for(int i=0;i<selected_.size();++i)if(selected_[i]&&available_[i]){auto *card=new QFrame;card->setObjectName("loggerGauge");card->setFrameShape(QFrame::StyledPanel);card->setStyleSheet("QFrame#loggerGauge { background:#25282c; color:#f4f4f4; border:1px solid #444; } QFrame#loggerGauge QLabel {color:#f4f4f4;}");auto *l=new QVBoxLayout(card);const auto &p=d->parameters[i];const auto &v=p.conversions[units_[i]];auto *title=new QLabel(p.name+" ("+v.units+")",card);title->setTextFormat(Qt::PlainText);title->setWordWrap(true);title->setAlignment(Qt::AlignCenter);l->addWidget(title);auto *value=new QLabel("--",card);auto f=value->font();f.setPointSize(24);f.setBold(true);value->setFont(f);value->setAlignment(Qt::AlignCenter);l->addWidget(value);auto *extremes=new QHBoxLayout;auto *minLabel=new QLabel("Min: --",card),*maxLabel=new QLabel("Max: --",card);extremes->addWidget(minLabel);extremes->addStretch();extremes->addWidget(maxLabel);l->addLayout(extremes);card->setMinimumWidth(175);gauges_->addWidget(card,n/3,n%3);++n;samples_[i].current=value;samples_[i].minLabel=minLabel;samples_[i].maxLabel=maxLabel;refreshSample(i);}
+    for(int i=0;i<selected_.size();++i){
+        if(!selected_[i]||!available_[i])continue;
+        auto *card=new QFrame;
+        card->setObjectName("loggerGauge");
+        card->setFrameShape(QFrame::StyledPanel);
+        card->setStyleSheet("QFrame#loggerGauge { background:#25282c; color:#f4f4f4; border:1px solid #444; } QFrame#loggerGauge QLabel {color:#f4f4f4;}");
+        auto *l=new QVBoxLayout(card);
+        const auto &p=d->parameters[i];
+        const auto &v=p.conversions[units_[i]];
+        auto *title=new QLabel(p.name+" ("+v.units+")",card);
+        title->setTextFormat(Qt::PlainText);title->setWordWrap(true);title->setAlignment(Qt::AlignCenter);
+        l->addWidget(title);
+        auto *value=new QLabel("--",card);
+        auto f=font();f.setPointSize(gaugeSize_);f.setBold(true);
+        value->setFont(f);value->setAlignment(Qt::AlignCenter);l->addWidget(value);
+        auto *extremes=new QHBoxLayout;
+        auto *minLabel=new QLabel("Min: --",card),*maxLabel=new QLabel("Max: --",card);
+        extremes->addWidget(minLabel);extremes->addStretch();extremes->addWidget(maxLabel);
+        l->addLayout(extremes);card->setMinimumWidth(175);
+        minLabel->setVisible(showExtrema_);maxLabel->setVisible(showExtrema_);
+        gauges_->addWidget(card,n/gaugeColumns_,n%gaugeColumns_);++n;
+        samples_[i].current=value;samples_[i].minLabel=minLabel;samples_[i].maxLabel=maxLabel;
+        refreshSample(i);
+    }
 }
 void EcuLoggerWindow::refreshSample(int row){auto &s=samples_[row];if(!s.current)return;const auto *d=definition();if(!d)return;const auto &v=d->parameters[row].conversions[units_[row]];s.current->setText(s.valid?displayNumber(s.value,v.decimals):QStringLiteral("--"));s.minLabel->setText(tr("Min: %1").arg(s.seen?displayNumber(s.minimum,v.decimals):QStringLiteral("--")));s.maxLabel->setText(tr("Max: %1").arg(s.seen?displayNumber(s.maximum,v.decimals):QStringLiteral("--")));}
 void EcuLoggerWindow::resetData()
@@ -355,10 +381,9 @@ void EcuLoggerWindow::updateControls(){
     const bool retry=owned_&&fault_&&!awaiting_&&!stopRequested_;
     start_->setText(retry?tr("Retry"):tr("Start"));
     start_->setEnabled((!owned_||retry)&&!busy_&&definition()!=nullptr);
-    updateSessionControls();
     stop_->setEnabled(owned_&&!stopRequested_&&(!busy_||polling_||awaiting_));
     record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End file log"):tr("Start file log"));reset_->setEnabled(!samples_.isEmpty());
-    parameters_->setEnabled(!busy_&&!polling_&&!recording());emit stateChanged();
+    parameters_->setEnabled(!busy_&&!polling_&&!recording());updateSessionControls();emit stateChanged();
 }
 bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,bool obdPair)
 {
@@ -724,6 +749,9 @@ void EcuLoggerWindow::startGraph()
     }
     beginSessionCycle(names);
     graph_->reset(names);
+    const auto layout=scheme_.layout(*definition(),cycle_,units_);
+    if(layout.explicitChecks||!layout.groups.isEmpty())
+        graph_->setLiveLayout(layout.groups,layout.checked,layout.limits);
     graphClock_.start();
 }
 void EcuLoggerWindow::appendGraph()
@@ -886,7 +914,21 @@ void EcuLoggerWindow::reject()
 void EcuLoggerWindow::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
-    if(!event->spontaneous()&&!ownsTransport()&&!session_.hasData())session_.reset();
+    if(event->spontaneous()||ownsTransport()||session_.hasData())return;
+    session_.reset();
+    if(!autoConnect_->isChecked())return;
+    const auto revision=revision_;
+    QTimer::singleShot(0,this,[this,revision]{
+        if(!isVisible()||revision_!=revision||ownsTransport()||!autoConnect_->isChecked())return;
+        if(!definition()||port_.isEmpty()||!selected_.contains(1)){
+            setStatus(tr("Auto connect skipped. Select an interface, protocol and parameters."));return;
+        }
+        const auto last=preferences_->value("last/"+keyPart(transport_)).toString();
+        if(last.isEmpty()||last!=group()){
+            setStatus(tr("Auto connect skipped. The previous definition is unavailable. Check the protocol and start manually."));return;
+        }
+        start_->click();
+    });
 }
 
 void EcuLoggerWindow::updateSessionControls()
@@ -896,6 +938,7 @@ void EcuLoggerWindow::updateSessionControls()
     unselectAll_->setEnabled(editable);
     saveSession_->setEnabled(session_.hasData()&&!session_.saving());
     autoRecord_->setEnabled(!busy_&&!polling_);
+    updateMenus();
 }
 
 void EcuLoggerWindow::startAutoRecording()
@@ -941,7 +984,7 @@ void EcuLoggerWindow::saveSession()
         setStatus(tr("Cannot start session export. Check the datalog directory and disk space."));logEvent(statusText_);return;
     }
     saveSession_->setEnabled(false);
-    saveSession_->setText(tr("Saving…"));
+    saveSession_->setText(tr("Saving…"));updateMenus();
     saveSessionChunk();
 }
 

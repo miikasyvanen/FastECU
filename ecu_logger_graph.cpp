@@ -40,8 +40,7 @@ class LoggerGraph::Canvas : public QAbstractScrollArea {
     int lineHeight() const {return fontMetrics().height()+4;}
     int plotHeight() const {return qMax(1,viewport()->height()-lineHeight()-6);}
     int bands() const {
-        const int group=graph_->groupSize();
-        return (int(graph_->selected_.size())+group-1)/group;
+        return graph_->bandOffsets_.size();
     }
     double seconds(int x) const {
         return start_+span_*qBound(0.,double(x-8)/qMax(1,viewport()->width()-16),1.);
@@ -55,7 +54,7 @@ public:
     }
     void relayout(){
         const int count=bands();
-        const int traces=qMin(graph_->groupSize(),int(graph_->selected_.size()));
+        const int traces=graph_->maxTraces_;
         bandHeight_=qMax(150+(qMax(1,traces)-1)*lineHeight(),plotHeight()/qMax(1,count));
         verticalScrollBar()->setPageStep(plotHeight());
         verticalScrollBar()->setRange(0,qMax(0,count*bandHeight_-plotHeight()));
@@ -114,13 +113,13 @@ protected:
         const auto at=cursor_<0?last:qBound(first,nearest(data,seconds(cursor_)),last);
         const int w=area.width()-16,h=plotHeight(),offset=verticalScrollBar()->value();
         const auto x=[&](std::size_t i){return 8+w*(data[i].seconds-start_)/span_;};
-        const int group=graph_->groupSize();
         p.save();
         p.setClipRect(0,0,area.width(),h);
         for(int band=offset/bandHeight_;band<bands();++band){
             const int y=band*bandHeight_-offset;
             if(y>=h)break;
-            const int n=qMin(group,int(channels.size())-band*group);
+            const int start=graph_->bandOffsets_[band];
+            const int n=graph_->bandOffsets_.value(band+1,int(channels.size()))-start;
             const int top=y+n*lineHeight()+6,bottom=y+bandHeight_-10;
             p.setPen(QColor("#324254"));
             for(int j=0;j<=4;++j){
@@ -130,13 +129,13 @@ protected:
                 p.drawLine(gx,top,gx,bottom);
             }
             for(int j=0;j<n;++j){
-                const int c=channels[band*group+j];
+                const int c=channels[start+j];
                 ChannelStats stats;
                 for(auto i=first;i<=last;++i)stats.add(data[i].values[c]);
                 const bool fixed=graph_->limits_.contains(c);
                 const auto bounds=graph_->limits_.value(c,qMakePair(stats.low,stats.high));
                 const auto low=bounds.first,high=bounds.second;
-                p.setPen(paletteLines[(band*group+j)%10]);
+                p.setPen(paletteLines[(start+j)%10]);
                 const int row=y+j*lineHeight()+2;
                 const QString detail=stats.count?
                     tr("%1 %2 … %3  |  Avg %4").arg(fixed?tr("Y"):tr("Auto"),number(low),number(high),number(stats.mean)):tr("No data");
@@ -215,7 +214,7 @@ LoggerGraph::LoggerGraph(bool live,QWidget *parent,QSettings *profile):QWidget(p
         tools->addWidget(groupSize_);
         connect(groupSize_,QOverload<int>::of(&QSpinBox::valueChanged),this,[this](int value){
             if(profile_)profile_->setValue("graph/traces",value);
-            canvas_->resetView();
+            syncSelection(false);canvas_->resetView();
         });
     }
     auto *reset=new QPushButton(tr("Full range"),this);
@@ -337,6 +336,27 @@ void LoggerGraph::syncSelection(bool save)
         checked.append(keys_[c]);
     }
     if(save&&profile_&&!names_.isEmpty())profile_->setValue("graph/checked",checked);
+    bandOffsets_.clear();
+    maxTraces_=1;
+    if(liveGroups_.isEmpty()){
+        maxTraces_=qMin(groupSize(),int(selected_.size()));
+        for(int i=0;i<selected_.size();i+=groupSize())bandOffsets_.append(i);
+    }else{
+        const auto order=selected_;
+        QSet<int> remaining;
+        for(int col:order)remaining.insert(col);
+        selected_.clear();
+        for(const auto &group:liveGroups_){
+            const int offset=selected_.size();
+            for(int col:group)if(remaining.remove(col))selected_.append(col);
+            if(offset==selected_.size())continue;
+            bandOffsets_.append(offset);
+            maxTraces_=qMax(maxTraces_,int(selected_.size())-offset);
+        }
+        for(int col:order)if(remaining.contains(col)){
+            bandOffsets_.append(selected_.size());selected_.append(col);
+        }
+    }
     filter();
     canvas_->relayout();
 }
@@ -393,12 +413,25 @@ void LoggerGraph::fullRange()
     zoomFrom_=zoomTo_=0;canvas_->viewport()->update();
 }
 
+void LoggerGraph::setLiveLayout(const QVector<QVector<int>> &groups,const QSet<int> &checked,
+                                const QMap<int,QPair<double,double>> &limits)
+{
+    if(!pause_)return;
+    liveGroups_=groups;limits_=limits;
+    QSignalBlocker block(channels_);
+    for(int i=0;i<channels_->count();++i){
+        auto *item=channels_->item(i);
+        item->setCheckState(checked.contains(item->data(Qt::UserRole).toInt())?Qt::Checked:Qt::Unchecked);
+    }
+    syncSelection(false);
+}
+
 void LoggerGraph::reset(const QStringList &names,History points)
 {
     if(pause_)pause_->setChecked(false);
     data_=std::move(points);snapshot_.clear();
     QSignalBlocker block(channels_);
-    channels_->clear();names_=names;keys_.clear();limits_.clear();
+    liveGroups_.clear();channels_->clear();names_=names;keys_.clear();limits_.clear();
     if(search_)search_->clear();
     if(profile_){
         profile_->sync();

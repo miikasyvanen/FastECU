@@ -4,6 +4,7 @@
 #include "ecu_logger_definitions.h"
 #include "ecu_logger_subuds.h"
 #include "ecu_logger_session.h"
+#include "ecu_logger_scheme.h"
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QDateTime>
@@ -12,6 +13,8 @@
 #include <QVector>
 #include <functional>
 
+class QAction;
+class QMenu;
 class LoggerGraph;
 class SerialPortActions;
 class QComboBox;
@@ -86,6 +89,22 @@ private:
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
     QCheckBox *autoRecord_;
     QSettings *preferences_=nullptr;
+    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_;
+    QMenu *recent_;
+    ecu_logger::LoggerScheme scheme_;
+    int gaugeColumns_=3,gaugeSize_=24;
+    bool showExtrema_=true;
+    void createMenus();
+    void updateMenus();
+    void restoreOptions();
+    void editOptions();
+    void refreshRecent(const QString &path=QString());
+    void chooseScheme(bool save);
+    void openScheme(const QString &path);
+    void saveScheme(const QString &path);
+    bool reviewScheme(ecu_logger::LoggerScheme &candidate);
+    void schemeError(const QString &error);
+    void schemeSuccess(const QString &path,const QString &message);
     LoggerSession session_;
     QString snapshotPath_;
     QString group() const;

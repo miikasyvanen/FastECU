@@ -12,7 +12,8 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    paths are stored in `additional_logger_definition_files`. Existing single-file
    configurations work unchanged.
 2. Select the local adapter, ECU target and logging transport in the main window.
-   Ecu > Open logger (F3) opens or raises the window without acquiring the port.
+   Ecu > Open logger (F3) opens or raises the window. Automatic connection
+   is off by default.
    Select SSM, OBD or SUBUDS from the loaded XML and choose parameters and units.
 3. Start acquires the free local interface, initializes the ECU, filters the
    definitions and automatically starts reading. SSM CAN and SUBUDS request
@@ -103,6 +104,33 @@ For example, FA20DIT_Logger.xml, FA20_Early_Logger.xml and FA24_Early_Logger.xml
 provide six choices over ISO15765. Identical filenames show their paths.
 Select the file for your ECU. Polling uses one definition at a time. Channel
 IDs, units and selection remain scoped to each path, protocol and endpoint.
+
+## Logger menus and schemes
+
+Connect to ECU and Disconnect from ECU use the same guarded operations as
+Start and Stop. Auto connect on start runs once when opening the logger.
+It skips a missing interface, empty selection or unavailable previous profile.
+Disconnect before using Exit to close the logger. Options controls the logger
+font and point size, console size, gauge size and columns, and minimum/maximum
+visibility. Auto write log on start is synchronized with Auto record on Start.
+
+Use Logging > Open Logger Scheme while disconnected. Select the corresponding
+XML definition and protocol first. FastECU reads logscheme/parameter/element
+entries, including subaruEdit files. Check unmatched names in the mapping
+dialog. Choose a replacement or leave Skip, then Apply. Cancel leaves the
+current selection intact. A scheme never changes polling addresses or log
+directories. The ECU still determines which channels can be read.
+
+Save Logger Scheme writes the selection, units and any live plot selection
+to XML. Save a copy after mapping foreign names. Recent Logger Scheme keeps
+the last ten successful opens and saves. Clear history leaves files intact.
+FastECU uses additional fastecu_* attributes to identify mapped channels,
+units, protocol and endpoint. Other software may ignore these extensions.
+
+Time-based graph groups are imported for matched channels. Fixed Y limits
+require matching units. Vendor dashboard layouts, alarms, conversion rules,
+rates and unmatched entries are retained in the XML without executing them.
+The logger uses its own gauges, conversion definitions and polling interval.
 
 ## SUBUDS telemetry (experimental)
 

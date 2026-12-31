@@ -186,6 +186,7 @@ SOURCES += \
     ecu_log_grid.cpp \
     ecu_log_viewer.cpp \
     ecu_logger_graph.cpp \
+    ecu_logger_menus.cpp \
     ecu_logger_window.cpp \
     systemlogger.cpp \
     vehicle_select.cpp \
@@ -301,6 +302,7 @@ HEADERS += \
     ecu_logger_graph.h \
     ecu_logger_history.h \
     ecu_logger_session.h \
+    ecu_logger_scheme.h \
     ecu_logger_window.h \
     systemlogger.h \
     vehicle_select.h \
