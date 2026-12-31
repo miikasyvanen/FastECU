@@ -105,10 +105,10 @@ int main() {
         const std::string &recId = f[0], &vecId = f[1], &kind = f[2], &typePresent = f[3],
                           &typeAttr = f[4], &fallbackText = f[5], &subudsText = f[6],
                           &obdText = f[7], &endianAttr = f[8], &exprB64 = f[10], &rawHex = f[11];
-        // f[9] is the <address bit> attribute. FastECU production ignores it
-        // (documented BIT_ATTR_DIVERGENCE category), so the tool only parses it.
+        // f[9] is the <address bit> attribute. Production now applies the
+        // RomRaider single-bit test for 0 <= bit <= 31 (see bitTest in
+        // ecu_logger_core.h); this tool mirrors that exactly.
         const int bitAttr = std::strtol(f[9].c_str(), nullptr, 10);
-        (void)bitAttr;
         const int fallback = std::atoi(fallbackText.c_str());
         const bool subuds = subudsText == "1";
         const bool obd = obdText == "1";
@@ -138,6 +138,13 @@ int main() {
             if (st.width < 1 || st.width > 4 || (!obd && st.width != fallback)) {
                 // parseParameter: width<1 || width>4 || (!obd && width != addresses) -> continue.
                 status = "CONVERT_SKIPPED";
+            } else if (kind == "param" && ecu_logger::bitTest(raw, bitAttr, value)) {
+                // <address bit="N">: single-bit test on the raw bytes, formula
+                // ignored (RomRaider EcuParameterConvertorImpl.convert). Only
+                // param records carry an address bit here; switch records reuse
+                // the same field for their own bit, but production synthesizes
+                // "(x>>bit)&1" for them, so they decode/evaluate normally.
+                status = "OK";
             } else if (!ecu_logger::decode(raw, st, value)) {
                 status = "DECODE_FAIL";
             } else {

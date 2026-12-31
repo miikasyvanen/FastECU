@@ -24,6 +24,13 @@ int main() {
     for(auto e:{"", "x/0", "x<<32", "x>>-1", "x&&1", "x||1", "x**2", "x;exit()", "1..2", "x+", "(x", "x)", "1e", "0x", "0x100000000", "x&1.2", "2/0", "1e309", "foo(x)", "x<1"})invalid(e,1);
     invalid(std::string(300,'1'),1);invalid(std::string(40,'(')+"x"+std::string(40,')'),1);invalid("x&1",-1);invalid("x",std::numeric_limits<double>::infinity());
     double v=0;check(decode(Bytes{0x1f,0x40},storage("uint16",1),v)&&v==8000);check(decode(Bytes{0xff},storage("int8",1),v)&&v==-1);check(decode(Bytes{0xff,0xff},storage("int16",2),v)&&v==-1);check(decode(Bytes{0x80,0,0},storage("int24",3),v)&&v==-8388608);check(decode(Bytes{0xff,0xff,0xff,0xff},storage("uint32",4),v)&&v==4294967295.0);check(decode(Bytes{0x80,0,0,0},storage("int32",4),v)&&v==-2147483648.0);check(decode(Bytes{0x3f,0x80,0,0},storage("float",4),v)&&v==1);check(!decode(Bytes{0x7f,0x80,0,0},storage("float",4),v));check(!decode(Bytes{1},storage("uint16",2),v));check(!decode(Bytes{1},storage("unknown",1),v));check(decode(Bytes{1,2},storage("",2),v)&&v==258);
+    // <address bit="N">: single-bit test on the raw bytes read big-endian unsigned.
+    {double bv=-1;
+     check(bitTest(Bytes{0x80},7,bv)&&bv==1);check(bitTest(Bytes{0x7f},7,bv)&&bv==0);
+     check(bitTest(Bytes{0x01},0,bv)&&bv==1);check(bitTest(Bytes{0x00},0,bv)&&bv==0);
+     check(bitTest(Bytes{0x00,0x80},7,bv)&&bv==1);check(bitTest(Bytes{0x80,0,0,0},31,bv)&&bv==1);
+     check(bitTest(Bytes{0x7f,0xff,0xff,0xff},31,bv)&&bv==0);check(bitTest(Bytes{},7,bv)&&bv==0);
+     check(!bitTest(Bytes{0xff},-1,bv));check(!bitTest(Bytes{0xff},32,bv));check(!bitTest(Bytes{0xff},-8,bv));}
     check(ssmRequest({0xe,0xf})==Bytes({0xa8,0,0,0,0xe,0,0,0xf}));check(ssmRequest({}).empty());check(ssmRequest({0x1000000}).empty());check(ssmRequest({1,2,3,4,5}).empty());
     Bytes p;auto request=ssmFrame(0x10,0xf0,{0xa8,0,0,0,0xe});auto reply=ssmFrame(0xf0,0x10,{0xe8,0x19,0x00});Bytes stream{0,1};stream.insert(stream.end(),request.begin(),request.end());stream.insert(stream.end(),reply.begin(),reply.begin()+4);check(!ssmPayload(stream,0x10,0xf0,p));stream.insert(stream.end(),reply.begin()+4,reply.end());check(ssmPayload(stream,0x10,0xf0,p)&&p==Bytes({0xe8,0x19,0})&&stream.empty());reply.back()^=1;stream=reply;check(!ssmPayload(stream,0x10,0xf0,p));
     check(canPayload(canFrame(0x7e8,{0x41,0x0c,0x1f,0x40}),0x7e8,p)&&p==Bytes({0x41,0x0c,0x1f,0x40}));check(!canPayload(canFrame(0x7e9,{0x41,0x0c,0x1f,0x40}),0x7e8,p));check(!canPayload(Bytes{0,0,7,0xe8},0x7e8,p));

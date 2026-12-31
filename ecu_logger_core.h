@@ -93,6 +93,18 @@ private:
     }
 };
 inline bool evaluate(const std::string &expr, double x, double &out) { return Expression(expr,x).evaluate(out); }
+// <address bit="N"> (logger.dtd, RomRaider EcuParameterConvertorImpl.convert):
+// the value is a single-bit test on the raw bytes read big-endian unsigned,
+// ignoring the conversion formula and the storage type. Applies only for
+// 0 <= bit <= 31; returns false otherwise so the caller falls back to the
+// normal decode/evaluate path.
+inline bool bitTest(const Bytes &bytes, int bit, double &out) {
+    if (bit < 0 || bit > 31) return false;
+    std::uint32_t u = 0;
+    for (std::uint8_t b : bytes) u = (u << 8) | b;
+    out = (u & (1u << bit)) ? 1.0 : 0.0;
+    return true;
+}
 
 struct Storage { int width=0; bool signedValue=false; bool floatValue=false; bool littleEndian=false; };
 inline Storage storage(const std::string &s, int fallback) {

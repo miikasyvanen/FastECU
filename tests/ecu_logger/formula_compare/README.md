@@ -62,7 +62,6 @@ conversions).
 |---|---|
 | MATCH | identical value on identical RAW data |
 | MISMATCH | both engines computed different numbers (unexpected; fails the run) |
-| BIT_ATTR_DIVERGENCE | `<address bit="N">`: RomRaider extracts the bit (0/1, formula ignored), FastECU currently ignores the attribute and decodes the full value |
 | FASTECU_EXPR_REJECTED | FastECU load-time acceptance rejects the expression (conversion not loaded) |
 | FASTECU_CONVERT_SKIPPED | production `parseParameter` width/endian rules skip the conversion |
 | FASTECU_ENDIAN_INVALID | SUBUDS conversion with an endian value FastECU rejects |

@@ -555,6 +555,9 @@ int EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,QS
     else if(!valueBytes(response,d->id=="OBD",unsigned(qMax(0,p.pid)),c.type.width,data)){
         error=tr("Invalid length for %1.").arg(p.name);return 0;
     }
+    // <address bit="N">: a single-bit test on the raw bytes (RomRaider),
+    // ignoring the formula and storage type. p.bit<0 falls through.
+    if(bitTest(data,p.bit,value))return 1;
     if(!decode(data,c.type,raw)){
         error=tr("Invalid storage type for %1.").arg(p.name);return -1;
     }
@@ -974,8 +977,10 @@ void EcuLoggerWindow::calculateRows()
         const auto &c=rows[row].conversions[unit];
         if(!rows[row].calculated){
             Bytes data;double raw;
-            return valueBytes(replies_[row],false,0,c.type.width,data)&&decode(data,c.type,raw)&&
-                evaluate(c.expression.toStdString(),raw,value);
+            if(!valueBytes(replies_[row],false,0,c.type.width,data))return false;
+            // <address bit="N"> inputs contribute the single-bit test, not the formula.
+            if(bitTest(data,rows[row].bit,value))return true;
+            return decode(data,c.type,raw)&&evaluate(c.expression.toStdString(),raw,value);
         }
         QString expr=c.fragments.first();
         for(int i=0;i<c.inputs.size();++i){

@@ -149,7 +149,8 @@ def parse_addresses(element, owner, subuds):
     """Mirror of the production address/length resolution.
 
     Returns (total_bytes, bit, ok). bit mirrors the RomRaider handler: the
-    last <address> element decides (FastECU itself ignores the attribute).
+    last <address> element decides. Production parseParameter now reads the same
+    attribute (Parameter::bit) and applies the single-bit test.
     """
     addrs = (owner if owner is not None else element).findall("address")
     if not addrs:
@@ -428,7 +429,8 @@ SELFTEST = [
     ("x", True, "uint24", 3, 0, 0, "big", -1, "010203", "OK", 66051.0),
     ("x", True, "float", 4, 1, 0, "little", -1, "0000803f", "OK", 1.0),
     ("x", True, "uint16", 2, 1, 0, "little", -1, "e803", "OK", 1000.0),
-    ("x", True, "uint8", 1, 0, 0, "big", 3, "08", "OK", 8.0),  # bit ignored by FastECU
+    ("x", True, "uint8", 1, 0, 0, "big", 3, "08", "OK", 1.0),  # <address bit=3>: 0x08&8 -> 1 (RomRaider)
+    ("x", True, "uint8", 1, 0, 0, "big", 3, "07", "OK", 0.0),  # bit 3 clear in 0x07 -> 0
     ("(x>>6)&1", True, "uint8", 1, 0, 0, "big", -1, "c0", "OK", 1.0),
 ]
 
@@ -820,7 +822,7 @@ def main():
     categories = {}
     details = {}
     kind_counts = {}
-    REPORTABLE = ("MISMATCH", "DERIVED_MISMATCH", "BIT_ATTR_DIVERGENCE", "ROMRAIDER_PARSE_FAIL",
+    REPORTABLE = ("MISMATCH", "DERIVED_MISMATCH", "ROMRAIDER_PARSE_FAIL",
                   "ROMRAIDER_NAN_ZERO", "ROMRAIDER_ERROR", "FASTECU_EXPR_REJECTED",
                   "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID", "FASTECU_DECODE_FAIL",
                   "FASTECU_EXPR_FAIL", "FASTECU_OTHER", "EXPR_FAIL_VS_ROMRAIDER_OK",
@@ -851,13 +853,14 @@ def main():
             fe_status, fe_value = fastecu.get((rec["recid"], vid), ("MISSING", 0.0))
             rr_status, rr_value = romraider.get((rec["recid"], vid), ("MISSING", 0.0))
             fe_ok, rr_ok = fe_status == "OK", rr_status == "OK"
-            if rec.get("addr_bit", -1) >= 0:
-                cat = "BIT_ATTR_DIVERGENCE"
-                add(cat, rec, vid, {"fastecu": fe_value, "romraider": rr_value,
-                                    "fastecu_status": fe_status, "romraider_status": rr_status})
-            elif fe_ok and rr_ok:
+            # Records with <address bit="N"> are no longer set aside: production
+            # now applies the same single-bit test as RomRaider, so they are
+            # checked for real numeric agreement like every other conversion. A
+            # divergence here is a genuine MISMATCH and fails the verdict.
+            if fe_ok and rr_ok:
                 cat = "MATCH" if close(fe_value, rr_value) else "MISMATCH"
-                add(cat, rec, vid, {"fastecu": fe_value, "romraider": rr_value})
+                add(cat, rec, vid, {"fastecu": fe_value, "romraider": rr_value,
+                                    "bit": rec.get("addr_bit", -1)})
             elif fe_ok and not rr_ok:
                 cat = {"ROMRAIDER_PARSE_FAIL": "ROMRAIDER_PARSE_FAIL",
                        "ROMRAIDER_NAN_ZERO": "ROMRAIDER_NAN_ZERO"}.get(rr_status, "ROMRAIDER_ERROR")
@@ -930,7 +933,6 @@ def main():
     meanings = {
         "MATCH": "identical value on identical RAW data",
         "MISMATCH": "both engines computed different numbers (unexpected)",
-        "BIT_ATTR_DIVERGENCE": "address carries bit='N': RomRaider extracts the bit (0/1), FastECU currently ignores the attribute and decodes the full value",
         "FASTECU_EXPR_REJECTED": "FastECU load-time acceptance rejects the expression (conversion not loaded)",
         "FASTECU_CONVERT_SKIPPED": "production parseParameter skips the conversion (width/endian rules)",
         "FASTECU_ENDIAN_INVALID": "SUBUDS conversion with an endian value FastECU rejects",
@@ -1004,7 +1006,7 @@ def main():
         w("")
         for cat in ("MISMATCH", "DERIVED_MISMATCH"):
             itemize(cat)
-    for cat in ("BIT_ATTR_DIVERGENCE", "ROMRAIDER_PARSE_FAIL", "FASTECU_EXPR_REJECTED",
+    for cat in ("ROMRAIDER_PARSE_FAIL", "FASTECU_EXPR_REJECTED",
                 "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID", "FASTECU_DECODE_FAIL",
                 "EXPR_FAIL_VS_ROMRAIDER_OK", "ROMRAIDER_NAN_ZERO", "ROMRAIDER_ERROR",
                 "BOTH_REJECT", "DERIVED_REJECT", "FASTECU_EXPR_FAIL", "FASTECU_OTHER"):
@@ -1019,8 +1021,6 @@ def main():
     w("- FastECU `^` is XOR, JEP `^` is power; neither v370 nor the Jengacat files use `^`.")
     w("- 24-bit storage: FastECU decodes it, RomRaider's converter reads 0 (capacity 3 is "
       "not handled by its switch).")
-    w("- `<address bit=\"N\">`: RomRaider extracts bit N (formula ignored); FastECU ignores "
-      "the attribute (see BIT_ATTR_DIVERGENCE).")
     w("")
     w("## Reproduce")
     w("")

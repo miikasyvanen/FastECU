@@ -27,6 +27,9 @@ struct Parameter {
     std::vector<std::string> ecuIds;
     std::map<std::string,std::vector<std::uint32_t>> byEcu;
     int pid=-1, ecuByte=-1, ecuBit=-1;
+    // <address bit="N"> data bit (logger.dtd). When 0..31 the converted value
+    // is a single-bit test on the raw bytes (RomRaider), not the formula.
+    int bit=-1;
     bool isSwitch=false;
     bool calculated=false;
     QVector<Conversion> conversions;
@@ -80,7 +83,9 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
     if(obd) {
         std::uint32_t addr=0;if(multiple||!hexAddress(first.text(),addr)||addr<1||addr>0xff||addr%32==0)return false;
         p.pid=static_cast<int>(addr);
+        p.bit=decimalAttribute(first,"bit",-1);
     } else {
+        int lastBit=-1;
         for(QDomElement a=first;!a.isNull();a=a.nextSiblingElement("address")) {
             std::uint32_t addr=0;
             const bool implicitFloat=!subuds&&!multiple&&!addressOwner.isNull()&&
@@ -95,8 +100,12 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
             }
             if(addr>(subuds?0xffffffffu:0xffffffu)-unsigned(n-1))return false;
             for(int i=0;i<n;++i)p.addresses.push_back(addr+unsigned(i));
+            // RomRaider reassigns the address bit at every <address> start tag,
+            // so the last one decides; mirror that exactly.
+            lastBit=decimalAttribute(a,"bit",-1);
         }
         if(p.addresses.empty())return false;
+        p.bit=lastBit;
     }
     const QDomElement conversions=e.firstChildElement("conversions");
     for(QDomElement c=conversions.firstChildElement("conversion");!c.isNull();c=c.nextSiblingElement("conversion")) {

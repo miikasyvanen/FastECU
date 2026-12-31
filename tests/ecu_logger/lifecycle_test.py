@@ -91,7 +91,7 @@ struct SerialPortActions{
     void empty(){incoming.push_back({true,{}});}void fail(){incoming.push_back({false,{}});}
 };
 struct Conversion{Storage type;QString expression="x/4";int decimals=0;};
-struct Parameter{std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
+struct Parameter{std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1,bit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
