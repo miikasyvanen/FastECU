@@ -537,20 +537,29 @@ Bytes EcuLoggerWindow::valueRequest(int row) const
     return found==p.byEcu.end()?Bytes():ssmRequest(found->second);
 }
 
-bool EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,QString &error) const
+// Returns 1 when the value was converted, 0 when the response length/structure
+// is invalid (a fault: the frame cannot be trusted and must never be shown as
+// a value), and -1 when only this parameter's conversion failed (bad formula or
+// storage, e.g. division by zero). A -1 must not stop acquisition: the caller
+// marks that single value invalid and keeps polling, while a 0 still fails the
+// whole exchange like a short or misaligned frame.
+int EcuLoggerWindow::convertValue(int row,const Bytes &response,double &value,QString &error) const
 {
     const auto *d=definition();
-    if(!d||row<0||row>=d->parameters.size())return false;
+    if(!d||row<0||row>=d->parameters.size())return 0;
     const auto &p=d->parameters[row];const auto &c=p.conversions[units_[row]];
     Bytes data;double raw=0;
     if(d->subuds)data=response;
     else if(!valueBytes(response,d->id=="OBD",unsigned(qMax(0,p.pid)),c.type.width,data)){
-        error=tr("Invalid length for %1.").arg(p.name);return false;
+        error=tr("Invalid length for %1.").arg(p.name);return 0;
     }
-    if(!decode(data,c.type,raw)||!evaluate(c.expression.toStdString(),raw,value)){
-        error=tr("Invalid length, storage type or conversion for %1.").arg(p.name);return false;
+    if(!decode(data,c.type,raw)){
+        error=tr("Invalid storage type for %1.").arg(p.name);return -1;
     }
-    return true;
+    if(!evaluate(c.expression.toStdString(),raw,value)){
+        error=tr("Conversion failed for %1.").arg(p.name);return -1;
+    }
+    return 1;
 }
 
 void EcuLoggerWindow::clearIdentity()
@@ -1076,19 +1085,27 @@ void EcuLoggerWindow::pollOne()
         }
     }
     std::vector<double> values(count);
+    std::vector<char> computed(count,1);
     if(result==Reply::Positive){
+        int bad=0;
         for(int i=0;i<count;++i){
-            if(!convertValue(wire_[cursor_+i],(d->subuds||count>1)?batch[i]:response,values[i],error)){
+            const int kind=convertValue(wire_[cursor_+i],(d->subuds||count>1)?batch[i]:response,values[i],error);
+            if(kind==0){
+                // A short or misaligned frame cannot be trusted: fail the exchange.
                 if(!d->subuds)logCanProblem(error,response);
                 result=Reply::Fault;break;
             }
+            // kind<0: only this parameter's formula/storage failed (e.g. division
+            // by zero). Mark that single value invalid and keep the rest polling.
+            if(kind<0){computed[i]=0;++bad;}
         }
+        if(bad)debugLog("convert",tr("%1 of %2 value(s) not computable this exchange; last: %3").arg(bad).arg(count).arg(error));
     }
     if(result==Reply::Positive)recovered_=false;
     if(result!=Reply::Fault)for(int i=0;i<count;++i){
         const int index=wire_[cursor_+i];
         if(!replies_.isEmpty())replies_[index]=result==Reply::Positive?(count>1?batch[i]:response):Bytes{};
-        auto &sample=samples_[index];sample.valid=result==Reply::Positive;
+        auto &sample=samples_[index];sample.valid=result==Reply::Positive&&computed[i];
         if(sample.valid){
             const auto value=values[i];
             sample.value=value;

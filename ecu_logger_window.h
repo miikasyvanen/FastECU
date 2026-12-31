@@ -213,7 +213,7 @@ private:
     bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error,bool obdPair=false);
     Reply receiveStep(ecu_logger::Bytes &response,QString &error);
     ecu_logger::Bytes valueRequest(int row) const;
-    bool convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
+    int convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
     Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,bool obdPair=false);
     void updateAvailability();
     void clearIdentity();

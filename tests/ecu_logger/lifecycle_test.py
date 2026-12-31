@@ -16,7 +16,7 @@ def extract(signature):
 methods=''.join(extract(sig) for sig in (
  'bool EcuLoggerWindow::recoverSession(', 'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
- 'bool EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
+ 'int EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
  'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::installPlan(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'bool EcuLoggerWindow::openAndInitialize(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::attemptReconnect(', 'void EcuLoggerWindow::startPolling(',
@@ -135,7 +135,7 @@ struct EcuLoggerWindow:QDialog{
     void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(){++rows;}
     void toggleRecording(){record=!record;}
     bool beginExchange(const Bytes&,uint8_t,int,QString&,bool=false);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,bool=false);
-    Bytes valueRequest(int)const;bool convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
+    Bytes valueRequest(int)const;int convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
     bool installPlan(const SubudsPlan&,QString&);bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();bool openAndInitialize(QString&);void disconnectEcu();void attemptReconnect();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
     int autoReconnectAttempts_=0,autoReconnectMax_=3,reconnectBackoffMs_=0,reconnectScheduled=0;
     bool reconnectPending_=false,reconnectStabilizing_=false,recordingBeforeFault_=false;
@@ -186,6 +186,8 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Transmit error does not read or retry",[]{EcuLoggerWindow w;w.connectOk();int reads=w.adapter.reads;w.adapter.sendOk=false;w.startPolling();w.tick();assert(w.adapter.reads==reads&&w.adapter.sent.size()==1&&w.fault_&&w.owned_&&!w.timer.active);});
  test("Foreign CAN ID and wrong PID are ignored",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40},0x7e9);w.adapter.reply({0x41,0xd,1});w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();w.tick();assert(w.awaiting_&&!w.samples_[0].valid);w.tick();assert(w.samples_[0].value==2000&&w.adapter.sent.size()==1);w.stopPolling();});
  test("Short positive response fails, never shown as zero",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(w.fault_&&!w.samples_[0].valid&&!w.polling_&&w.adapter.sent.size()==1);});
+ test("A single parameter conversion failure keeps the logger polling",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);c2.expression="1/(x-x)";extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000);assert(!w.samples_[1].valid&&!w.samples_[1].seen);assert(!w.fault_&&w.polling_&&w.timer.active&&w.connected_);w.stopPolling();});
+ test("Conversion failure does not stop the next poll cycle",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);c2.expression="1/(x-x)";extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&!w.samples_[1].valid);w.tick();w.adapter.reply({0xe8,0x27,0x10,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2500&&!w.samples_[1].valid&&w.polling_&&!w.fault_);w.stopPolling();});
  test("Resolved negative response does not use stale sample",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x7f,1,0x11});w.tick();assert(!w.samples_[0].valid&&!w.fault_&&w.polling_&&w.timer.active);w.stopPolling();});
  test("Stop consumes in-flight reply but sends no next request",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.stopPolling();assert(w.timer.active&&w.awaiting_&&w.owned_&&w.adapter.releases==0);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(!w.timer.active&&!w.awaiting_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);w.disconnectEcu();assert(w.adapter.releases==1&&!w.owned_);});
  test("Stop drains in-flight reply then releases automatically",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.disconnectEcu();assert(w.owned_&&w.awaiting_&&w.stopRequested_&&w.adapter.releases==0&&!w.polling_&&!w.startButton.enabled&&!w.stopButton.enabled);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&!w.timer.active&&w.startButton.enabled&&!w.stopButton.enabled);});
