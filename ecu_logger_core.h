@@ -236,10 +236,11 @@ inline bool obdSupported(const Bytes &payload,unsigned base,unsigned pid) {
     const unsigned bit=pid-base-1;return (payload[2+bit/8]&(0x80>>(bit%8)))!=0;
 }
 // Some standard OBD PIDs contain two quantities; a definition may describe
-// only the first one (e.g. commanded lambda). Do not accept arbitrary lengths.
+// only the first one (e.g. a wideband oxygen sensor). Do not accept arbitrary lengths.
 inline int obdWireWidth(unsigned pid,int valueWidth) {
+    if(pid==0x44)return 2; // Commanded equivalence ratio, one uint16.
     if((pid>=0x14&&pid<=0x1b))return 2;
-    if((pid>=0x24&&pid<=0x2b)||(pid>=0x34&&pid<=0x3b)||pid==0x44)return 4;
+    if((pid>=0x24&&pid<=0x2b)||(pid>=0x34&&pid<=0x3b))return 4;
     return valueWidth;
 }
 inline bool valueBytes(const Bytes &reply,bool obd,unsigned pid,int width,Bytes &out) {

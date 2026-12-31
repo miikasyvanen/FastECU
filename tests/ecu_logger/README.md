@@ -139,7 +139,28 @@ folder for later analysis. The debug log keeps the vehicle identity (VIN, ECU/CA
 ID) so a recording can be matched to the car. Open full size
 logger defaults to maximized. Disable it for the saved normal size, bounded by
 the current screen work area. Reset Data is on Dash.
-The rate counts complete polls per second.
+The rate counts complete polls per second. The slow counter counts completed
+cycles longer than 100 ms, including the configured interval. Timing fields in
+milliseconds measure time spent sending, reading, decoding/updating samples
+and writing CSV (including trace output). Timer waits and UI scheduling also
+contribute to total elapsed time.
+
+When Debug log is enabled, keep the matching `fastecu_debug_*.log.trace`
+alongside the CSV and TXT files. This separate file retains initialization,
+VIN payloads, the definition hash, and RAW samples beyond normal log rotation.
+Capture stops below 64 MiB free to reserve space for CSV. Check free space and review vehicle
+identifiers before sharing. Run qmake again after changing revisions to refresh
+the Git commit recorded in the build. Source archives can report unavailable.
+
+Each CSV start has a detailed reference row. Subsequent compact rows use the
+`columns=` order, including hidden inputs. Hex contains the decoder input
+(service and PID included for OBD), with a dash for missing replies. Row
+numbers restart for each CSV. The companion TXT includes connection details
+and only that recording's events. Save full session retains session events.
+
+An invalid length or NRC 0x31 on a matched individual OBD/SSM read excludes
+that channel while other channels remain. Its CSV column stays blank until
+reconnect. Malformed SUBUDS batches still stop polling to avoid misalignment.
 
 Use Logging > Open Logger Scheme while disconnected. Select the corresponding
 XML definition and protocol first. FastECU reads logscheme/parameter/element

@@ -78,9 +78,9 @@ def resolve_storage(type_present, type_attr, fallback):
 
 def obd_wire_width(pid, value_width):
     """Mirror of ecu_logger::obdWireWidth()."""
-    if 0x14 <= pid <= 0x1B:
+    if 0x14 <= pid <= 0x1B or pid == 0x44:
         return 2
-    if (0x24 <= pid <= 0x2B) or (0x34 <= pid <= 0x3B) or pid == 0x44:
+    if (0x24 <= pid <= 0x2B) or (0x34 <= pid <= 0x3B):
         return 4
     return value_width
 

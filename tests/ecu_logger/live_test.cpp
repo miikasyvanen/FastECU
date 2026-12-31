@@ -21,6 +21,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QThread>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -136,7 +137,9 @@ int main(int argc,char **argv){
         for(const auto &name:files){
             assert(text().contains("Save log file: "+tmp.filePath(name)));
             QFile txt(tmp.filePath(QFileInfo(name).completeBaseName()+".txt"));assert(txt.open(QIODevice::ReadOnly));
-            assert(txt.readAll().contains("Save log file: "));
+            const auto events=txt.readAll();
+            assert(events.count("Save log file: ")==1&&events.contains(name.toUtf8()));
+            assert(events.count("Log started at: ")==1&&events.count("Start write log file")==1);
             QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
             assert(csv.readLine().contains("Pressure (psi)")&&csv.readLine().trimmed().endsWith(",14.5"));
         }
@@ -177,7 +180,10 @@ int main(int argc,char **argv){
           <learning damtype="uint8" damexpr="x/16"><learningecu ids="92045C7007" dam="0xf81100"/></learning>
           <dtcodes><dtcode name="P0335" tmpaddr="0x000335"/></dtcodes></protocol></protocols></logger>)xml");
         sub.close();
+        QSettings prefs(tmp.filePath("ecu_logger.ini"),QSettings::IniFormat);
+        prefs.setValue("debugLog",true);prefs.sync();
         for(int pass=0;pass<2;++pass){
+            if(pass==1)QThread::msleep(3);
             EcuLoggerWindow w(&adapter);
             w.setSource(xml,"iso15765","OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"),{sub.fileName()});
             auto *protocol=w.findChild<QComboBox*>("loggerProtocol");
@@ -205,7 +211,10 @@ int main(int argc,char **argv){
                 assert(text.contains("CVN: 0123ABCD")&&text.contains("VIN: TESTABC1234567890"));
                 diagnostics(w,true);
                 button(w,"Start file log")->click();
-                wait([&]{return adapter.batches>=2;});
+                const int start=adapter.batches;
+                wait([&]{return adapter.batches>=start+3;});
+                QThread::msleep(130);
+                wait([&]{return adapter.batches>=start+6;});
                 button(w,"End file log")->click();
                 assert(w.polling()&&!w.recording());
                 assert(console->toPlainText().contains("End write log file"));
@@ -215,17 +224,40 @@ int main(int argc,char **argv){
                 protocol->setCurrentIndex(2);
                 button(w,"Select All")->click();
                 console->clear();
+                adapter.badVin=true;
                 button(w,"Start")->click();
+                adapter.badVin=false;
                 assert(w.polling()&&adapter.extraFilters==1);
                 const auto alternate=console->toPlainText();
                 assert(alternate.contains("CAL ID: LF9B200U")&&alternate.contains("ECU ID: 92045C7007"));
                 assert(alternate.contains("CVN: 0123ABCD")&&alternate.contains("VIN: TESTABC1234567890"));
                 wait([&]{return adapter.batches>before;});
                 button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+                w.close();
+                bool verified=false;
+                for(const auto &name:QDir(tmp.path()).entryList({"*.log.trace"})){
+                    QFile trace(tmp.filePath(name));assert(trace.open(QIODevice::ReadOnly));
+                    const auto data=trace.readAll();
+                    if(!data.contains("raw: columns=map"))continue;
+                    assert(data.contains("raw: row 1 t=")&&data.contains("raw: row 2 t="));
+                    assert(data.contains(" 64\n")&&data.contains("Git commit: "));
+                    assert(data.contains("TX=09 02 RX=49 02 01")&&data.contains("Invalid VIN characters"));
+                    assert(data.contains("TX=22 F1 90 RX=62 F1 90")&&data.contains("length=20 result=Accepted"));
+                    QFile ring(tmp.filePath(name.chopped(6)));assert(ring.open(QIODevice::ReadOnly));
+                    auto timing=ring.readAll();
+                    assert(timing.contains("timing: cycle=")&&timing.contains(" tx=")&&timing.contains(" rx="));
+                    assert(timing.contains(" decode=")&&timing.contains(" csv=")&&!timing.contains("raw: row"));
+                    assert(timing.contains("slow=1"));
+                    verified=true;
+                }
+                assert(verified);
+                std::cout<<"PASS compact RAW trace, VIN fallback, cycle timing and per-recording console files\n";
             }
         }
     }
     {
+        QSettings prefs(tmp.filePath("ecu_logger.ini"),QSettings::IniFormat);
+        prefs.setValue("debugLog",false);prefs.sync();
         for(const auto &name:QDir(tmp.path()).entryList({"*.csv"})){
             QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
             assert(!csv.readAll().contains("TESTABC1234567890"));

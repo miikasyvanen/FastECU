@@ -20,7 +20,8 @@ public:
     bool open_serial_port_checked(QString &){++opens;open=true;return true;}
     bool release_serial_port_checked(){++releases;open=false;return true;}
     bool write_serial_frame_checked(const QByteArray &frame){request=frame;
-        const auto address=frame.mid(4,1)==QByteArray::fromHex("09")?0x7e0:tx;
+        const bool identity=frame.mid(4,1)==QByteArray::fromHex("09")||frame.mid(4)==QByteArray::fromHex("22F190");
+        const auto address=identity?0x7e0:tx;
         return open&&frame.left(4)==QByteArray::fromHex(address==0x7a2?"000007A2":"000007E0");}
     bool read_serial_frame_checked(uint16_t,QByteArray &reply){
         if(readError)return false;
@@ -31,6 +32,9 @@ public:
             reply=QByteArray::fromHex("000007E84906010123ABCD");return true;
         }
         const auto service=request.mid(4);
+        if(service==QByteArray::fromHex("22F190")){
+            reply=QByteArray::fromHex("000007E862F190")+"TESTABC1234567890";return true;
+        }
         if(service==QByteArray::fromHex("0902")){
             reply=QByteArray::fromHex("000007E8490201")+(badVin?"TESTABC123456789I":"TESTABC1234567890");return true;
         }

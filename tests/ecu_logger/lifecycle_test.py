@@ -114,6 +114,10 @@ struct EcuLoggerWindow:QDialog{
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
     QString cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
+    void beginConsoleSession(){}
+    void traceVin(const Bytes&,const Bytes&,const QString&){}
+    int slowCycles_=0;QElapsedTimer cycleClock_;qint64 txMs_=0,rxMs_=0,decodeMs_=0;
+    void finishCycleTiming(qint64){}
     void logStart(){}void logEvent(const QString &message){events+=message;}
     QString debugLines;bool batchPolling_=true;int debugCycles_=0;
     void debugLog(const QString &category,const QString &message){debugLines+=category+": "+message+"\n";}
@@ -188,6 +192,23 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Receive error distinct from timeout",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();assert(w.statusText_.find("Receive/transport")!=QString::npos&&w.adapter.sent.size()==1&&w.owned_&&!w.polling_);});
  test("Transmit error does not read or retry",[]{EcuLoggerWindow w;w.connectOk();int reads=w.adapter.reads;w.adapter.sendOk=false;w.startPolling();w.tick();assert(w.adapter.reads==reads&&w.adapter.sent.size()==1&&w.fault_&&w.owned_&&!w.timer.active);});
  test("Foreign CAN ID and wrong PID are ignored",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40},0x7e9);w.adapter.reply({0x41,0xd,1});w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();w.tick();assert(w.awaiting_&&!w.samples_[0].valid);w.tick();assert(w.samples_[0].value==2000&&w.adapter.sent.size()==1);w.stopPolling();});
+ test("A bad individual PID leaves other channels polling and its CSV field invalid",[]{
+    EcuLoggerWindow w;w.connectOk();
+    Parameter p=w.def.parameters[0];p.pid=0x44;p.id="O44";w.addParameter(p);
+    w.selected_[1]=1;w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();
+    assert(w.polling_&&!w.fault_&&!w.samples_[0].valid&&w.wire_==Vec<int>({1})&&w.cycle_.size()==2);
+    w.tick();w.adapter.reply({0x41,0x44,0x7e,0xac});w.tick();
+    assert(w.samples_[1].valid&&w.polling_&&w.errors_==1);
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,{1,0x44}));
+ });
+ test("An individual out-of-range refusal removes only the failing PID",[]{
+    EcuLoggerWindow w;w.connectOk();
+    Parameter p=w.def.parameters[0];p.pid=0x44;p.id="O44";w.addParameter(p);
+    w.selected_[1]=1;w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();
+    w.tick();w.adapter.reply({0x7f,1,0x31});w.tick();
+    assert(w.polling_&&w.samples_[0].valid&&!w.samples_[1].valid&&w.wire_==Vec<int>({0}));
+    assert(w.cursor_==0&&w.errors_==1&&w.selected_[1]);
+ });
  test("Short positive response fails, never shown as zero",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(w.fault_&&!w.samples_[0].valid&&!w.polling_&&w.adapter.sent.size()==1);});
  test("A single parameter conversion failure keeps the logger polling",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);c2.expression="1/(x-x)";extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000);assert(!w.samples_[1].valid&&!w.samples_[1].seen);assert(!w.fault_&&w.polling_&&w.timer.active&&w.connected_);w.stopPolling();});
  test("Conversion failure does not stop the next poll cycle",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);c2.expression="1/(x-x)";extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&!w.samples_[1].valid);w.tick();w.adapter.reply({0xe8,0x27,0x10,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2500&&!w.samples_[1].valid&&w.polling_&&!w.fault_);w.stopPolling();});

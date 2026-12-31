@@ -401,9 +401,9 @@ void EcuLoggerWindow::editOptions()
     absolute->setChecked(absoluteTime_);absolute->setEnabled(!recording());form->addRow(absolute);
     auto *debug=new QCheckBox(tr("Debug log"),&dialog);
     debug->setChecked(debugLogEnabled_);
-    debug->setToolTip(tr("Write events, CSV operations and 10-second cycle statistics to "
-        "fastecu_debug_*.log in the datalog folder. The log keeps the vehicle identity "
-        "(VIN, ECU/CAL ID) so a recording can be matched to the car during analysis."));
+    debug->setToolTip(tr("Write timing and events to fastecu_debug_*.log and full VIN replies "
+        "and recorded RAW samples to .log.trace in the datalog folder. The trace grows "
+        "until logging ends. Check free disk space and review identifiers before sharing."));
     form->addRow(debug);
     auto *family=new QFontComboBox(&dialog);family->setCurrentFont(font());
     form->addRow(tr("Logger font"),family);

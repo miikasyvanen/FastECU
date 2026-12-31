@@ -178,6 +178,9 @@ struct EcuLoggerWindow{
     QString csvTime(){return QString::number(csvClock_.elapsed()/1000.0,'f',3);}
     QString outputPath_;QString recordingPath(const QString&p){return p;}bool publishRecording(){return true;}
     void saveConsole(const QString&){}
+    void beginConsoleSession(){}void beginConsoleRecording(){}
+    struct Trace {bool isOpen()const{return true;}} trace_;
+    Vec<int> traceOrder_;void traceRow(const QString&){}
     void toggleRecording();void appendCsvRow();bool stopRecording(bool=false);
     int convertValue(int row,const Bytes&response,double&value,QString&error)const;
     void logCsvVerifyRow(const Definition*d,const QString&time);
@@ -218,6 +221,16 @@ int main(){
  test("No file to finalize has no side effects",[]{EcuLoggerWindow w;assert(w.stopRecording()&&w.csv_.closes==0&&w.statusText_=="Reading data"&&w.warnings==0);});
  // Review P1-5: the verification trail runs through the real conversion code
  // and associates every recording with the definition that produced it.
+ test("Commanded Lambda 41 44 7E AC reaches the CSV at three decimals",[]{
+  EcuLoggerWindow w;w.def.id="OBD";
+  auto &p=w.def.parameters[0];p.id="O44";p.pid=0x44;p.name="Commanded Lambda";
+  auto &conversion=p.conversions[0];conversion.type.width=2;conversion.units="lambda";
+  conversion.expression="x/32768";conversion.decimals=3;
+  double value=0;QString error;
+  assert(w.convertValue(0,{0x41,0x44,0x7e,0xac},value,error)==1&&value==0.9896240234375);
+  w.samples_[0].value=value;w.toggleRecording();w.appendCsvRow();
+  assert(w.csv_.content.find("1.234,0.990")!=std::string::npos);
+ });
  test("RAW conversion reaches the CSV and the verification line",[]{
   EcuLoggerWindow w;w.debugLog_.opened_=true;
   w.def.id="SSM";w.def.source="/defs/test.xml";
