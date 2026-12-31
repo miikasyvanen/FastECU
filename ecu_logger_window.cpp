@@ -301,16 +301,20 @@ void EcuLoggerWindow::openDebugLog()
     // the app version and a SHA-256 of the definition file pin exactly which
     // software and which conversion table produced the recording.
     const QString appVersion=QCoreApplication::applicationVersion();
-    QString xmlSha;
-    if(d&&!d->source.isEmpty()){
-        QFile f(d->source);
-        if(f.open(QIODevice::ReadOnly))
-            xmlSha=QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());
-    }
+    const QString xmlSha=definitionXmlSha();
     debugLog("debug",tr("FastECU version: %1 | definition XML SHA-256: %2")
         .arg(appVersion.isEmpty()?tr("unknown"):appVersion)
         .arg(xmlSha.isEmpty()?tr("unavailable"):xmlSha));
     logEvent(tr("Debug log: %1").arg(path));
+}
+
+QString EcuLoggerWindow::definitionXmlSha() const
+{
+    const auto *d=definition();
+    if(!d||d->source.isEmpty())return {};
+    QFile f(d->source);
+    if(!f.open(QIODevice::ReadOnly))return {};
+    return QString::fromLatin1(QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256).toHex());
 }
 
 void EcuLoggerWindow::closeDebugLog()
@@ -1305,7 +1309,14 @@ void EcuLoggerWindow::toggleRecording()
     }else{
         skipCsvCycle_=cursor_!=0||awaiting_;setStatus(tr("Recording: %1").arg(csv_.fileName()));
         logEvent(tr("Start write log file"));
-        debugLog("csv",tr("start: %1").arg(csv_.fileName()));
+        // Associate every recorded row with the exact definition that produced
+        // it (independent RAW -> CSV verification trail, CONTRIBUTION.md 7).
+        const QString sha=definitionXmlSha();
+        debugLog("csv",tr("start: %1 | definition: %2 | XML: %3 | SHA-256: %4")
+            .arg(csv_.fileName())
+            .arg(d?d->id:tr("unavailable"))
+            .arg(d&&!d->source.isEmpty()?d->source:tr("unavailable"))
+            .arg(sha.isEmpty()?tr("unavailable"):sha));
     }
     updateControls();
 }
@@ -1324,10 +1335,27 @@ void EcuLoggerWindow::appendCsvRow()
 // recorded row listing, for every channel, the raw bytes the conversion
 // consumed, the conversion (expression or <address bit>), the unit and the
 // unrounded value, keyed by the CSV row number and cycle time. Calculated
-// channels are derived from other channels and carry no raw of their own.
+// channels are derived from other channels and carry no raw of their own, so
+// their hidden dependencies are walked too: planInputs() still polls the input
+// channels of a calculated channel even when they are not part of the logged
+// cycle, and their raw bytes are listed as "dep=" entries (once per row).
 void EcuLoggerWindow::logCsvVerifyRow(const Definition *d,const QString &time)
 {
     QString line=QStringLiteral("row %1 t=%2").arg(csvRows_).arg(time);
+    QSet<int> logged(cycle_.begin(),cycle_.end());
+    std::function<void(int,int)> walk=[&](int row,int unit){
+        const auto &p=d->parameters[row];const auto &c=p.conversions[unit];
+        if(p.calculated){
+            line+=QStringLiteral(" | dep=")+p.id+QStringLiteral(" calc");
+            for(const auto &ref:c.inputs)
+                if(!logged.contains(ref.first)){logged.insert(ref.first);walk(ref.first,ref.second);}
+            return;
+        }
+        line+=QStringLiteral(" | dep=")+p.id+QStringLiteral(" raw=")+QString::fromLatin1(array(verifyRaw_.value(row)).toHex(' ').toUpper())
+            +(p.bit>=0?QStringLiteral(" bit=")+QString::number(p.bit):QStringLiteral(" expr=")+c.expression)
+            +QStringLiteral(" units=")+c.units+QStringLiteral(" =")
+            +(samples_[row].valid?QString::number(samples_[row].value,'g',17):QStringLiteral("--"));
+    };
     for(int row:cycle_){
         const auto &p=d->parameters[row];const auto &c=p.conversions[units_[row]];
         line+=QStringLiteral(" | ")+p.id;
@@ -1336,6 +1364,9 @@ void EcuLoggerWindow::logCsvVerifyRow(const Definition *d,const QString &time)
             +(p.bit>=0?QStringLiteral(" bit=")+QString::number(p.bit):QStringLiteral(" expr=")+c.expression);
         line+=QStringLiteral(" units=")+c.units+QStringLiteral(" =")
             +(samples_[row].valid?QString::number(samples_[row].value,'g',17):QStringLiteral("--"));
+        if(p.calculated)
+            for(const auto &ref:c.inputs)
+                if(!logged.contains(ref.first)){logged.insert(ref.first);walk(ref.first,ref.second);}
     }
     debugLog("csv",line);
 }

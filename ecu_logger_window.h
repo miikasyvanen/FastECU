@@ -138,6 +138,9 @@ private:
     QElapsedTimer debugStatsClock_;
     void debugLog(const QString &category,const QString &message);
     void openDebugLog();
+    // SHA-256 of the active definition's XML file, pinning exactly which
+    // conversion table produced a recording (empty when unavailable).
+    QString definitionXmlSha() const;
     void closeDebugLog();
     ecu_logger::LoggerScheme scheme_;
     int gaugeColumns_=3,gaugeSize_=24;

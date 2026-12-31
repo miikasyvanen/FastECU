@@ -75,6 +75,12 @@ assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
 assert 'recording()?QFileInfo(csv_.fileName()).absoluteFilePath()' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 # Review M12: a new polling session restarts the 10-second statistics window.
 assert 'debugStatsClock_.invalidate();' in extract(window,'void EcuLoggerWindow::startPolling(')
+# Review P1-5: recordings are associated with the exact definition (id, XML
+# path, SHA-256) and the verification trail walks hidden calculated deps.
+assert 'QString EcuLoggerWindow::definitionXmlSha() const' in window
+assert 'start: %1 | definition: %2 | XML: %3 | SHA-256: %4' in window
+vrow=extract(window,'void EcuLoggerWindow::logCsvVerifyRow(')
+assert 'dep=' in vrow and 'logged.contains(ref.first)' in vrow and 'walk(ref.first,ref.second)' in vrow
 # P0: bounded auto-reconnect after transport faults (review C1,C2,H4,H5,H6);
 # P0-2 cancellable timer + cancellation before the ownership check;
 # P0-3 session identity preserved across attempts; P1-4 successful cycles only.
