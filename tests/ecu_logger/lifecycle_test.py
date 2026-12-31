@@ -108,7 +108,14 @@ struct EcuLoggerWindow:QDialog{
     struct Session{bool saving()const{return false;}}session_;
     int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0,reqs_=0;
     QElapsedTimer statsClock_;QElapsedTimer debugStatsClock_;bool recovered_=false,singleSsm_=false;
-    bool recoverSession(QString&);void updateStats(bool){}
+    bool recoverSession(QString&);qint64 publishedNs=0;
+    void updateStats(bool cycle){
+        if(!cycle)return;
+        ++cycles_;
+        if(statsClock_.elapsed()>=500){
+            publishedNs=statsCycleNs_/cycles_;cycles_=0;statsCycleNs_=0;statsClock_.start();
+        }
+    }
     bool runDiagnostic(QString&){return false;}
     void updateSessionControls(){}
     bool automatic=false;
@@ -118,7 +125,7 @@ struct EcuLoggerWindow:QDialog{
     void beginConsoleSession(){}
     void traceVin(const Bytes&,const Bytes&,const QString&){}
     int slowCycles_=0;QElapsedTimer cycleClock_;qint64 txNs_=0,rxNs_=0,waitNs_=0,decodeNs_=0,uiNs_=0,waitStartNs_=0;
-    void finishCycleTiming(qint64){}QString lastSessionStamp_,lastRowStamp_;
+    void finishCycleTiming(qint64){statsCycleNs_+=cycleClock_.restart()*1000000;}QString lastSessionStamp_,lastRowStamp_;
     qint64 statsCycleNs_=0;struct TraceStub{bool isOpen()const{return false;}}trace_;
     void captureSession(const QString&st){lastSessionStamp_=st;}void showStoppedRate(){}
     QString csvTime(){return QString("7.500");}
@@ -189,6 +196,15 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Missing definition does not open interface",[]{EcuLoggerWindow w;w.hasDefinition=false;assert(!w.connectEcu()&&w.adapter.opens==0&&w.adapter.sets==0);});
  test("Handshake timeout retains acquired adapter",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&w.owned_&&w.fault_&&!w.connected_&&w.adapter.releases==0&&w.adapter.sent.size()==1);w.disconnectEcu();assert(!w.owned_&&w.adapter.releases==1);});
  test("OBD unsupported parameter prevents polling",[]{EcuLoggerWindow w;w.adapter.reply({0x41,0,0,0,0,0});assert(!w.connectEcu()&&w.owned_&&!w.connected_&&!w.available_[0]);w.startPolling();assert(!w.timer.active&&w.adapter.sent.size()==1);});
+ test("Two complete 300 ms cycles cross the statistics window",[]{
+    EcuLoggerWindow w;w.connectOk();w.beginPoll();const auto t=now;
+    for(int i=1;i<=2;++i){
+        if(i==2)w.tick();
+        w.adapter.reply({0x41,0xc,0x1f,0x40});now=t+300*i-w.timer.delay-1;w.tick();
+    }
+    assert(w.publishedNs==300000000&&w.statsCycleNs_==0&&w.cycles_==0);
+    w.stopPolling();
+ });
  test("Exact OBD reply and min/max",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();assert(w.adapter.sent[0]==canFrame(0x7e0,{1,0xc}));w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000&&w.samples_[0].minimum==2000&&w.samples_[0].maximum==2000);w.tick();w.adapter.reply({0x41,0xc,0x0f,0xa0});w.tick();assert(w.samples_[0].minimum==1000&&w.samples_[0].maximum==2000);w.stopPolling();assert(w.owned_&&w.connected_&&!w.timer.active&&w.adapter.releases==0);});
  test("Repeated Pending and empty reads never resend",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x7f,1,0x78});w.adapter.empty();w.adapter.reply({0x7f,1,0x78});w.adapter.reply({0x41,0xc,0x1f,0x40});for(int i=0;i<4;i++)w.tick();assert(w.samples_[0].value==2000&&w.adapter.sent.size()==1&&!w.adapter.raw);w.stopPolling();});
  test("Pending expiry retains ownership and stops",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x7f,1,0x78});w.drain();assert(!w.polling_&&!w.connected_&&w.fault_&&w.owned_&&w.adapter.sent.size()==1&&w.adapter.releases==0&&!w.samples_[0].valid&&w.statusText_.find("Pending")!=QString::npos);});

@@ -159,7 +159,7 @@ The Hz rate counts the data requests actually sent: one polling cycle may
 issue several, or batch several addresses into one. The ms/cycle field is the
 accumulated duration of the completed cycles in the window divided by their
 count - the time of polling all selected parameters, unaffected by a
-statistics reset in the middle of a cycle. The slow counter counts completed
+statistics reset in the middle of a cycle. The debug-only slow counter counts completed
 cycles longer than 100 ms, including the configured interval. Disconnect
 resets the current rate to zero and preserves counters until the next start.
 Timing fields use milliseconds with three decimals. TX includes request

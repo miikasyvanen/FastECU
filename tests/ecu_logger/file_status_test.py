@@ -45,6 +45,7 @@ methods+=''.join(extract(logger,name) for name in (
     'void EcuLoggerWindow::traceRow(',
     'void EcuLoggerWindow::closeDebugLog(',
     'void EcuLoggerWindow::captureSession(',
+    'void EcuLoggerWindow::showStoppedRate(',
     'void EcuLoggerWindow::updateStats('))
 
 stub=r'''
@@ -219,7 +220,7 @@ struct EcuLoggerWindow{
     bool ringFailedReported_=false;std::size_t ringDroppedReported_=0;
     bool pendingVerify_=false,bannerBuilding_=false;
     int cycles_=0,errors_=0,reqs_=0,slowCycles_=0;qint64 statsCycleNs_=0;Clock statsClock_;
-    int debugCycles_=0;Clock debugStatsClock_;void showStoppedRate(){}
+    int debugCycles_=0;Clock debugStatsClock_;void showStoppedRate();
     Vec<int> traceOrder_,wire_{0};
     struct Session{bool saving()const{return false;}bool failed()const{return false;}
         bool append(const QByteArray&,QByteArray*time){*time=QByteArray("45.678");return true;}}session_;
@@ -543,6 +544,20 @@ int main(){
   w.debugLog("poll","after");
   assert(w.debugLog_.isOpen());
  });
+ test("Mid-cycle trace survives ring loss and anchors the first complete row",[]{
+  EcuLoggerWindow w;w.toggleRecording();w.openDebugLog();
+  w.debugLog_.close();
+  w.wire_={0,1};w.verifyRaw_.resize(2);w.verifyRaw_[1]={0x12};
+  w.appendCsvRow(w.csvTime());
+  assert(w.csvRows_==1&&w.pendingVerify_&&w.trace_.content.find("session_cycle=")==std::string::npos);
+  w.openDebugLog();
+  assert(w.trace_.isOpen()&&!w.debugLog_.isOpen()&&w.verifyRaw_.size()==2);
+  w.verifyRaw_[0]={0x41,0xc,0x1f,0x40};w.samples_[0].valid=true;
+  w.appendCsvRow(w.csvTime());
+  assert(!w.pendingVerify_&&w.trace_.content.find("raw=41 0C 1F 40")!=std::string::npos);
+  const auto saved=w.trace_.content;
+  w.appendCsvRow(w.csvTime());assert(w.csvRows_==3&&saved==w.trace_.content);
+ });
  // Review S07: the cycle number stays primary; both stamps when they differ;
  // cycles without a CSV row are marked.
  test("Trace rows carry both stamps when they differ and mark skipped rows (S07/R09)",[]{
@@ -576,7 +591,9 @@ int main(){
   // 5 requests over the 1234 ms stub window -> 4.1 Hz; 3 ms of cycle time
   // over 2 cycles -> 1.5 ms/cycle (not the 617 ms the window length would
   // suggest after a mid-window reset).
-  assert(w.metrics_->text.find("4.1 Hz | 1.5 ms/cycle | Errors: 1")!=std::string::npos);
+  assert(w.metrics_->text=="4.1 Hz | 1.5 ms/cycle | Errors: 1");
+  w.showStoppedRate();
+  assert(w.metrics_->text=="0.0 Hz | -- ms/cycle | Errors: 1");
   assert(w.cycles_==0&&w.reqs_==0&&w.statsCycleNs_==0);
  });
  test("Trace disk check runs every 64 rows, not every row (R14)",[]{

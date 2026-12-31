@@ -145,8 +145,10 @@ assert 'sessionCycle_%64==0' in trw and 'traceMinFreeBytes' in trw
 assert 'freeBytes<traceMinFreeBytes' in odb
 # Review R16: the metrics label shows the rate of the data requests sent.
 assert 'reqs_=0;' in extract(window,'void EcuLoggerWindow::startPolling(')
-assert '%1 Hz | %2 ms/cycle | Errors: %3 | >100 ms: %4' in window
-assert '0.0 Hz | -- ms/cycle | Errors: %1 | >100 ms: %2' in window
+assert '%1 Hz | %2 ms/cycle | Errors: %3' in window
+assert '0.0 Hz | -- ms/cycle | Errors: %1' in window
+assert '>100 ms:' not in window
+assert 'if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))' in (root/'ecu_logger_menus.cpp').read_text()
 assert 'reqs_*1000.0/ms' in extract(window,'void EcuLoggerWindow::updateStats(')
 # Review tail: the ring/trace failure separation and the rotation banner.
 dbg=extract(window,'void EcuLoggerWindow::debugLog(')

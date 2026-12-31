@@ -340,7 +340,7 @@ void EcuLoggerWindow::debugLog(const QString &category,const QString &message)
 
 void EcuLoggerWindow::openDebugLog()
 {
-    if(debugLog_.isOpen()||!debugLogEnabled_||datalogDirectory_.isEmpty())return;
+    if(debugLog_.isOpen()||trace_.isOpen()||!debugLogEnabled_||datalogDirectory_.isEmpty())return;
     if(!QDir().mkpath(datalogDirectory_)){
         logEvent(tr("Cannot create the datalog directory for the debug log."));
         return;
@@ -352,7 +352,6 @@ void EcuLoggerWindow::openDebugLog()
         return;
     }
     ringFailedReported_=false;ringDroppedReported_=0;
-    trace_.close();
     trace_.setFileName(path+".trace");
     traceOrder_.clear();
     verifyRaw_.clear();
@@ -1454,7 +1453,7 @@ void EcuLoggerWindow::pollOne()
             calculateRows();
             const auto graphStart=cycleClock_.nsecsElapsed();
             decodeNs_+=graphStart-calcStart;
-            updateStats(true);appendGraph();
+            appendGraph();
             uiNs_+=cycleClock_.nsecsElapsed()-graphStart;
             // Only a fully successful cycle proves the link is stable: a cycle
             // whose error count grew (negative responses, session recovery)
@@ -1476,7 +1475,10 @@ void EcuLoggerWindow::pollOne()
         const QString cycleStamp=recording()?csvTime():QString();
         if(polling_)captureSession(cycleStamp);
         if(polling_&&recording()){if(skipCsvCycle_)skipCsvCycle_=false;else appendCsvRow(cycleStamp);}
-        if(polling_)finishCycleTiming(cycleClock_.nsecsElapsed()-csvStart);
+        if(polling_){
+            finishCycleTiming(cycleClock_.nsecsElapsed()-csvStart);
+            updateStats(true);
+        }
     }
     // Review F1: every channel was excluded after invalid responses - stop
     // cleanly (stopPolling finalizes the CSV and zeroes the rate) instead of
@@ -1555,8 +1557,16 @@ void EcuLoggerWindow::appendCsvRow(const QString &time)
     // pendingVerify_ arm), so the record always describes this cycle's RAW
     // data - never an empty or stale snapshot.
     const bool anchor=csvRows_==1||pendingVerify_;
-    pendingVerify_=false;
-    if(anchor&&debugLog_.isOpen()&&trace_.isOpen())logCsvVerifyRow(d,time);
+    if(anchor&&trace_.isOpen()){
+        // A trace opened mid-cycle lacks the earlier requests, including
+        // possible inputs to calculated channels. Keep writing CSV meanwhile.
+        for(int row:wire_)if(verifyRaw_.value(row).empty()){
+            pendingVerify_=true;
+            return;
+        }
+        pendingVerify_=false;
+        logCsvVerifyRow(d,time);
+    }
 }
 // Emit a detailed reference row once per recording. Subsequent compact rows
 // use the fixed wire order below. The reference shows the bytes the conversion
@@ -1908,8 +1918,8 @@ void EcuLoggerWindow::finishCycleTiming(qint64 csvNs)
 
 void EcuLoggerWindow::showStoppedRate()
 {
-    metrics_->setText(tr("0.0 Hz | -- ms/cycle | Errors: %1 | >100 ms: %2")
-        .arg(errors_).arg(slowCycles_));
+    metrics_->setText(tr("0.0 Hz | -- ms/cycle | Errors: %1")
+        .arg(errors_));
 }
 
 void EcuLoggerWindow::updateStats(bool cycle)
@@ -1937,11 +1947,11 @@ void EcuLoggerWindow::updateStats(bool cycle)
     // cycle may issue several, or batch several addresses into one); ms/cycle
     // stays the time of polling all selected parameters. Cycle completion is
     // never presented as a request or diagnostic rate.
-    metrics_->setText(tr("%1 Hz | %2 ms/cycle | Errors: %3 | >100 ms: %4")
-        .arg(reqs_?reqs_*1000.0/ms:0,0,'f',1)
+    metrics_->setText(tr("%1 Hz | %2 ms/cycle | Errors: %3")
+        .arg(ms>0&&reqs_?reqs_*1000.0/ms:0,0,'f',1)
         // Review S08: the accumulated duration of the cycles completed inside
         // this window, not the window length divided by completions.
-        .arg(cycles_?statsCycleNs_/1e6/cycles_:0,0,'f',1).arg(errors_).arg(slowCycles_));
+        .arg(cycles_?statsCycleNs_/1e6/cycles_:0,0,'f',1).arg(errors_));
     if(ms>=500){cycles_=reqs_=statsCycleNs_=0;statsClock_.start();}
 }
 

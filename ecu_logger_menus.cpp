@@ -435,7 +435,7 @@ void EcuLoggerWindow::editOptions()
     preferences_->setValue("absoluteTime",absolute->isChecked());
     preferences_->setValue("debugLog",debug->isChecked());
     debugLogEnabled_=debug->isChecked();
-    if(debugLogEnabled_&&!debugLog_.isOpen()){
+    if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen())){
         openDebugLog();
         // Review R09: RAW capture starts now; an active session would only be
         // covered from this point on, so say that a session restart completes

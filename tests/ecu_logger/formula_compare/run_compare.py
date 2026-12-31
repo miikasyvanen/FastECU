@@ -142,6 +142,9 @@ def oracle_applicability(rec):
     # attribute - a fallback width of 3 is decoded as 0 by the oracle too.
     if rec.get("width") == 3:
         return False, "the oracle decodes 24-bit storage as 0"
+    if not rec.get("subuds") and rec.get("endian_attr") == "little":
+        return False, ("FastECU applies the endian attribute only to SUBUDS; "
+                       "the oracle would decode a different byte order")
     if not rec.get("type_present"):
         # No storagetype attribute: FastECU uses the unsigned fallback width
         # and the oracle uses "uint8" with capacity-based masking - the same
@@ -150,9 +153,6 @@ def oracle_applicability(rec):
     type_attr = rec.get("type_attr", "")
     if type_attr not in ORACLE_TYPES:
         return False, "the oracle cannot represent storage type '%s' faithfully" % type_attr
-    if not rec.get("subuds") and rec.get("endian_attr") == "little":
-        return False, ("FastECU applies the endian attribute only to SUBUDS; "
-                       "the oracle would decode a different byte order")
     return True, ""
 
 
@@ -572,6 +572,8 @@ def selftest():
         applicability_cases = [
             ({"kind": "switch"}, True),
             ({"kind": "param", "type_present": False}, True),
+            ({"kind": "param", "type_present": False, "width": 2, "endian_attr": "little"}, False),
+            ({"kind": "param", "type_present": False, "width": 2, "endian_attr": "little", "subuds": True}, True),
             ({"kind": "param", "type_present": False, "fallback": 3, "width": 3}, False),
             ({"kind": "param", "type_present": True, "type_attr": "uint16", "width": 2}, True),
             ({"kind": "param", "type_present": True, "type_attr": "int8", "width": 1}, True),
