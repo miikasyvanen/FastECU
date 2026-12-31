@@ -16,7 +16,7 @@ def extract(signature):
 methods=''.join(extract(sig) for sig in (
  'bool EcuLoggerWindow::recoverSession(', 'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
- 'QString EcuLoggerWindow::identityText(', 'int EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
+ 'QString EcuLoggerWindow::identityText(', 'int EcuLoggerWindow::convertValue(', 'int EcuLoggerWindow::convertValueAt(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
  'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::installPlan(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'bool EcuLoggerWindow::openAndInitialize(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::attemptReconnect(', 'void EcuLoggerWindow::startPolling(',
@@ -106,7 +106,7 @@ struct EcuLoggerWindow:QDialog{
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
     struct Session{bool saving()const{return false;}}session_;
-    int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0;
+    int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0,reqs_=0;
     QElapsedTimer statsClock_;QElapsedTimer debugStatsClock_;bool recovered_=false,singleSsm_=false;
     bool recoverSession(QString&);void updateStats(bool){}
     bool runDiagnostic(QString&){return false;}
@@ -118,7 +118,9 @@ struct EcuLoggerWindow:QDialog{
     void beginConsoleSession(){}
     void traceVin(const Bytes&,const Bytes&,const QString&){}
     int slowCycles_=0;QElapsedTimer cycleClock_;qint64 txNs_=0,rxNs_=0,waitNs_=0,decodeNs_=0,uiNs_=0,waitStartNs_=0;
-    void finishCycleTiming(qint64){}void captureSession(){}void showStoppedRate(){}
+    void finishCycleTiming(qint64){}QString lastSessionStamp_,lastRowStamp_;
+    void captureSession(const QString&st){lastSessionStamp_=st;}void showStoppedRate(){}
+    QString csvTime(){return QString("7.500");}
     void logStart(){}void logEvent(const QString &message){events+=message;}
     QString debugLines;bool batchPolling_=true;int debugCycles_=0;
     void debugLog(const QString &category,const QString &message){debugLines+=category+": "+message+"\n";}
@@ -139,10 +141,10 @@ struct EcuLoggerWindow:QDialog{
     void updateControls();void resetData();void clearSamples();void refreshSample(int);
     void stateChanged(){}void setStatus(const QString&s){statusText_=s;}
     void LOG_I(const QString&,bool,bool){}void LOG_W(const QString&,bool,bool){}
-    void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(){++rows;}
+    void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(const QString&st){++rows;lastRowStamp_=st;}
     void toggleRecording(){record=!record;}
     bool beginExchange(const Bytes&,uint8_t,int,QString&,bool=false);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,bool=false);
-    Bytes valueRequest(int)const;int convertValue(int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
+    Bytes valueRequest(int)const;int convertValue(int,const Bytes&,double&,QString&)const;int convertValueAt(int,int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
     bool installPlan(const SubudsPlan&,QString&);bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();bool openAndInitialize(QString&);void disconnectEcu();void attemptReconnect();void scheduleReconnect();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
     int autoReconnectAttempts_=0,autoReconnectMax_=3,reconnectBackoffMs_=0,cycleStartErrors_=0;
     bool reconnectPending_=false,reconnectStabilizing_=false,recordingBeforeFault_=false;
@@ -210,7 +212,70 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     assert(w.polling_&&w.samples_[0].valid&&!w.samples_[1].valid&&w.wire_==Vec<int>({0}));
     assert(w.cursor_==0&&w.errors_==1&&w.selected_[1]);
  });
- test("Short positive response fails, never shown as zero",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(w.fault_&&!w.samples_[0].valid&&!w.polling_&&w.adapter.sent.size()==1);});
+ test("F1: excluding every channel stops polling cleanly without auto-reconnect",[]{
+    EcuLoggerWindow w;w.connectOk();
+    Parameter p=w.def.parameters[0];p.pid=0x44;p.id="O44";w.addParameter(p);
+    w.selected_[1]=1;w.record=true;
+    w.beginPoll();
+    // Channel 0: short frame (conversion kind==0) -> excluded, polling continues.
+    w.adapter.reply({0x41,0xc,0x12});w.tick();
+    assert(w.polling_&&!w.fault_&&w.wire_==Vec<int>({1})&&w.rows==0);
+    // Channel 1: NRC 0x31 -> excluded -> wire_ empty -> clean stop, selection kept.
+    w.tick();w.adapter.reply({0x7f,1,0x31});w.tick();
+    assert(!w.polling_&&!w.fault_&&!w.reconnectPending_&&w.wire_.isEmpty()&&!w.timer.active);
+    assert(w.statusText_.find("No readable parameters remain")!=QString::npos);
+    assert(w.selected_==Vec<int>({1,1})&&!w.record&&w.rows==1);
+});
+ test("R09: CSV rows and RAW trace rows share one cycle stamp",[]{
+    EcuLoggerWindow w;w.connectOk();w.record=true;
+    w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();
+    assert(w.rows==1&&w.lastSessionStamp_==w.lastRowStamp_&&!w.lastSessionStamp_.isEmpty());
+    w.stopPolling();
+});
+ test("R11: a changed CVN warns and the reconnect continues",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();assert(w.connectEcu());
+    const QString expectedId=w.ecuId_,expectedCvn=w.cvn_;assert(!expectedCvn.isEmpty());
+    w.adapter.sent.clear();w.beginPoll();w.adapter.fail();w.tick();
+    assert(w.fault_&&w.reconnectPending_&&w.owned_);
+    w.attemptReconnect();
+    assert(w.autoReconnectAttempts_==1&&w.reconnectCvn_==expectedCvn&&w.fault_);
+    // Second attempt: the same ECU ID answers, but the CVN differs.
+    w.adapter.reply({0xea,0xa3,0x10,0x0f,0x92,0x04,0x5c,0x70,0x07,0xf3,0xfa,0xc9,0x8c,0x0b,0x83,0xfe});
+    w.adapter.reply({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0});
+    w.adapter.reply({0x49,6,1,0x02,0x00,0x00,0x00});
+    w.vin();
+    w.attemptReconnect();
+    assert(w.autoReconnectAttempts_==2&&w.ecuId_==expectedId&&w.polling_&&!w.fault_&&!w.reconnectPending_);
+    assert(w.events.find("Reconnected")!=QString::npos);
+    assert(w.events.find("the CVN changed")!=QString::npos);
+    w.disconnectEcu();
+});
+ test("R12: exhausted auto-reconnect releases the adapter",[]{
+    EcuLoggerWindow w;w.connectOk();
+    w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_&&w.owned_);
+    w.attemptReconnect();w.attemptReconnect();w.attemptReconnect();
+    assert(w.autoReconnectAttempts_==3&&w.owned_&&w.fault_);
+    w.attemptReconnect();   // exhausted: normal disconnect path releases.
+    assert(w.autoReconnectAttempts_==0&&!w.owned_&&!w.connected_&&!w.fault_&&!w.polling_&&!w.reconnectPending_);
+    assert(w.adapter.releases>=3);
+    assert(w.statusText_.find("Auto-reconnect failed after 3 attempts")!=QString::npos);
+    assert(w.statusText_.find("released")!=QString::npos);
+    assert(w.startButton.enabled&&w.startButton.text=="Start");
+});
+ test("R12: exhausted auto-reconnect keeps Fault and Retry when release fails",[]{
+    EcuLoggerWindow w;w.connectOk();
+    w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_&&w.owned_);
+    w.attemptReconnect();w.attemptReconnect();w.attemptReconnect();
+    w.adapter.releaseOk=false;
+    w.attemptReconnect();   // exhausted: disconnectEcu cannot release.
+    assert(w.owned_&&w.fault_&&!w.connected_&&!w.polling_&&!w.reconnectPending_);
+    assert(w.statusText_.find("Auto-reconnect failed after 3 attempts")!=QString::npos);
+    assert(w.statusText_.find("could not be released")!=QString::npos);
+    assert(w.startButton.enabled&&w.startButton.text=="Retry");
+    assert(w.stopButton.enabled);
+    w.adapter.releaseOk=true;w.disconnectEcu();assert(!w.owned_&&!w.fault_);
+});
+ test("Short positive response fails, never shown as zero",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(!w.samples_[0].valid&&!w.polling_&&!w.fault_&&w.wire_.isEmpty()&&w.adapter.sent.size()==1&&w.statusText_.find("No readable parameters remain")!=QString::npos);});
  test("A single parameter conversion failure keeps the logger polling",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);c2.expression="1/(x-x)";extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000);assert(!w.samples_[1].valid&&!w.samples_[1].seen);assert(!w.fault_&&w.polling_&&w.timer.active&&w.connected_);w.stopPolling();});
  test("Conversion failure does not stop the next poll cycle",[]{EcuLoggerWindow w;w.def.id="SSM";w.ssmIdentity();Parameter extra;extra.id="P2";Conversion c2;c2.type=storage("uint16",2);c2.expression="1/(x-x)";extra.conversions.append(c2);w.addParameter(extra);w.selected_={1,1};assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();w.adapter.reply({0xe8,0x1f,0x40,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&!w.samples_[1].valid);w.tick();w.adapter.reply({0xe8,0x27,0x10,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2500&&!w.samples_[1].valid&&w.polling_&&!w.fault_);w.stopPolling();});
  test("Resolved negative response does not use stale sample",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x7f,1,0x11});w.tick();assert(!w.samples_[0].valid&&!w.fault_&&w.polling_&&w.timer.active);w.stopPolling();});
@@ -226,7 +291,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("RAW verification trail not captured while the debug log is closed",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000&&w.verifyRaw_.isEmpty());w.stopPolling();});
  test("RAW verification trail captured while the debug log is open",[]{EcuLoggerWindow w;w.connectOk();w.debugLog_.opened_=true;w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.verifyRaw_.size()==1&&w.verifyRaw_[0]==Bytes({0x41,0xc,0x1f,0x40}));w.stopPolling();});
  test("Transport fault schedules bounded auto-reconnect",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.drain();assert(w.fault_&&w.owned_&&!w.polling_&&w.reconnectPending_&&w.reconnectTimer_.active);w.disconnectEcu();});
- test("Data-stage faults never auto-reconnect",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(w.fault_&&!w.polling_&&!w.reconnectPending_&&!w.reconnectTimer_.active&&w.adapter.releases==0);w.disconnectEcu();});
+ test("Data-stage faults never auto-reconnect",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x41,0xc,0x12});w.tick();assert(!w.fault_&&!w.polling_&&!w.reconnectPending_&&!w.reconnectTimer_.active&&w.adapter.releases==0);assert(w.statusText_.find("No readable parameters remain")!=QString::npos);w.disconnectEcu();});
  test("Auto-reconnect reopens and resumes polling",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_&&w.reconnectPending_&&w.reconnectTimer_.active);w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();w.attemptReconnect();assert(w.adapter.releases==1&&w.adapter.opens==2&&w.owned_&&w.connected_&&!w.fault_&&w.autoReconnectAttempts_==1&&w.reconnectStabilizing_&&w.polling_&&w.timer.active);w.stopPolling();});
  test("Reconnect counter resets only after stable poll cycles",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();w.attemptReconnect();assert(w.autoReconnectAttempts_==1&&w.reconnectStabilizing_);w.reconnectStableNeeded_=1;w.tick();w.adapter.reply({0x7f,1,0x11});w.tick();assert(w.autoReconnectAttempts_==1&&w.reconnectStabilizing_&&w.reconnectStableCycles_==0);w.tick();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(w.autoReconnectAttempts_==0&&!w.reconnectStabilizing_);w.stopPolling();});
  test("Auto-reconnect resumes recording active before the fault",[]{EcuLoggerWindow w;w.connectOk();w.record=true;w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_&&w.recordingBeforeFault_&&!w.recording());w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();w.attemptReconnect();assert(w.recording()&&!w.recordingBeforeFault_);w.stopPolling();});

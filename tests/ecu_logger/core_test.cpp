@@ -228,6 +228,34 @@ int main() {
             const std::string saved((std::istreambuf_iterator<char>(in3)),std::istreambuf_iterator<char>());
             check(saved=="01234567890123456789\n");
             std::remove(p3.c_str());std::remove((p3+".1").c_str());
+            // Review tail: a record larger than the whole cap is kept after
+            // rotation (never dropped for size); the fresh file may exceed the
+            // cap by exactly that record. With rotation disabled it is dropped
+            // and counted like any other record that cannot fit.
+            const std::string p4="ecu_logger_debuglog_oversize.tmp";
+            const std::string big(100,'X');
+            {
+                DebugLog log4;
+                check(log4.open(p4,30,3));
+                log4.write(big);
+                check(log4.rotations()==1&&!log4.failed()&&log4.dropped()==0);
+                // close() flushes the sink; the kept record is on disk after it.
+                log4.close();
+                std::ifstream in4(p4);
+                const std::string saved4((std::istreambuf_iterator<char>(in4)),std::istreambuf_iterator<char>());
+                check(saved4==big+"\n");
+                std::remove(p4.c_str());
+                for(int i=1;i<=3;++i)std::remove((p4+"."+std::to_string(i)).c_str());
+            }
+            {
+                DebugLog log5;
+                check(log5.open(p4,30,0));
+                log5.write(big);
+                check(log5.dropped()==1&&!log5.failed()&&log5.rotations()==0);
+                log5.close();
+                std::remove(p4.c_str());
+                for(int i=1;i<=3;++i)std::remove((p4+"."+std::to_string(i)).c_str());
+            }
         }
     }
     // Partial log recovery naming.
@@ -258,6 +286,17 @@ int main() {
         check(uniqueBackupName("X.csv",none).empty());
         check(uniqueBackupName(".part",none).empty());
         check(uniqueBackupName("",none).empty());
+        // Review R15: the recovered CSV name stays unique too - repeated
+        // recovery within one second (same stamp) walks .1, .2, ...
+        const auto hasTarget=[](const std::string&p){return p=="X.csv";};
+        const auto hasStamp=[](const std::string&p){return p=="X.csv"||p=="X.recovered_STAMP.csv";};
+        const auto hasStamp1=[](const std::string&p){return p=="X.csv"||p=="X.recovered_STAMP.csv"||p=="X.recovered_STAMP.1.csv";};
+        check(partialRecoveryName("X.csv.part","STAMP",hasTarget)=="X.recovered_STAMP.csv");
+        check(partialRecoveryName("X.csv.part","STAMP",hasStamp)=="X.recovered_STAMP.1.csv");
+        check(partialRecoveryName("X.csv.part","STAMP",hasStamp1)=="X.recovered_STAMP.2.csv");
+        const auto hasDirTarget=[](const std::string&p){return p=="C:/logs/X.csv";};
+        check(partialRecoveryName("C:/logs/X.csv.part","STAMP",none)=="C:/logs/X.csv");
+        check(partialRecoveryName("C:/logs/X.csv.part","STAMP",hasDirTarget)=="C:/logs/X.recovered_STAMP.csv");
     }
     // Partial log recovery: CSV structure validation, corrupt-tail removal,
     // header quoting and explicit malformed-interior reporting (review H10).

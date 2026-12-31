@@ -28,11 +28,14 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    (adapter loss, ECU sleep, host resume) schedules a bounded auto-reconnect:
    up to three attempts with a one-second backoff, each logged, that reopens
    the interface and resumes polling; data-stage faults never take this path.
-   When the attempts are exhausted the existing flow applies: choose
-   Retry to release the old connection, recheck ownership and initialize
-   the ECU again, or Stop to release it without reconnecting. If the driver
-   cannot confirm release, FastECU blocks acquisition. Check the adapter and
-   try again. A persistent driver error may require restarting FastECU.
+   A known-but-different CAL ID, CVN or VIN on reconnect warns and continues;
+   only a different ECU ID stops the reconnect by itself.
+   When the attempts are exhausted the logger releases the adapter itself
+   through the normal disconnect path and reports the release result; Start
+   (or Retry when the release failed) reconnects from a clean state. If the
+   driver cannot confirm release, FastECU blocks acquisition. Check the
+   adapter and try again. A persistent driver error may require restarting
+   FastECU.
    Stop clears the displayed samples, retains the last applicable parameter
    list for editing, and labels the last ECU identity. Next Start revalidates it.
 5. Start file log creates a new CSV in the configured datalog directory.
@@ -59,7 +62,8 @@ fall back to the first conversion. ECU capability checks still apply.
   and under Logging > Recover partial logs... lists every found .csv.part
   except the one being recorded right now. Recover validates the CSV
   structure, drops a corrupt trailing line left by the interrupted write,
-  saves the cleaned result as .csv (never overwriting an existing file) and
+  saves the cleaned result as .csv (never overwriting an existing file; a
+  second recovery within the same second walks .1, .2, ... suffixes) and
   preserves the raw original as .recovered; Delete removes it. A read,
   validation or write failure is reported and leaves the original intact.
 - **Save full session** writes `fastecu_session_*.csv` to the datalog directory.
@@ -141,14 +145,17 @@ folder for later analysis. The debug log keeps the vehicle identity (VIN, ECU/CA
 ID) so a recording can be matched to the car. Open full size
 logger defaults to maximized. Disable it for the saved normal size, bounded by
 the current screen work area. Reset Data is on Dash.
-The bottom-right status area shows the same completed-cycle rate in polls/s
-and Hz. Graph remembers checked IDs per logger profile across reconnects and
+The bottom-right status area shows the rate of the data requests actually
+sent in Hz, alongside ms/cycle, the error count and the slow-cycle count.
+Graph remembers checked IDs per logger profile across reconnects and
 restarts. If saved IDs no longer overlap, up to two channels appear by
 default. A deliberately empty selection stays empty. An explicitly opened scheme can override that choice. In the log
 viewer, use Label size (8–28 pt) to resize the parameter list, plot labels and readings. The
 setting is stored in log_viewer.ini.
 
-The rate counts complete polls per second. The slow counter counts completed
+The Hz rate counts the data requests actually sent: one polling cycle may
+issue several, or batch several addresses into one. The ms/cycle field is the
+time of polling all selected parameters. The slow counter counts completed
 cycles longer than 100 ms, including the configured interval. Disconnect
 resets the current rate to zero and preserves counters until the next start.
 Timing fields use milliseconds with three decimals. TX includes request
@@ -161,14 +168,24 @@ trace and CSV writes. Scheduling and other work also affect total cycle time.
 When Debug log is enabled, keep the matching `fastecu_debug_*.log.trace`
 alongside the CSV and TXT files. This separate file retains initialization,
 VIN payloads, the definition hash, and RAW samples beyond normal log rotation.
-Capture stops below 64 MiB free to reserve space for CSV. Check free space and
-review vehicle identifiers before sharing. After updating from older builds,
+The ring log and the RAW trace are independent files: a ring failure (write
+error, aborted rotation, full file) never stops a healthy trace and vice
+versa; ring data loss is reported once per file. Every rotated ring file
+re-emits the build/definition banner, including the session identity.
+Capture stops below 64 MiB free - checked before the trace opens and every 64
+rows during a recording - to reserve space for CSV; the ring log and CSV
+recording are unaffected. Enabling the Debug log during an active session
+covers it from that point on; restart polling to capture the RAW trace from
+the beginning. Check free space and review vehicle identifiers before
+sharing. After updating from older builds,
 run qmake once to install the build-time Git revision rule. Subsequent builds
 refresh the revision automatically. Source archives can report unavailable.
 
 RAW rows follow completed polls, even when CSV recording is off. Row numbers
-span reconnects and CSV files in the window. Time is relative to the session,
-as in Save full session. A CSV's detailed first row names its session_cycle.
+span reconnects and CSV files in the window. While a CSV recording runs, every
+RAW row carries the exact stamp of its CSV row, so each recorded row maps
+unambiguously to its RAW data; otherwise time is relative to the session, as
+in Save full session. A CSV's detailed first row names its session_cycle.
 Columns include hidden inputs. Hex contains decoder input (including service
 and PID for OBD), with a dash for missing replies. Each recording TXT contains
 its own connection details and events. Full-session TXT includes all connections
@@ -180,7 +197,10 @@ batch produces no samples. Transport faults still use normal recovery.
 
 An invalid length or NRC 0x31 on a matched individual OBD/SSM read excludes
 that channel while other channels remain. Its CSV column stays blank until
-reconnect. Malformed SUBUDS batches still stop polling to avoid misalignment.
+reconnect. When the last remaining channel is excluded, polling stops cleanly
+with an explicit message - this is not a transport fault, no auto-reconnect
+starts and the selection stays intact. Malformed SUBUDS batches still stop
+polling to avoid misalignment.
 
 Use Logging > Open Logger Scheme while disconnected. Select the corresponding
 XML definition and protocol first. FastECU reads logscheme/parameter/element
@@ -224,7 +244,8 @@ DIDs and reads them in one 22 request per cycle. This changes temporary
 diagnostic state. A lost dynamic DID response (7F 22 31) triggers one
 session recovery with an ECU ID check and DID rebuild. Transport loss
 still requires Retry. SSM groups up to 16 addresses per A8 request.
-The live rate and cycle duration measure complete polling cycles.
+The live Hz rate counts the data requests sent; the cycle duration measures
+complete polling cycles.
 
 The logger shares adapter selection with the main window. Connect > Options
 controls the CSV filename ({time}, {protocol}, {ecu}, {cal}) and optional
@@ -413,8 +434,12 @@ bash deployment/build_win64_msys2.sh
 ```
 
 The first command runs actual C++ core logic and extracted production lifecycle
-methods against synthetic Qt/adapter doubles, plus static menu, settings and
-transport-integration guards. It also runs the `formula_compare` selftest (the
+methods against synthetic Qt/adapter doubles (including the clean stop when
+every channel is excluded, the reconnect identity warnings, the adapter
+release after exhausted auto-reconnect and the shared CSV/RAW cycle stamp),
+extracted debug-log/RAW-trace lifecycle methods against an injectable
+in-memory ring log (failure separation, rotation banner, disk reserve), plus
+static menu, settings and transport-integration guards. It also runs the `formula_compare` selftest (the
 FastECU side of the conversion-comparison harness; see
 `formula_compare/README.md` for the full FastECU-vs-RomRaider comparison, which
 needs the logger definition files and a RomRaider source tree).

@@ -162,7 +162,7 @@ int main(int argc,char **argv){
         assert(all.count("Log started at: ")==3&&all.contains("Receive/transport error"));
         assert(all.contains(files.first().toUtf8())&&all.contains("File logging is off."));
         const auto rate=w.findChild<QLabel*>("loggerMetrics")->text();
-        assert(rate.startsWith("0.0 polls/s (0.0 Hz)")&&rate.contains("-- ms/cycle"));
+        assert(rate.startsWith("0.0 Hz | -- ms/cycle"));
         QFile csv(tmp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
         ecu_logger::LogReader reader;
         while(!csv.atEnd())assert(reader.read(csv.readLine().toStdString()));
@@ -175,12 +175,46 @@ int main(int argc,char **argv){
         const auto data=raw.readAll();
         assert(data.mid(data.lastIndexOf("File logging is off")).contains("raw: row "));
         int n=0;
+        QList<QByteArray> traceRows;
         for(const auto &line:data.split('\n'))if(line.contains("raw: row ")){
             ++n;assert(line.contains("raw: row "+QByteArray::number(n)+" t="));
-            if(n<=int(reader.points.size()))
-                assert(line.contains(" t="+QByteArray::number(reader.points[n-1].seconds,'f',3)+" "));
+            traceRows<<line;
         }
-        assert(n>=int(reader.points.size())&&data.contains(" 410b64\n"));
+        assert(n>=int(reader.points.size()));
+        // Review R09: while a CSV recording runs, every RAW row carries the
+        // exact stamp of its CSV row - each phase-1 recording stamp is present
+        // in the trace instead of the session clock.
+        const auto logFiles=QDir(tmp.path()).entryList({"fastecu_logger_*.csv"});
+        assert(logFiles.size()==2);
+        for(const auto &name:logFiles){
+            QFile c(tmp.filePath(name));assert(c.open(QIODevice::ReadOnly));
+            c.readLine();
+            while(!c.atEnd()){
+                const QString stamp=QString::fromLatin1(c.readLine()).section(',',0,0);
+                bool found=false;
+                for(const auto &t:traceRows)if(t.contains(" t="+stamp.toUtf8()+" ")){found=true;break;}
+                assert(found);
+            }
+        }
+        // After recording stopped the session clock stamps the rows again: the
+        // region between the first "File logging is off" marker (the recording-
+        // off Start) and the next log start grows monotonically and contains
+        // the last recorded session point.
+        const int regionStart=data.indexOf("File logging is off");
+        assert(regionStart>=0);
+        const int regionEnd=data.indexOf("Log started at: ",regionStart);
+        const auto region=data.mid(regionStart,(regionEnd<0?data.size():regionEnd)-regionStart);
+        double prev=-1;bool lastPointSeen=false;int regionRows=0;
+        for(const auto &line:QString::fromLatin1(region).split('\n'))if(line.contains("raw: row ")){
+            const int at=line.indexOf(QStringLiteral(" t="));
+            const double stamp=line.mid(at+3,line.indexOf(' ',at+3)-at-3).toDouble();
+            assert(stamp>=prev);prev=stamp;++regionRows;
+            if(qFuzzyCompare(1.0+stamp,1.0+reader.points.back().seconds))lastPointSeen=true;
+        }
+        // The recording-off Start guarantees at least one more completed
+        // cycle; its row (and the last session point) carry the session clock.
+        assert(regionRows>=1&&lastPointSeen);
+        assert(data.contains(" 410b64\n"));
         assert(data.contains("raw: row "+QByteArray::number(int(reader.points.size()))+" t="));
         auto *g=w.findChild<QListWidget*>("graphChannels");assert(g->count()==1);
         g->item(0)->setCheckState(Qt::Unchecked);g->item(0)->setCheckState(Qt::Checked);
@@ -277,7 +311,7 @@ int main(int argc,char **argv){
                     assert(timing.contains("timing: cycle=")&&timing.contains(" tx=")&&timing.contains(" rx="));
                     assert(timing.contains(" decode=")&&timing.contains(" csv=")&&!timing.contains("raw: row"));
                     assert(timing.contains("slow=1")&&timing.contains(" response_wait=")&&timing.contains(" ui="));
-                    assert(w.findChild<QLabel*>("loggerMetrics")->text().startsWith("0.0 polls/s"));
+                    assert(w.findChild<QLabel*>("loggerMetrics")->text().startsWith("0.0 Hz"));
                     assert(data.contains("session_cycle="));
                     verified=true;
                 }
@@ -441,7 +475,7 @@ int main(int argc,char **argv){
                 auto *graph=w.findChild<QListWidget*>("graphChannels");
                 assert(graph->item(map)->checkState()&&!graph->item(1-map)->checkState());
                 auto *metrics=w.findChild<QLabel*>("loggerMetrics");
-                assert(metrics&&metrics->text().contains("polls/s")&&metrics->text().contains(" Hz"));
+                assert(metrics&&metrics->text().contains(" Hz")&&metrics->text().contains("ms/cycle"));
                 assert(metrics->alignment()&Qt::AlignRight);
                 graph->item(map)->setCheckState(Qt::Unchecked);
                 graph->item(1-map)->setCheckState(Qt::Checked);

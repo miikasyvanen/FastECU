@@ -84,7 +84,13 @@ assert 'debugStatsClock_.invalidate();' in extract(window,'void EcuLoggerWindow:
 assert 'QString EcuLoggerWindow::definitionXmlSha() const' in window
 assert 'start: %1 | definition: %2 | XML: %3 | SHA-256: %4' in window
 vrow=extract(window,'void EcuLoggerWindow::logCsvVerifyRow(')
-assert 'dep=' in vrow and 'logged.contains(ref.first)' in vrow and 'walk(ref.first,ref.second)' in vrow
+assert 'dep=' in vrow and 'logged.contains(ref)' in vrow and 'walk(ref.first,ref.second)' in vrow
+# Review R10: dependency values are recomputed with the referenced conversion
+# unit, never the displayed sample.
+assert 'convertValueAt(row,unit,raw,value,depError)' in vrow
+cva=extract(window,'int EcuLoggerWindow::convertValueAt(')
+assert 'unit<0||unit>=p.conversions.size()' in cva
+assert 'return convertValueAt(row,units_[row],response,value,error);' in extract(window,'int EcuLoggerWindow::convertValue(')
 # P0: bounded auto-reconnect after transport faults (review C1,C2,H4,H5,H6);
 # P0-2 cancellable timer + cancellation before the ownership check;
 # P0-3 session identity preserved across attempts; P1-4 successful cycles only.
@@ -107,8 +113,45 @@ assert 'revision_!=prevRevision||port_!=prevPort' in reconn
 assert 'if(autoReconnectAttempts_==0){' in reconn
 assert 'reconnectEcuId_=ecuId_;reconnectCalId_=calId_;reconnectCvn_=cvn_;reconnectVin_=vin_;' in reconn
 assert 'ecuId_!=reconnectEcuId_' in reconn
-assert 'calId_!=reconnectCalId_' in reconn and 'cvn_!=reconnectCvn_' in reconn and 'vin_!=reconnectVin_' in reconn
+# Review R11: an identity change other than the ECU ID warns and continues.
+assert 'identityChanged(tr("CAL ID"),reconnectCalId_,calId_);' in reconn
+assert 'identityChanged(tr("CVN"),reconnectCvn_,cvn_);' in reconn
+assert 'identityChanged(tr("VIN"),reconnectVin_,vin_);' in reconn
+assert 'Auto-reconnect warning: the %1 changed' in reconn
+assert 'calId_!=reconnectCalId_' not in reconn and 'cvn_!=reconnectCvn_' not in reconn and 'vin_!=reconnectVin_' not in reconn
 assert 'recordingBeforeFault_&&!recording()' in reconn
+# Review R12: exhausted auto-reconnect releases the adapter through the
+# normal disconnect path instead of leaving it held.
+assert 'if(held)disconnectEcu();' in reconn
+# Review F1: an emptied wire_ stops polling cleanly instead of erroring forever.
+assert 'if(polling_&&wire_.isEmpty()){' in poll and 'stopPolling();' in poll
+assert 'No readable parameters remain' in poll
+# Review R09: one stamp per cycle, shared by the CSV row and the RAW trace row;
+# the detailed record is anchored when RAW capture starts during a recording.
+assert 'const QString cycleStamp=recording()?csvTime():QString();' in poll
+assert 'captureSession(cycleStamp);' in poll and 'appendCsvRow(cycleStamp);' in poll
+assert 'void EcuLoggerWindow::captureSession(const QString &csvStamp)' in window
+assert 'void EcuLoggerWindow::appendCsvRow(const QString &time)' in window
+odb=extract(window,'void EcuLoggerWindow::openDebugLog(')
+assert 'if(recording()&&trace_.isOpen())' in odb and 'logCsvVerifyRow(rd,csvTime());' in odb
+# Review R14: the RAW trace keeps a named 64 MiB reserve, checked at open and
+# every 64 rows.
+assert 'constexpr qint64 traceMinFreeBytes=64*1024*1024;' in window
+trw=extract(window,'void EcuLoggerWindow::traceRow(')
+assert 'sessionCycle_%64==0' in trw and 'traceMinFreeBytes' in trw
+assert 'freeBytes<traceMinFreeBytes' in odb
+# Review R16: the metrics label shows the rate of the data requests sent.
+assert 'reqs_=0;' in extract(window,'void EcuLoggerWindow::startPolling(')
+assert '%1 Hz | %2 ms/cycle | Errors: %3 | >100 ms: %4' in window
+assert '0.0 Hz | -- ms/cycle | Errors: %1 | >100 ms: %2' in window
+assert 'reqs_*1000.0/ms' in extract(window,'void EcuLoggerWindow::updateStats(')
+# Review tail: the ring/trace failure separation and the rotation banner.
+dbg=extract(window,'void EcuLoggerWindow::debugLog(')
+assert '!debugLog_.isOpen()&&!trace_.isOpen()' in dbg
+assert 'rotations()!=rotationsBefore' in dbg and 'logBuildBanner();' in dbg
+assert 'ringFailedReported_' in dbg and 'ringDroppedReported_' in dbg
+assert 'void EcuLoggerWindow::logBuildBanner()' in window
+assert 'Session: %1' in extract(window,'void EcuLoggerWindow::logBuildBanner(')
 inits=extract(window,'bool EcuLoggerWindow::initializeEcu(')
 assert 'd->subuds&&!reconnectEcuId_.isEmpty()&&ecuId_!=reconnectEcuId_' in inits
 assert inits.index('reconnectEcuId_')<inits.index('configureSubuds(error)')
