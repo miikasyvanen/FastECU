@@ -5,6 +5,7 @@
 #include "ecu_logger_subuds.h"
 #include "ecu_logger_session.h"
 #include "ecu_logger_scheme.h"
+#include "ecu_logger_debuglog.h"
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QDateTime>
@@ -120,8 +121,16 @@ private:
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
     QCheckBox *autoRecord_;
     QSettings *preferences_=nullptr;
-    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_;
+    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*fastPollAction_;
     QMenu *recent_;
+    bool fastPoll_=true;
+    ecu_logger::DebugLog debugLog_;
+    bool debugLogEnabled_=false;
+    int debugCycles_=0;
+    QElapsedTimer debugStatsClock_;
+    void debugLog(const QString &category,const QString &message);
+    void openDebugLog();
+    void closeDebugLog();
     ecu_logger::LoggerScheme scheme_;
     int gaugeColumns_=3,gaugeSize_=24;
     bool showExtrema_=true;
@@ -133,6 +142,10 @@ private:
     void chooseScheme(bool save);
     void openScheme(const QString &path);
     void saveScheme(const QString &path);
+    void recoverPartialLogs();
+    QString partialRecoveryName(const QString &path) const;
+    bool partialScanDone_=false;
+    QAction *partialAction_;
     bool reviewScheme(ecu_logger::LoggerScheme &candidate);
     void schemeError(const QString &error);
     void schemeSuccess(const QString &path,const QString &message);

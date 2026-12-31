@@ -110,6 +110,7 @@ struct EcuLoggerWindow{
     void LOG_I(const QString&,bool,bool){++infos;}void LOG_W(const QString&,bool,bool){++warnings;}
     QString events;
     void logEvent(const QString&s){events+=s;events+="|";}
+    void debugLog(const QString&,const QString&){}
     bool absoluteTime_=false;
     QString csvName(){return QStringLiteral("fastecu_logger_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+".csv";}
     QString csvTime(){return QString::number(csvClock_.elapsed()/1000.0,'f',3);}

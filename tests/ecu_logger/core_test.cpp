@@ -1,8 +1,13 @@
 #include "ecu_logger_subuds.h"
 #include "ecu_logger_history.h"
 #include "ecu_logger_csv.h"
+#include "ecu_logger_debuglog.h"
+#include "ecu_logger_partfiles.h"
 #include <cassert>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 using namespace ecu_logger;
 int main() {
@@ -109,5 +114,48 @@ int main() {
     check(ambiguous.read("Time,RPM")&&!ambiguous.read("250,800"));
     LogReader invalidCsv;
     check(!invalidCsv.read("Time (minutes),RPM")&&!invalidCsv.read(std::string(65537,'z')));
-    std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap and CSV assertions\n";
+    // Debug log sink: capped appends, flattened newlines, silence after close.
+    {
+        const std::string path="ecu_logger_debuglog_core_test.tmp";
+        std::remove(path.c_str());
+        DebugLog log;
+        check(!log.open("/nonexistent-directory-xyz/debug.log"));
+        check(!log.open(path,0));
+        check(log.open(path,200));
+        check(log.isOpen()&&log.dropped()==0&&log.path()==path);
+        log.write("[00:00:00.000] event: first");
+        log.write("line with\nembedded newline");
+        check(log.dropped()==0);
+        log.close();
+        check(!log.isOpen());
+        log.write("after close");
+        std::ifstream in(path);
+        const std::string content((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+        check(content=="[00:00:00.000] event: first\nline with embedded newline\n");
+        check(log.open(path,30));
+        log.write("01234567890123456789");
+        log.write("01234567890123456789");
+        check(log.dropped()==1&&log.bytes()==21);
+        log.close();
+        std::ifstream again(path);
+        const std::string text((std::istreambuf_iterator<char>(again)),std::istreambuf_iterator<char>());
+        check(text=="01234567890123456789\n");
+        std::remove(path.c_str());
+    }
+    // Partial log recovery naming.
+    {
+        const auto none=[](const std::string&){return false;};
+        const auto exists=[](const std::string&p){return p=="C:\\logs\\X.csv"||p=="/logs/Y.csv";};
+        check(partialRecoveryName("C:\\logs\\X.csv.part","STAMP",none)=="C:\\logs\\X.csv");
+        check(partialRecoveryName("X.part","STAMP",none)=="X.csv");
+        check(partialRecoveryName("X.CSV.PART","STAMP",none)=="X.csv");
+        check(partialRecoveryName("logs/backup.part","STAMP",none)=="logs/backup.csv");
+        check(partialRecoveryName("/logs/Y.csv.part","STAMP",exists)=="/logs/Y.recovered_STAMP.csv");
+        check(partialRecoveryName("X.csv","STAMP",none).empty());
+        check(partialRecoveryName("X.txt","STAMP",none).empty());
+        check(partialRecoveryName(".part","STAMP",none).empty());
+        check(partialRecoveryName("part","STAMP",none).empty());
+        check(partialRecoveryName("","STAMP",none).empty());
+    }
+    std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap, CSV, debug log and partial log assertions\n";
 }

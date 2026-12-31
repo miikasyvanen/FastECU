@@ -51,7 +51,10 @@ fall back to the first conversion. ECU capability checks still apply.
 - **Auto write log on start** is off by default. When enabled it opens a new
   temporary .csv.part before the first cycle. End file log, disconnect,
   close or a polling fault finalizes the CSV. An interrupted process can
-  leave the partial file for manual recovery. A write failure is reported.
+  leave the partial file behind; the dialog also offered on window opening
+  and under Logging > Recover partial logs... lists every found .csv.part
+  and recovers it as .csv (never overwriting an existing file) or deletes
+  it. A write failure is reported.
 - **Save full session** writes `fastecu_session_*.csv` to the datalog directory.
   It includes completed cycles up to the click, even when file logging was
   off, across Stop and Retry. It works while polling or stopped. It does
@@ -114,10 +117,16 @@ IDs, units and selection remain scoped to each path, protocol and endpoint.
 Use Connect > Connect to ECU to start or retry and Disconnect from ECU to stop.
 Auto connect on start runs once when opening the logger.
 It skips a missing interface, empty selection or unavailable previous profile.
+Fast Poll Mode is checked by default and batches several SSM addresses into one
+request; disable it to read one address per request, for example to compare SSM
+polling speed. SUBUDS keeps its batched 22 request by protocol design.
 Exit drains pending reads and releases the adapter. Options controls the logger
 font and point size, console size, gauge size and columns, and minimum/maximum
-visibility. Open full size logger defaults to maximized. Disable it for the saved
-normal size, bounded by the current screen work area. Reset Data is on Dash.
+visibility. Debug log is off by default; when enabled it writes events, CSV
+operations and 10-second cycle statistics to fastecu_debug_*.log in the datalog
+folder for later analysis. The debug log never contains the VIN. Open full size
+logger defaults to maximized. Disable it for the saved normal size, bounded by
+the current screen work area. Reset Data is on Dash.
 The rate counts complete polls per second.
 
 Use Logging > Open Logger Scheme while disconnected. Select the corresponding

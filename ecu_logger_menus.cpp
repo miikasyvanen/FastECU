@@ -1,12 +1,16 @@
 #include "ecu_logger_window.h"
 #include "ecu_logger_graph.h"
+#include "ecu_logger_partfiles.h"
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontComboBox>
 #include <QFontDatabase>
 #include <QFormLayout>
@@ -24,6 +28,7 @@
 #include <QStandardItemModel>
 #include <QTableWidget>
 #include <QTimer>
+#include <QVBoxLayout>
 
 using namespace ecu_logger;
 
@@ -42,6 +47,15 @@ void EcuLoggerWindow::createMenus()
         preferences_->setValue("autoConnect",on);
         if(on&&definition())preferences_->setValue("last/"+QString::fromLatin1(transport_.toUtf8().toHex()),group());
     });
+    fastPollAction_=connection->addAction(tr("Fast Poll Mode"));
+    fastPollAction_->setCheckable(true);
+    fastPollAction_->setToolTip(tr("Batch several SSM addresses into one request (default). "
+        "Disable to read one address per request, for example to compare SSM polling speed. "
+        "SUBUDS reads its batched 22 request by protocol design and is not affected."));
+    connect(fastPollAction_,&QAction::toggled,this,[this](bool on){
+        fastPoll_=on;
+        if(preferences_)preferences_->setValue("fastPoll",on);
+    });
     connection->addSeparator();
     connection->addAction(tr("Options..."),this,&EcuLoggerWindow::editOptions);
     exitAction_=connection->addAction(tr("Exit"),this,&QWidget::close);
@@ -55,6 +69,8 @@ void EcuLoggerWindow::createMenus()
     saveAction_=logging->addAction(tr("Save Logger Scheme..."),this,[this]{chooseScheme(true);});
     recent_=logging->addMenu(tr("Recent Logger Scheme"));
     logging->addSeparator();
+    partialAction_=logging->addAction(tr("Recover partial logs..."),this,[this]{recoverPartialLogs();});
+    partialAction_->setToolTip(tr("Scan the datalog folder for .csv.part files left by interrupted recordings."));
     autoWrite_=logging->addAction(tr("Auto write log on start"));
     autoWrite_->setCheckable(true);
     connect(autoWrite_,&QAction::toggled,autoRecord_,&QCheckBox::setChecked);
@@ -237,12 +253,82 @@ void EcuLoggerWindow::saveScheme(const QString &path)
                   .arg(QFileInfo(path).fileName()).arg(scheme_.matched.size()).arg(scheme_.missing.size()));
 }
 
+QString EcuLoggerWindow::partialRecoveryName(const QString &path) const
+{
+    return QString::fromStdString(ecu_logger::partialRecoveryName(
+        path.toStdString(),
+        QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss").toStdString(),
+        [](const std::string &candidate){return QFileInfo::exists(QString::fromStdString(candidate));}));
+}
+
+void EcuLoggerWindow::recoverPartialLogs()
+{
+    if(!preferences_||datalogDirectory_.isEmpty())return;
+    const QDir directory(datalogDirectory_);
+    if(!directory.exists())return;
+    const auto parts=directory.entryInfoList(QStringList()<<QStringLiteral("*.csv.part"),QDir::Files,QDir::Time);
+    if(parts.isEmpty())return;
+    QDialog dialog(this);dialog.setWindowTitle(tr("Partial log files"));
+    auto *layout=new QVBoxLayout(&dialog);
+    auto *note=new QLabel(tr("These .csv.part recordings were never finalized (the process was interrupted).\n"
+        "Recover keeps the recorded rows and renames the file to .csv; Delete removes it."),&dialog);
+    note->setWordWrap(true);layout->addWidget(note);
+    auto *table=new QTableWidget(static_cast<int>(parts.size()),4,&dialog);
+    table->setHorizontalHeaderLabels({tr("File"),tr("Size, bytes"),tr("Modified"),tr("Action")});
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
+    for(int i=0;i<table->rowCount();++i){
+        const QFileInfo &file=parts.at(i);
+        table->setItem(i,0,new QTableWidgetItem(file.fileName()));
+        table->setItem(i,1,new QTableWidgetItem(QString::number(file.size())));
+        table->setItem(i,2,new QTableWidgetItem(file.lastModified().toString("yyyy-MM-dd HH:mm:ss")));
+        auto *action=new QComboBox(table);action->setObjectName("partialAction");
+        action->addItem(tr("Leave"));action->addItem(tr("Recover as .csv"));action->addItem(tr("Delete"));
+        table->setCellWidget(i,3,action);
+    }
+    layout->addWidget(table);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Cancel,&dialog);
+    layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    connect(buttons->button(QDialogButtonBox::Apply),&QPushButton::clicked,&dialog,&QDialog::accept);
+    if(dialog.exec()!=QDialog::Accepted)return;
+    for(int i=0;i<table->rowCount();++i){
+        const auto *action=qobject_cast<QComboBox*>(table->cellWidget(i,3));
+        if(!action)continue;
+        const QFileInfo file=parts.at(i);
+        const int mode=action->currentIndex();
+        if(mode==0)continue;
+        if(mode==1){
+            const QString target=partialRecoveryName(file.absoluteFilePath());
+            if(target.isEmpty())continue;
+            if(QFile::rename(file.absoluteFilePath(),target))
+                logEvent(tr("Recovered partial log: %1 -> %2").arg(file.fileName(),QFileInfo(target).fileName()));
+            else
+                logEvent(tr("Cannot recover %1: %2").arg(file.fileName(),QFile(file.absoluteFilePath()).errorString()));
+        }else{
+            if(QMessageBox::question(this,tr("Delete partial log"),
+                    tr("Delete %1 permanently?").arg(file.fileName()))!=QMessageBox::Yes)continue;
+            if(QFile::remove(file.absoluteFilePath()))
+                logEvent(tr("Deleted partial log: %1").arg(file.fileName()));
+            else
+                logEvent(tr("Cannot delete %1: %2").arg(file.fileName(),QFile(file.absoluteFilePath()).errorString()));
+        }
+    }
+    updateControls();
+}
+
 void EcuLoggerWindow::restoreOptions()
 {
     const QSignalBlocker block(autoConnect_);
     if(!recording())absoluteTime_=preferences_->value("absoluteTime",false).toBool();
     autoConnect_->setChecked(preferences_->value("autoConnect",false).toBool());
     autoWrite_->setChecked(autoRecord_->isChecked());
+    {
+        const QSignalBlocker blockFast(fastPollAction_);
+        fastPollAction_->setChecked(preferences_->value("fastPoll",true).toBool());
+    }
+    fastPoll_=fastPollAction_->isChecked();
+    debugLogEnabled_=preferences_->value("debugLog",false).toBool();
     auto font=QApplication::font();
     font.setFamily(preferences_->value("display/font",font.family()).toString());
     font.setPointSize(qBound(8,preferences_->value("display/size",font.pointSize()).toInt(),28));
@@ -269,6 +355,11 @@ void EcuLoggerWindow::editOptions()
     form->addRow(new QLabel(tr("Tokens: {time}, {ecu}, {cal}, {protocol}. Timestamp is always included.")));
     auto *absolute=new QCheckBox(tr("Absolute CSV time (HH:mm:ss.zzz)"),&dialog);
     absolute->setChecked(absoluteTime_);absolute->setEnabled(!recording());form->addRow(absolute);
+    auto *debug=new QCheckBox(tr("Debug log"),&dialog);
+    debug->setChecked(debugLogEnabled_);
+    debug->setToolTip(tr("Write events, CSV operations and 10-second cycle statistics to "
+        "fastecu_debug_*.log in the datalog folder. The VIN is never written."));
+    form->addRow(debug);
     auto *family=new QFontComboBox(&dialog);family->setCurrentFont(font());
     form->addRow(tr("Logger font"),family);
     const auto spin=[&](const QString &label,const char *name,int low,int high,int current){
@@ -288,6 +379,7 @@ void EcuLoggerWindow::editOptions()
     connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[=]{
         full->setChecked(true);
         pattern->setText("fastecu_logger_{time}");if(absolute->isEnabled())absolute->setChecked(false);
+        debug->setChecked(false);
         family->setCurrentFont(QApplication::font());size->setValue(QApplication::font().pointSize());
         value->setValue(24);columns->setValue(3);extrema->setChecked(true);
         console->setValue(QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize());
@@ -296,6 +388,10 @@ void EcuLoggerWindow::editOptions()
     preferences_->setValue("csvPattern",pattern->text());
     preferences_->setValue("openFullSize",full->isChecked());
     preferences_->setValue("absoluteTime",absolute->isChecked());
+    preferences_->setValue("debugLog",debug->isChecked());
+    debugLogEnabled_=debug->isChecked();
+    if(debugLogEnabled_&&!debugLog_.isOpen())openDebugLog();
+    else if(!debugLogEnabled_&&debugLog_.isOpen())closeDebugLog();
     preferences_->setValue("display/font",family->currentFont().family());
     preferences_->setValue("display/size",size->value());
     preferences_->setValue("display/value",value->value());

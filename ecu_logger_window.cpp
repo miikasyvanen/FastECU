@@ -145,6 +145,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     if(adapter_->findText(port)<0&&!port.isEmpty())adapter_->addItem(port);
     adapter_->setCurrentIndex(adapter_->findText(port));
     datalogDirectory_=directory;profileFile_=profileFile;
+    if(debugLogEnabled_&&!debugLog_.isOpen())openDebugLog();
     subudsInterval_=qBound(10,subudsInterval,1000);
     QStringList standard;
     if(!xml.isEmpty())standard.append(xml);
@@ -228,6 +229,42 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
 void EcuLoggerWindow::logEvent(const QString &message)
 {
     console_->appendPlainText(QDateTime::currentDateTime().toString("[HH:mm:ss.zzz] ")+message);
+    debugLog("event",message);
+}
+
+// Basic diagnostics (Connect > Options > Debug log): event lines, CSV
+// operations and 10-second cycle statistics in the datalog folder. No VIN.
+void EcuLoggerWindow::debugLog(const QString &category,const QString &message)
+{
+    if(!debugLog_.isOpen())return;
+    debugLog_.write((QStringLiteral("[")+QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+        +QStringLiteral("] ")+category+QStringLiteral(": ")+message).toStdString());
+}
+
+void EcuLoggerWindow::openDebugLog()
+{
+    if(debugLog_.isOpen()||!debugLogEnabled_||datalogDirectory_.isEmpty())return;
+    if(!QDir().mkpath(datalogDirectory_)){
+        logEvent(tr("Cannot create the datalog directory for the debug log."));
+        return;
+    }
+    const QString path=QDir(datalogDirectory_).filePath(
+        QStringLiteral("fastecu_debug_")+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+QStringLiteral(".log"));
+    if(!debugLog_.open(path.toStdString())){
+        logEvent(tr("Cannot open debug log: %1").arg(path));
+        return;
+    }
+    const auto *d=definition();
+    debugLog("debug",tr("FastECU ECU Logger | XML: %1 | protocol: %2 | transport: %3 | interface: %4")
+        .arg(d?d->source:xml_).arg(d?d->id:QString()).arg(transport_).arg(port_));
+    logEvent(tr("Debug log: %1").arg(path));
+}
+
+void EcuLoggerWindow::closeDebugLog()
+{
+    if(!debugLog_.isOpen())return;
+    debugLog("debug",tr("Logger window closed."));
+    debugLog_.close();
 }
 
 void EcuLoggerWindow::logStart()
@@ -745,10 +782,13 @@ bool EcuLoggerWindow::connectEcu(){
             .arg(cvn_.isEmpty()?tr("not available"):cvn_);
         identityLabel_->setText(identity+tr(" | XML-only: %1").arg(candidates));
         identityLabel_->setToolTip(info);setStatus(info);emit LOG_I(tr("ECU Logger: ")+info,true,true);
+        debugLog("connect",tr("connected: %1 | ECU %2 | CAL %3").arg(d->id)
+            .arg(ecuId_.isEmpty()?tr("not available"):ecuId_)
+            .arg(calId_.isEmpty()?tr("not available"):calId_));
     }
     else{if(error.isEmpty())error=tr("ECU initialization failed.");setStatus(error+(owned_?tr(" Use the Connect menu to retry or disconnect."):QString()));}
     updateControls();
-    if(!connected_){logEvent(statusText_);emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
+    if(!connected_){debugLog("connect",tr("failed: %1").arg(statusText_));logEvent(statusText_);emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
     else startPolling();
     return connected_;
 }
@@ -866,12 +906,15 @@ void EcuLoggerWindow::startPolling()
     logStart();
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
+    debugCycles_=0;
+    debugLog("poll",tr("start: %1 channel(s) | fast poll: %2").arg(cycle_.size()).arg(fastPoll_?tr("on"):tr("off")));
     startAutoRecording();
     if(polling_)pollTimer_->start(0);
 }
 void EcuLoggerWindow::stopPolling()
 {
     polling_=false;
+    debugLog("poll","stop");
     logEvent(tr("Polling stopped."));
     // A reply already in flight must be consumed before another request can
     // start. In particular SSM A8 does not echo the requested address.
@@ -895,7 +938,7 @@ void EcuLoggerWindow::pollOne()
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
-            if(!obd&&!singleSsm_&&!request.empty()){
+            if(!obd&&!singleSsm_&&fastPoll_&&!request.empty()){
                 for(int i=cursor_+1;i<wire_.size();++i){
                     const auto next=valueRequest(wire_[i]);
                     if(next.size()<5||request.size()+next.size()-2>50)break;
@@ -1007,6 +1050,7 @@ void EcuLoggerWindow::toggleRecording()
     csv_.setFileName(recordingPath(outputPath_));
     if(!csv_.open(QIODevice::WriteOnly|QIODevice::NewOnly|QIODevice::Text)){
         setStatus(tr("Cannot open CSV: %1").arg(csv_.fileName()));logEvent(statusText_);
+        debugLog("csv",tr("open failed: %1").arg(csv_.fileName()));
         QMessageBox::warning(this,tr("File log"),csv_.errorString());return;
     }
     csvStream_.setDevice(&csv_);csvStream_.resetStatus();csvClock_.start();
@@ -1015,10 +1059,12 @@ void EcuLoggerWindow::toggleRecording()
     csvStream_<<"\n";csvStream_.flush();
     if(csvStream_.status()!=QTextStream::Ok||!csv_.flush()){
         stopRecording(true);setStatus(tr("Cannot write CSV header."));
+        debugLog("csv",tr("header failed: %1").arg(csv_.fileName()));
         QMessageBox::warning(this,tr("File log"),statusText_);
     }else{
         skipCsvCycle_=cursor_!=0||awaiting_;setStatus(tr("Recording: %1").arg(csv_.fileName()));
         logEvent(tr("Start write log file"));
+        debugLog("csv",tr("start: %1").arg(csv_.fileName()));
     }
     updateControls();
 }
@@ -1027,6 +1073,7 @@ bool EcuLoggerWindow::stopRecording(bool writeFailed)
 {
     if(!recording())return true;
     const QString fileName=outputPath_;
+    const QString source=csv_.fileName();
     csvStream_.flush();
     const bool streamOk=csvStream_.status()==QTextStream::Ok;
     const bool fileOk=csv_.flush();
@@ -1035,6 +1082,8 @@ bool EcuLoggerWindow::stopRecording(bool writeFailed)
     const bool saved=!writeFailed&&streamOk&&fileOk&&csv_.error()==QFileDevice::NoError&&publishRecording();
     logEvent(tr("End write log file"));
     logEvent((saved?tr("Save log file: %1"):tr("CSV save failed: %1")).arg(fileName));
+    debugLog("csv",saved?tr("finalized: %1 -> %2").arg(source).arg(fileName)
+                        :tr("finalization failed: %1").arg(source));
     if(saved)saveConsole(fileName);
     if(!saved)emit LOG_W(tr("ECU Logger: CSV finalization failed: %1").arg(fileName),true,true);
     return saved;
@@ -1072,6 +1121,7 @@ void EcuLoggerWindow::finishClose(bool released)
 void EcuLoggerWindow::closeEvent(QCloseEvent *event)
 {
     if(session_.saving()||ownsTransport()){event->ignore();reject();return;}
+    closeDebugLog();
     QDialog::closeEvent(event);
 }
 
@@ -1084,6 +1134,7 @@ void EcuLoggerWindow::reject()
         disconnectEcu();
         return;
     }
+    closeDebugLog();
     QDialog::reject();
 }
 
@@ -1108,6 +1159,11 @@ void EcuLoggerWindow::restoreLoggerSize()
 void EcuLoggerWindow::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
+    // Offer recovery of interrupted *.csv.part recordings once per window.
+    if(!partialScanDone_&&!ownsTransport()){
+        partialScanDone_=true;
+        QTimer::singleShot(0,this,[this]{recoverPartialLogs();});
+    }
     if(event->spontaneous()||ownsTransport()||session_.hasData())return;
     restoreLoggerSize();
     session_.reset();
@@ -1230,7 +1286,22 @@ void EcuLoggerWindow::bindAdapters(QComboBox *ports,QPushButton *refresh)
 
 void EcuLoggerWindow::updateStats(bool cycle)
 {
-    if(cycle)++cycles_;
+    if(cycle){
+        ++cycles_;
+        // Basic long-run diagnostics for the debug log: one statistics line
+        // per 10 seconds of polling, independent of the 500 ms UI refresh.
+        if(debugLog_.isOpen()){
+            ++debugCycles_;
+            if(!debugStatsClock_.isValid())debugStatsClock_.start();
+            else if(debugStatsClock_.elapsed()>=10000){
+                const qint64 span=debugStatsClock_.restart();
+                debugLog("stats",tr("%1 polls in %2 ms | errors since start: %3 | channels: %4 | recording: %5")
+                    .arg(debugCycles_).arg(span).arg(errors_).arg(cycle_.size())
+                    .arg(recording()?tr("yes"):tr("no")));
+                debugCycles_=0;
+            }
+        }
+    }
     const auto ms=statsClock_.elapsed();
     if(cycle&&ms<500)return;
     metrics_->setText(tr("%1 polls/s | %2 ms/cycle | Errors: %3")
