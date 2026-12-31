@@ -154,6 +154,7 @@ private:
     QString definitionXmlSha() const;
     void closeDebugLog();
     ecu_logger::LoggerScheme scheme_;
+    bool schemeGraphPending_=false;
     int gaugeColumns_=3,gaugeSize_=24;
     bool showExtrema_=true;
     void createMenus();

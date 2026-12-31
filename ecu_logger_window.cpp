@@ -107,7 +107,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     adapter_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     tools->addWidget(saveSession_);tools->addWidget(adapter_,1);tools->addWidget(refreshAdapter_);
     metrics_=new QLabel(this);metrics_->setObjectName("loggerMetrics");
-    layout->addWidget(metrics_);
+    metrics_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
     connect(this,&QDialog::finished,this,[this]{
         if(preferences_&&normalGeometry().isValid())preferences_->setValue("normalSize",normalGeometry().size());
     });
@@ -151,7 +151,11 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     diagnosticText_->setReadOnly(true);diagnosticText_->setFont(console_->font());
     tabs->addTab(diagnosticText_,tr("Diagnostics"));
     split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});layout->addWidget(split,1);
-    status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(status_);
+    status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);status_->setObjectName("loggerStatus");
+    auto *footer=new QHBoxLayout;
+    footer->addWidget(status_,1);
+    footer->addWidget(metrics_);
+    layout->addLayout(footer);
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
     connect(pollTimer_,&QTimer::timeout,this,&EcuLoggerWindow::pollOne);
     reconnectTimer_.setSingleShot(true);
@@ -432,7 +436,7 @@ void EcuLoggerWindow::sortParameters()
 }
 
 void EcuLoggerWindow::populateParameters() {
-    scheme_=LoggerScheme();setWindowTitle(tr("ECU Logger"));
+    schemeGraphPending_=false;scheme_=LoggerScheme();setWindowTitle(tr("ECU Logger"));
     graph_->reset({});
     rebuilding_=true;selectionEdited_=false;parameters_->clearContents();parameters_->setRowCount(0);samples_.clear();available_.clear();selected_.clear();units_.clear();cycle_.clear();
     const auto *d=definition();
@@ -1073,9 +1077,30 @@ void EcuLoggerWindow::startGraph()
     }
     beginSessionCycle(names);
     graph_->reset(names);
-    const auto layout=scheme_.layout(*definition(),cycle_,units_);
-    if(layout.explicitChecks||!layout.groups.isEmpty())
+    auto layout=scheme_.layout(*definition(),cycle_,units_);
+    const bool fromScheme=schemeGraphPending_&&(layout.explicitChecks||!layout.groups.isEmpty());
+    schemeGraphPending_=false;
+    // Use stable parameter IDs. Changing units or the order of the XML rows
+    // must not move a check mark to another signal.
+    const auto key=group()+"graphChecked";
+    QStringList ids;
+    for(int row:cycle_)ids.append(definition()->parameters[row].id);
+    const bool saved=preferences_->contains(key);
+    if(!fromScheme&&saved){
+        const auto selected=preferences_->value(key).toStringList();
+        layout.checked.clear();
+        for(int i=0;i<ids.size();++i)if(selected.contains(ids[i]))layout.checked.insert(i);
+    }
+    if(fromScheme||saved||layout.explicitChecks||!layout.groups.isEmpty())
         graph_->setLiveLayout(layout.groups,layout.checked,layout.limits);
+    graph_->liveSelectionChanged=[this,key,ids](const QVector<int> &checked){
+        // Retain choices for temporarily unavailable or unpolled parameters.
+        auto selected=preferences_->value(key).toStringList();
+        for(const auto &id:ids)selected.removeAll(id);
+        for(int col:checked)selected.append(ids[col]);
+        preferences_->setValue(key,selected);
+    };
+    if(fromScheme)graph_->liveSelectionChanged(graph_->checkedChannels());
     graphClock_.start();
 }
 void EcuLoggerWindow::appendGraph()
@@ -1726,7 +1751,7 @@ void EcuLoggerWindow::updateStats(bool cycle)
     }
     const auto ms=statsClock_.elapsed();
     if(cycle&&ms<500)return;
-    metrics_->setText(tr("%1 polls/s | %2 ms/cycle | Errors: %3 | >100 ms: %4")
+    metrics_->setText(tr("%1 polls/s (%1 Hz) | %2 ms/cycle | Errors: %3 | >100 ms: %4")
         .arg(ms?cycles_*1000.0/ms:0,0,'f',1)
         .arg(cycles_?double(ms)/cycles_:0,0,'f',1).arg(errors_).arg(slowCycles_));
     if(ms>=500){cycles_=0;statsClock_.start();}

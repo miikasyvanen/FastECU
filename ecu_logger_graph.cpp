@@ -26,8 +26,8 @@ QString number(double n){
     return std::isfinite(n)?QString::number(n,'g',6):QStringLiteral("--");
 }
 const QColor paletteLines[]={
-    QColor("#59d6ce"),QColor("#ffd166"),QColor("#95b6ff"),QColor("#ff97aa"),QColor("#b2eb85"),
-    QColor("#dda4ff"),QColor("#ff995e"),QColor("#85d9ff"),QColor("#ffffff"),QColor("#f571cb")
+    QColor("#6fffe9"),QColor("#ffe066"),QColor("#b9d8ff"),QColor("#ffabb9"),QColor("#baff88"),
+    QColor("#e6bcff"),QColor("#ffbd81"),QColor("#82e9ff"),QColor("#ffffff"),QColor("#ffacf0")
 };
 }
 
@@ -135,13 +135,14 @@ protected:
                 const bool fixed=graph_->limits_.contains(c);
                 const auto bounds=graph_->limits_.value(c,qMakePair(stats.low,stats.high));
                 const auto low=bounds.first,high=bounds.second;
-                p.setPen(paletteLines[(start+j)%10]);
+                const auto color=paletteLines[(start+j)%10];
+                p.setPen(color);
                 const int row=y+j*lineHeight()+2;
                 const QString detail=stats.count?
                     tr("%1 %2 … %3  |  Avg %4").arg(fixed?tr("Y"):tr("Auto"),number(low),number(high),number(stats.mean)):tr("No data");
-                const int detailWidth=qMin(w*2/3,p.fontMetrics().horizontalAdvance(detail)+8);
                 const QString current=number(data[at].values[c]);
-                const int cw=p.fontMetrics().horizontalAdvance(current)+12;
+                const int cw=qMin(w/3,p.fontMetrics().horizontalAdvance(current)+12);
+                const int detailWidth=qMin(w*2/3-cw,p.fontMetrics().horizontalAdvance(detail)+8);
                 p.drawText(QRect(8,row,w-detailWidth-cw,lineHeight()),Qt::AlignVCenter|Qt::AlignLeft,
                     p.fontMetrics().elidedText(graph_->names_[c],Qt::ElideMiddle,qMax(1,w-detailWidth-cw)));
                 p.drawText(QRect(8+w-detailWidth-cw,row,cw,lineHeight()),Qt::AlignCenter,current);
@@ -151,6 +152,7 @@ protected:
                 // Keep per-pixel extrema and gaps. Clip manually scaled traces
                 // instead of displaying a plateau outside the requested range.
                 p.save();
+                p.setPen(QPen(color,2));
                 p.setClipRect(QRect(8,top,w+1,bottom-top+1),Qt::IntersectClip);
                 int column=-1,minPixel=0,maxPixel=0,previous=0;
                 for(auto i=first;i<=last;++i){
@@ -227,6 +229,30 @@ LoggerGraph::LoggerGraph(bool live,QWidget *parent,QSettings *profile):QWidget(p
     channels_->setObjectName("graphChannels");
     canvas_=new Canvas(this);
     canvas_->setObjectName("plotArea");
+    if(!live){
+        auto *size=new QSpinBox(this);
+        size->setObjectName("graphLabelSize");
+        size->setRange(8,28);
+        size->setSuffix(tr(" pt"));
+        auto *label=new QLabel(tr("Label size"),this);
+        label->setBuddy(size);
+        tools->insertWidget(2,label);
+        tools->insertWidget(3,size);
+        const int standard=qMax(10,font().pointSize());
+        size->setValue(profile_?profile_->value("graph/labelSize",standard).toInt():standard);
+        const auto apply=[this](int points){
+            auto face=canvas_->font();
+            face.setPointSize(points);
+            canvas_->setFont(face);
+            channels_->setFont(face);
+            canvas_->relayout();
+        };
+        apply(size->value());
+        connect(size,QOverload<int>::of(&QSpinBox::valueChanged),this,[this,apply](int points){
+            apply(points);
+            if(profile_)profile_->setValue("graph/labelSize",points);
+        });
+    }
     if(live){
         layout->addWidget(canvas_,1);
         channels_->setMaximumHeight(96);
@@ -335,6 +361,7 @@ void LoggerGraph::syncSelection(bool save)
         selected_.append(c);
         checked.append(keys_[c]);
     }
+    if(save&&liveSelectionChanged&&!names_.isEmpty())liveSelectionChanged(selected_);
     if(save&&profile_&&!names_.isEmpty())profile_->setValue("graph/checked",checked);
     bandOffsets_.clear();
     maxTraces_=1;
@@ -428,6 +455,7 @@ void LoggerGraph::setLiveLayout(const QVector<QVector<int>> &groups,const QSet<i
 
 void LoggerGraph::reset(const QStringList &names,History points)
 {
+    liveSelectionChanged={};
     if(pause_)pause_->setChecked(false);
     data_=std::move(points);snapshot_.clear();
     QSignalBlocker block(channels_);

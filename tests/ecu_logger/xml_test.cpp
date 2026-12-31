@@ -173,6 +173,16 @@ int main(int argc,char **argv) {
     auto *all=viewer.findChild<QPushButton*>("selectAllChannels");
     auto *none=viewer.findChild<QPushButton*>("unselectAllChannels");
     auto *plots=viewer.findChild<QAbstractScrollArea*>("plotArea");
+    auto *size=viewer.findChild<QSpinBox*>("graphLabelSize");
+    assert(size&&plots);
+    size->setValue(17);
+    assert(plots->font().pointSize()==17&&channels->font().pointSize()==17);
+    {
+        EcuLogViewer another(directory.path(),nullptr,directory.path(),custom);
+        assert(another.findChild<QSpinBox*>("graphLabelSize")->value()==17);
+        assert(another.findChild<QAbstractScrollArea*>("plotArea")->font().pointSize()==17);
+    }
+    size->setValue(10);
     auto *tabs=viewer.findChild<QTabWidget*>();
     auto *grid=viewer.findChild<QTableWidget*>("logGrid");
     assert(channels&&sort&&search&&overlay&&all&&none&&plots&&tabs&&grid);

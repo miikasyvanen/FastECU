@@ -3,6 +3,7 @@
 
 #include "ecu_logger_history.h"
 #include <QWidget>
+#include <functional>
 #include <QStringList>
 #include <QMap>
 #include <QSet>
@@ -20,6 +21,7 @@ public:
     explicit LoggerGraph(bool live,QWidget *parent=nullptr,QSettings *profile=nullptr);
     void reset(const QStringList &names,ecu_logger::History points={});
     void append(ecu_logger::LogPoint point);
+    std::function<void(const QVector<int>&)> liveSelectionChanged;
     void setLiveLayout(const QVector<QVector<int>> &groups,const QSet<int> &checked,
                        const QMap<int,QPair<double,double>> &limits);
     const QVector<int> &checkedChannels() const { return selected_; }

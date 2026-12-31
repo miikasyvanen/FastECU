@@ -139,6 +139,12 @@ folder for later analysis. The debug log keeps the vehicle identity (VIN, ECU/CA
 ID) so a recording can be matched to the car. Open full size
 logger defaults to maximized. Disable it for the saved normal size, bounded by
 the current screen work area. Reset Data is on Dash.
+The bottom-right status area shows the same completed-cycle rate in polls/s
+and Hz. Graph remembers checked IDs per logger profile across reconnects and
+restarts. An explicitly opened scheme can override that choice. In the log
+viewer, use Label size (8–28 pt) to resize the parameter list, plot labels and readings. The
+setting is stored in log_viewer.ini.
+
 The rate counts complete polls per second. The slow counter counts completed
 cycles longer than 100 ms, including the configured interval. Timing fields in
 milliseconds measure time spent sending, reading, decoding/updating samples

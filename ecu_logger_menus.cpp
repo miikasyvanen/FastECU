@@ -222,7 +222,7 @@ void EcuLoggerWindow::openScheme(const QString &path)
     for(auto it=candidate.units.cbegin();it!=candidate.units.cend();++it)
         preferences_->setValue(profile+"units/"+QString::fromLatin1(it.key().toUtf8().toHex()),it.value());
     filter_->clear();populateParameters();
-    scheme_=candidate;
+    scheme_=candidate;schemeGraphPending_=true;
     schemeSuccess(path,tr("Opened %1 — %2 selected, %3 unmatched.").arg(QFileInfo(path).fileName())
                   .arg(scheme_.matched.size()).arg(scheme_.missing.size()));
 }

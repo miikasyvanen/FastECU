@@ -16,6 +16,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QLineEdit>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
@@ -400,6 +401,16 @@ int main(int argc,char **argv){
                 assert(w.polling()&&stop->isEnabled()&&!open->isEnabled()&&!save->isEnabled());
                 auto *graph=w.findChild<QListWidget*>("graphChannels");
                 assert(graph->item(map)->checkState()&&!graph->item(1-map)->checkState());
+                auto *metrics=w.findChild<QLabel*>("loggerMetrics");
+                assert(metrics&&metrics->text().contains("polls/s")&&metrics->text().contains(" Hz"));
+                assert(metrics->alignment()&Qt::AlignRight);
+                graph->item(map)->setCheckState(Qt::Unchecked);
+                graph->item(1-map)->setCheckState(Qt::Checked);
+                stop->trigger();wait([&]{return !w.ownsTransport();});
+                action(w,"Connect to ECU")->trigger();
+                assert(!graph->item(map)->checkState()&&graph->item(1-map)->checkState());
+                graph->item(map)->setCheckState(Qt::Checked);
+                graph->item(1-map)->setCheckState(Qt::Unchecked);
                 stop->trigger();wait([&]{return !w.ownsTransport();});
                 choose(saved);save->trigger();
                 QFile result(saved);assert(result.open(QIODevice::ReadOnly));
@@ -427,6 +438,10 @@ int main(int argc,char **argv){
             }else{
                 wait([&]{return w.polling()&&w.recording();});
                 assert(autoconnect->isChecked()&&write->isChecked()&&adapter.opens==opens+1);
+                auto *restored=w.findChild<QListWidget*>("graphChannels");
+                assert(restored->count()==2);
+                for(int i=0;i<2;++i)
+                    assert((restored->item(i)->checkState()==Qt::Checked)==restored->item(i)->text().startsWith("Pressure"));
                 assert(w.findChild<QPlainTextEdit*>("loggerConsole")->font().pointSize()==17);
                 assert(recent->actions().first()->data()==saved);
                 stop->trigger();wait([&]{return !w.ownsTransport();});
