@@ -114,15 +114,17 @@ int main() {
     check(ambiguous.read("Time,RPM")&&!ambiguous.read("250,800"));
     LogReader invalidCsv;
     check(!invalidCsv.read("Time (minutes),RPM")&&!invalidCsv.read(std::string(65537,'z')));
-    // Debug log sink: capped appends, flattened newlines, silence after close.
+    // Debug log sink: capped appends with rotation, flattened newlines,
+    // silence after close, and drops only when rotation is disabled.
     {
         const std::string path="ecu_logger_debuglog_core_test.tmp";
-        std::remove(path.c_str());
+        for(const std::string &s:{path,path+".1",path+".2",path+".3"})std::remove(s.c_str());
         DebugLog log;
         check(!log.open("/nonexistent-directory-xyz/debug.log"));
         check(!log.open(path,0));
+        check(!log.open(path,200,-1));
         check(log.open(path,200));
-        check(log.isOpen()&&log.dropped()==0&&log.path()==path);
+        check(log.isOpen()&&log.dropped()==0&&log.rotations()==0&&!log.failed()&&log.path()==path);
         log.write("[00:00:00.000] event: first");
         log.write("line with\nembedded newline");
         check(log.dropped()==0);
@@ -132,15 +134,29 @@ int main() {
         std::ifstream in(path);
         const std::string content((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
         check(content=="[00:00:00.000] event: first\nline with embedded newline\n");
+        // Overflow rotates the full file to .1 and starts a fresh one.
         check(log.open(path,30));
         log.write("01234567890123456789");
+        log.write("abcdefghijklmnopqrst");
+        check(log.rotations()==1&&log.dropped()==0&&!log.failed()&&log.bytes()==21);
+        log.close();
+        std::ifstream rotated(path+".1");
+        const std::string old((std::istreambuf_iterator<char>(rotated)),std::istreambuf_iterator<char>());
+        check(old=="01234567890123456789\n");
+        std::ifstream fresh(path);
+        const std::string text((std::istreambuf_iterator<char>(fresh)),std::istreambuf_iterator<char>());
+        check(text=="abcdefghijklmnopqrst\n");
+        for(const std::string &s:{path,path+".1",path+".2",path+".3"})std::remove(s.c_str());
+        // With rotation disabled (maxBackups 0) an overflow drops the record.
+        check(log.open(path,30,0));
         log.write("01234567890123456789");
-        check(log.dropped()==1&&log.bytes()==21);
+        log.write("01234567890123456789");
+        check(log.dropped()==1&&log.bytes()==21&&log.rotations()==0);
         log.close();
         std::ifstream again(path);
-        const std::string text((std::istreambuf_iterator<char>(again)),std::istreambuf_iterator<char>());
-        check(text=="01234567890123456789\n");
-        std::remove(path.c_str());
+        const std::string last((std::istreambuf_iterator<char>(again)),std::istreambuf_iterator<char>());
+        check(last=="01234567890123456789\n");
+        for(const std::string &s:{path,path+".1",path+".2",path+".3"})std::remove(s.c_str());
     }
     // Partial log recovery naming.
     {
