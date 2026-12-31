@@ -352,7 +352,10 @@ bash deployment/build_win64_msys2.sh
 
 The first command runs actual C++ core logic and extracted production lifecycle
 methods against synthetic Qt/adapter doubles, plus static menu, settings and
-transport-integration guards.
+transport-integration guards. It also runs the `formula_compare` selftest (the
+FastECU side of the conversion-comparison harness; see
+`formula_compare/README.md` for the full FastECU-vs-RomRaider comparison, which
+needs the logger definition files and a RomRaider source tree).
 Omit --no-sanitizers to use UBSan where supported. The second runs a native Qt
 XML, graph and viewer test with the offscreen platform. It does not open a port.
 The third builds the full application with the established UCRT64 dependencies.

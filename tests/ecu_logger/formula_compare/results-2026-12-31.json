@@ -1,0 +1,93 @@
+{
+ "verdict": "PASS",
+ "categories": {
+  "MATCH": 69380,
+  "NONFINITE_INPUT": 102,
+  "BOTH_REJECT": 15,
+  "BIT_ATTR_DIVERGENCE": 2132,
+  "ROMRAIDER_PARSE_FAIL": 479,
+  "DERIVED_REJECT": 8
+ },
+ "derived": {
+  "match": 1014,
+  "mismatch": 0,
+  "dep_fail": 2
+ },
+ "mismatches": [],
+ "stats": [
+  {
+   "file": "/home/user/work/assistant/drafts/FastECU/logger_METRIC_EN_v370.xml",
+   "protocols": {
+    "SSM": 0,
+    "OBD": 0
+   },
+   "out_of_scope": {
+    "DS2": 1,
+    "NCS": 1
+   },
+   "params_rejected": 120,
+   "conversions": 17953,
+   "switches": 104,
+   "derived": 10
+  },
+  {
+   "file": "/home/user/work/assistant/drafts/FastECU/logger/CB18_Logger_SUBUDS_Experimental.xml",
+   "protocols": {
+    "MPC574XR": 0
+   },
+   "out_of_scope": {},
+   "params_rejected": 0,
+   "conversions": 2648,
+   "switches": 0,
+   "derived": 0
+  },
+  {
+   "file": "/home/user/work/assistant/drafts/FastECU/logger/DIT_Logger_SUBUDS.xml",
+   "protocols": {
+    "SH725XX": 0,
+    "RH850": 0
+   },
+   "out_of_scope": {},
+   "params_rejected": 0,
+   "conversions": 7203,
+   "switches": 0,
+   "derived": 0
+  },
+  {
+   "file": "/home/user/work/assistant/drafts/FastECU/logger/FA20DIT_Logger.xml",
+   "protocols": {
+    "SSM": 0,
+    "OBD": 0
+   },
+   "out_of_scope": {},
+   "params_rejected": 0,
+   "conversions": 99,
+   "switches": 0,
+   "derived": 0
+  },
+  {
+   "file": "/home/user/work/assistant/drafts/FastECU/logger/FA20_Early_Logger.xml",
+   "protocols": {
+    "SSM": 0,
+    "OBD": 0
+   },
+   "out_of_scope": {},
+   "params_rejected": 0,
+   "conversions": 94,
+   "switches": 0,
+   "derived": 0
+  },
+  {
+   "file": "/home/user/work/assistant/drafts/FastECU/logger/FA24_Early_Logger.xml",
+   "protocols": {
+    "SSM": 0,
+    "OBD": 0
+   },
+   "out_of_scope": {},
+   "params_rejected": 0,
+   "conversions": 98,
+   "switches": 0,
+   "derived": 0
+  }
+ ]
+}

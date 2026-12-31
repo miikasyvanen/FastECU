@@ -52,3 +52,8 @@ subprocess.run(cmd,check=True)
 cmd=[sys.executable,str(base/'file_status_test.py')]
 if a.no_sanitizers: cmd.append('--no-sanitizers')
 subprocess.run(cmd,check=True)
+
+# P0 formula comparison: FastECU-side selftest only. The full FastECU-vs-RomRaider
+# comparison runs separately with the definition files and a RomRaider tree;
+# see formula_compare/README.md.
+subprocess.run([sys.executable,str(base/'formula_compare'/'run_compare.py'),'--selftest'],check=True)
