@@ -214,7 +214,9 @@ private:
     QTableWidget *parameters_;
     QLineEdit *filter_;
     QGridLayout *gauges_;
-    QLabel *status_,*sourceLabel_,*identityLabel_;
+    class FooterMessage;
+    FooterMessage *status_,*recordingLabel_;
+    QLabel *identityLabel_;
     QPushButton *start_,*stop_,*record_,*reset_;
     QTimer *pollTimer_;
     LoggerGraph *graph_;
@@ -283,7 +285,7 @@ private:
     int convertValueAt(int row,int unit,const ecu_logger::Bytes &response,double &value,QString &error) const;
     Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,bool obdPair=false);
     void updateAvailability();
-    QString identityText(bool last=false) const;
+    QString identityText() const;
     void clearIdentity();
     bool initializeEcu(QString &error);
     bool configureSubuds(QString &error);

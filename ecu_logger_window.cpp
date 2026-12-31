@@ -41,7 +41,74 @@
 #include <algorithm>
 
 using namespace ecu_logger;
+class EcuLoggerWindow::FooterMessage final : public QLabel {
+public:
+    explicit FooterMessage(QWidget *parent):QLabel(parent){
+        setTextFormat(Qt::PlainText);
+        setTextInteractionFlags(Qt::TextSelectableByMouse);
+        setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+    }
+    void display(const QString &message){
+        setToolTip(message);
+        setText(fontMetrics().elidedText(message,Qt::ElideMiddle,contentsRect().width()));
+        setVisible(!message.isEmpty());
+    }
+protected:
+    void changeEvent(QEvent *event) override {
+        QLabel::changeEvent(event);
+        if(event->type()==QEvent::FontChange)display(toolTip());
+    }
+    void resizeEvent(QResizeEvent *event) override {
+        QLabel::resizeEvent(event);
+        display(toolTip());
+    }
+};
+
 namespace {
+// Prefer the widest item but allow both selectors to shrink on small screens.
+class LoggerCombo final : public QComboBox {
+public:
+    explicit LoggerCombo(QWidget *parent):QComboBox(parent){
+        setSizeAdjustPolicy(AdjustToContents);
+        setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);
+        connect(this,&QComboBox::currentTextChanged,this,&QWidget::setToolTip);
+    }
+    QSize minimumSizeHint() const override {
+        auto size=QComboBox::minimumSizeHint();
+        size.setWidth(qMin(size.width(),fontMetrics().height()*3));
+        return size;
+    }
+};
+
+// Stack messages beneath the identity when the centre would be too narrow.
+class LoggerFooter final : public QWidget {
+    QBoxLayout *row;
+    QLabel *identity,*rate;
+public:
+    LoggerFooter(QLabel *ids,QLabel *metrics,QVBoxLayout *messages,QWidget *parent)
+        :QWidget(parent),row(new QHBoxLayout(this)),identity(ids),rate(metrics){
+        row->setContentsMargins(0,0,0,0);
+        row->addWidget(identity);
+        row->addLayout(messages,1);
+        row->addWidget(rate);
+    }
+protected:
+    QSize minimumSizeHint() const override {
+        // A wide row must not prevent the window from shrinking into stacked mode.
+        auto minimum=QWidget::minimumSizeHint();
+        minimum.setWidth(qMax(identity->minimumSizeHint().width(),rate->minimumSizeHint().width()));
+        return minimum;
+    }
+    bool event(QEvent *event) override {
+        if(event->type()==QEvent::Resize||event->type()==QEvent::LayoutRequest){
+            const int needed=identity->sizeHint().width()+rate->sizeHint().width()
+                +2*row->spacing()+fontMetrics().height()*14;
+            row->setDirection(width()<needed?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
+        }
+        return QWidget::event(event);
+    }
+};
+
 // Review R14: keep this much free disk for the CSV; the RAW trace stops below
 // it (the ring log and CSV recording are unaffected).
 constexpr qint64 traceMinFreeBytes=64*1024*1024;
@@ -104,9 +171,13 @@ DebugLog::Ops debugLogQtOps(){
 EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QDialog(parent,Qt::Window),serial_(serial) {
     setObjectName("EcuLoggerWindow");setWindowTitle(tr("ECU Logger"));setModal(false);resize(1050,650);
     auto *layout=new QVBoxLayout(this);auto *tools=new QHBoxLayout;
-    protocol_=new QComboBox(this);protocol_->setObjectName("loggerProtocol");protocol_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);tools->addWidget(protocol_,2);
+    protocol_=new LoggerCombo(this);protocol_->setObjectName("loggerProtocol");tools->addWidget(protocol_);
     start_=new QPushButton(tr("Start"),this);stop_=new QPushButton(tr("Stop"),this);record_=new QPushButton(tr("Start file log"),this);reset_=new QPushButton(tr("Reset Data"),this);
     start_->hide();stop_->hide();
+    record_->setText(tr("End file log"));
+    const int endWidth=record_->sizeHint().width();
+    record_->setText(tr("Start file log"));
+    record_->setFixedWidth(qMax(endWidth,record_->sizeHint().width()));
     tools->addWidget(record_);
     layout->addLayout(tools);
     autoRecord_=new QCheckBox(tr("Auto record on Start"),this);
@@ -114,12 +185,11 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     saveSession_=new QPushButton(tr("Save full session"),this);
     saveSession_->setObjectName("saveSession");
     saveSession_->setToolTip(tr("Save all completed cycles since opening this window, including previous starts and stops. Temporary data is discarded on close."));
-    adapter_=new QComboBox(this);adapter_->setObjectName("loggerAdapter");
+    adapter_=new LoggerCombo(this);adapter_->setObjectName("loggerAdapter");
     refreshAdapter_=new QPushButton(style()->standardIcon(QStyle::SP_BrowserReload),QString(),this);
     refreshAdapter_->setToolTip(tr("Refresh adapters"));
     refreshAdapter_->setAccessibleName(refreshAdapter_->toolTip());
-    adapter_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-    tools->addWidget(saveSession_);tools->addWidget(adapter_,1);tools->addWidget(refreshAdapter_);
+    tools->addWidget(saveSession_);tools->addStretch();tools->addWidget(adapter_);tools->addWidget(refreshAdapter_);
     metrics_=new QLabel(this);metrics_->setObjectName("loggerMetrics");
     metrics_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
     connect(this,&QDialog::finished,this,[this]{
@@ -134,8 +204,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
         windowOffset_=console_->document()->characterCount()-1;
         saveSession_->setText(tr("Save full session"));updateSessionControls();
     });
-    sourceLabel_=new QLabel(this);sourceLabel_->setTextFormat(Qt::PlainText);sourceLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);sourceLabel_->setWordWrap(true);layout->addWidget(sourceLabel_);
-    identityLabel_=new QLabel(tr("ECU ID: --"),this);identityLabel_->setObjectName("loggerIdentity");identityLabel_->setTextFormat(Qt::PlainText);identityLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(identityLabel_);
+    identityLabel_=new QLabel(this);identityLabel_->setObjectName("loggerIdentity");identityLabel_->setTextFormat(Qt::PlainText);identityLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto *split=new QSplitter(Qt::Horizontal,this);auto *left=new QWidget(split);auto *leftLayout=new QVBoxLayout(left);leftLayout->setContentsMargins(0,0,0,0);
     filter_=new QLineEdit(left);filter_->setObjectName("parameterFilter");filter_->setPlaceholderText(tr("Filter parameters"));leftLayout->addWidget(filter_);
     auto *choices=new QHBoxLayout;
@@ -168,12 +237,22 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     diagnosticText_=new QPlainTextEdit(tabs);diagnosticText_->setObjectName("diagnosticResults");
     diagnosticText_->setReadOnly(true);diagnosticText_->setFont(console_->font());
     tabs->addTab(diagnosticText_,tr("Diagnostics"));
-    split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});layout->addWidget(split,1);
-    status_=new QLabel(tr("Disconnected"),this);status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);status_->setTextInteractionFlags(Qt::TextSelectableByMouse);status_->setObjectName("loggerStatus");
-    auto *footer=new QHBoxLayout;
-    footer->addWidget(status_,1);
-    footer->addWidget(metrics_);
-    layout->addLayout(footer);
+    split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});
+    // On small or high-DPI screens keep the toolbar and footer accessible
+    // even when the splitter cannot shrink below its panels' minimum sizes.
+    auto *workspace=new QScrollArea(this);
+    workspace->setFrameShape(QFrame::NoFrame);
+    workspace->setWidgetResizable(true);
+    workspace->setWidget(split);
+    layout->addWidget(workspace,1);
+    status_=new FooterMessage(this);status_->setObjectName("loggerStatus");
+    recordingLabel_=new FooterMessage(this);recordingLabel_->setObjectName("loggerRecording");
+    auto *messages=new QVBoxLayout;
+    messages->setSpacing(0);
+    messages->addWidget(recordingLabel_);
+    messages->addWidget(status_);
+    layout->addWidget(new LoggerFooter(identityLabel_,metrics_,messages,this));
+    setStatus(tr("Disconnected"));
     pollTimer_=new QTimer(this);pollTimer_->setSingleShot(true);
     connect(pollTimer_,&QTimer::timeout,this,&EcuLoggerWindow::pollOne);
     reconnectTimer_.setSingleShot(true);
@@ -219,7 +298,6 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
     if(!newProfile&&xml_==xml&&transport_==transport&&sources_==files&&standardFiles_==standard&&modified_==modified&&!definitions_.isEmpty()){
         if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
-        if(definition())sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,definition()->source));
         return;
     }
     ++revision_;
@@ -285,7 +363,6 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
             if(definitions_[i].id==preferred.toUpper()){match=i;break;}
         if(match>=0)protocol_->setCurrentIndex(match);
     }
-    sourceLabel_->clear();
     populateParameters();
     if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
     if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Files. SUBUDS requires ISO15765 CAN."));
@@ -424,7 +501,10 @@ void EcuLoggerWindow::logStart()
 {
     const auto now=QDateTime::currentDateTime();
     console_->appendPlainText(tr("Log started at: %1").arg(now.toString("dd.MM.yyyy HH:mm:ss")));
-    logEvent(tr("Logger type: %1 (%2)").arg(protocol_->currentText(),transport_));
+    logEvent(tr("Logger type: %1").arg(protocol_->currentText()));
+    logEvent(tr("Interface: %1").arg(port_));
+    logEvent(tr("ISO: %1").arg(transport_));
+    if(definition())logEvent(tr("XML: %1").arg(definition()->source));
     const auto shown=[](const QString &value){return value.isEmpty()?tr("not available"):value;};
     if(!calId_.isEmpty())logEvent(tr("CAL ID: %1").arg(calId_));
     logEvent(tr("ECU ID: %1").arg(shown(ecuId_)));
@@ -460,7 +540,20 @@ void EcuLoggerWindow::logCanProblem(const QString &reason,const Bytes &payload)
     logEvent(text);
 }
 
-void EcuLoggerWindow::setStatus(const QString &s) {statusText_=s;status_->setText(s);}
+void EcuLoggerWindow::setStatus(const QString &s)
+{
+    statusText_=s;
+    const bool active=recording();
+    const QString path=active?tr("Recording: %1").arg(QDir::toNativeSeparators(outputPath_)):QString();
+    if(active){
+        auto colors=palette();
+        colors.setColor(QPalette::WindowText,colors.color(QPalette::Window).lightness()<128
+            ?QColor("#65df87"):QColor("#147334"));
+        recordingLabel_->setPalette(colors);
+    }
+    recordingLabel_->display(path);
+    status_->display(active&&s==tr("Recording: %1").arg(outputPath_)?QString():s);
+}
 QString EcuLoggerWindow::group() const {return profileGroup(*definition());}
 void EcuLoggerWindow::saveSelection()
 {
@@ -511,7 +604,6 @@ void EcuLoggerWindow::populateParameters() {
     rebuilding_=true;selectionEdited_=false;parameters_->clearContents();parameters_->setRowCount(0);samples_.clear();available_.clear();selected_.clear();units_.clear();cycle_.clear();
     const auto *d=definition();
     if(d){
-        sourceLabel_->setText(tr("Interface: %1 | %2 | XML: %3").arg(port_,transport_,d->source));
         const int count=d->parameters.size();parameters_->setRowCount(count);samples_.resize(count);available_.fill(true,count);selected_.fill(0,count);units_.fill(0,count);
         const auto prefix=group();
         selectionEdited_=preferences_->contains(prefix+"selected");
@@ -539,7 +631,7 @@ void EcuLoggerWindow::populateParameters() {
                 samples_[i].valid=false;samples_[i].seen=false;rebuildGauges();
             });
         }
-        sourceLabel_->setToolTip(tr("%1 supported definitions; %2 skipped. Unsupported XML protocols: %3").arg(count).arg(d->skipped).arg(unsupported_.join(", ")));
+        protocol_->setToolTip(tr("%1 supported definitions; %2 skipped. Unsupported XML protocols: %3").arg(count).arg(d->skipped).arg(unsupported_.join(", ")));
     }
     rebuilding_=false;sortParameters();filterParameters();rebuildGauges();updateControls();
 }
@@ -729,19 +821,22 @@ int EcuLoggerWindow::convertValueAt(int row,int unit,const Bytes &response,doubl
     return 1;
 }
 
-QString EcuLoggerWindow::identityText(bool last) const
+QString EcuLoggerWindow::identityText() const
 {
-    QString text=(last?tr("Last ECU ID: %1"):tr("ECU ID: %1"))
-        .arg(ecuId_.isEmpty()?tr("not available"):ecuId_);
-    if(!calId_.isEmpty())text+=tr(" | CAL ID: %1").arg(calId_);
-    if(!cvn_.isEmpty())text+=tr(" | CVN: %1").arg(cvn_);
+    QString text;
+    if(!ecuId_.isEmpty())text=tr("ECU ID: %1").arg(ecuId_);
+    if(!calId_.isEmpty()){
+        if(!text.isEmpty())text+=" | ";
+        text+=tr("CAL ID: %1").arg(calId_);
+    }
     return text;
 }
 
 void EcuLoggerWindow::clearIdentity()
 {
     ecuId_.clear();calId_.clear();cvn_.clear();vin_.clear();
-    identityLabel_->setText(tr("ECU ID: --"));
+    identityLabel_->setText(QString());
+    identityLabel_->setToolTip(QString());
 }
 
 void EcuLoggerWindow::updateAvailability()
@@ -995,7 +1090,7 @@ bool EcuLoggerWindow::connectEcu(){
         int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].ecuByte<0)++candidates;
         if(candidates)emit LOG_W(tr("ECU Logger: %1 generic XML candidates without an ECU capability bit; check definition compatibility.").arg(candidates),true,true);
         const QString info=tr("Connected | %1 | %2 applicable parameters (%3 XML-only) | %4 skipped definitions").arg(d->id).arg(available_.count(true)).arg(candidates).arg(d->skipped);
-        identityLabel_->setText(identityText()+tr(" | XML-only: %1").arg(candidates));
+        identityLabel_->setText(identityText());
         identityLabel_->setToolTip(info);setStatus(info);emit LOG_I(tr("ECU Logger: ")+info,true,true);
         debugLog("connect",tr("connected: %1 | %2").arg(d->id).arg(identityText()));
     }
@@ -1021,14 +1116,12 @@ void EcuLoggerWindow::disconnectEcu()
     }
     busy_=true;updateControls();
     const bool released=serial_->release_serial_port_checked();
-    const QString last=ecuId_.isEmpty()&&calId_.isEmpty()&&cvn_.isEmpty()?QString():identityText(true);
     connected_=false;owned_=!released;fault_=!released;busy_=false;stopRequested_=false;
     autoReconnectAttempts_=0;
     clearIdentity();clearSamples();
     // Keep the last ECU's available rows editable while stopped. Otherwise
     // ECU-specific parameters could never be selected with only Start/Stop.
     // The next Start revalidates every row against the fresh ECU response.
-    if(!last.isEmpty())identityLabel_->setText(last);
     setStatus(released?tr("Stopped. Adapter released."):tr("Adapter release failed. Check the interface, then retry from the Connect menu."));
     updateControls();
     logEvent(statusText_);
@@ -1529,7 +1622,7 @@ void EcuLoggerWindow::toggleRecording()
         debugLog("csv",tr("header failed: %1").arg(csv_.fileName()));
         QMessageBox::warning(this,tr("File log"),statusText_);
     }else{
-        skipCsvCycle_=cursor_!=0||awaiting_;setStatus(tr("Recording: %1").arg(csv_.fileName()));
+        skipCsvCycle_=cursor_!=0||awaiting_;setStatus(tr("Recording: %1").arg(outputPath_));
         beginConsoleRecording();
         logEvent(tr("Start write log file"));
         // Associate every recorded row with the exact definition that produced
@@ -1655,6 +1748,7 @@ bool EcuLoggerWindow::stopRecording(bool writeFailed)
     const bool fileOk=csv_.flush();
     csvStream_.setDevice(nullptr);
     csv_.close();
+    setStatus(QString());
     const bool saved=!writeFailed&&streamOk&&fileOk&&csv_.error()==QFileDevice::NoError&&publishRecording();
     logEvent(tr("End write log file"));
     logEvent((saved?tr("Save log file: %1"):tr("CSV save failed: %1")).arg(fileName));

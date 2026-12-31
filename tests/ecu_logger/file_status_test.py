@@ -254,7 +254,7 @@ struct EcuLoggerWindow{
     QString csvTime(){return QString::number(csvClock_.elapsed()/1000.0,'f',3);}
     QString outputPath_;QString recordingPath(const QString&p){return p;}bool publishRecording(){return true;}
     void saveConsole(const QString&){}
-    QString identityText(bool=false)const;
+    QString identityText()const;
     void beginConsoleSession(){}void beginConsoleRecording(){}
     int sessionCycle_=42;
     DebugLog debugLog_;QFile trace_;

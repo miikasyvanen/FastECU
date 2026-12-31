@@ -121,6 +121,8 @@ int main(int argc,char **argv){
         assert(console&&console->isReadOnly()&&console->maximumBlockCount()==0);
         const auto text=[&]{return console->toPlainText();};
         assert(text().contains("Log started at: ")&&text().contains("Logger type: OBD"));
+        assert(text().contains("Interface: Mock\n")&&text().contains("ISO: iso15765\n"));
+        assert(text().contains("XML: "+xml));
         assert(text().contains("CAL ID: LF9B200U")&&text().contains("CVN: 0123ABCD"));
         assert(text().contains("ECU ID: not available")&&text().contains("Start write log file"));
         adapter.wrongPid=true;
@@ -140,6 +142,7 @@ int main(int argc,char **argv){
             assert(text().contains("Save log file: "+tmp.filePath(name)));
             QFile txt(tmp.filePath(QFileInfo(name).completeBaseName()+".txt"));assert(txt.open(QIODevice::ReadOnly));
             const auto events=txt.readAll();
+            assert(events.contains("Interface: Mock")&&events.contains("ISO: iso15765")&&events.contains("XML: "+xml.toUtf8()));
             assert(events.count("Save log file: ")==1&&events.contains(name.toUtf8()));
             assert(events.count("Log started at: ")==1&&events.count("Start write log file")==1);
             QFile csv(tmp.filePath(name));assert(csv.open(QIODevice::ReadOnly));
@@ -348,6 +351,7 @@ int main(int argc,char **argv){
             button(w,"Start")->click();assert(w.polling());
             const auto text=console->toPlainText();
             assert(text.contains("ECU ID: 92045C7007")&&text.contains("CVN: 0123ABCD")&&text.contains("CAL ID: LF9B200U"));
+            assert(w.findChild<QLabel*>("loggerIdentity")->text()=="ECU ID: 92045C7007 | CAL ID: LF9B200U");
             if(!bad)diagnostics(w,false);
             if(bad){
                 assert(!text.contains("VIN")&&!text.contains("incorrect CAN answer"));
@@ -361,6 +365,7 @@ int main(int argc,char **argv){
         const auto *identity=w.findChild<QLabel*>("loggerIdentity");
         assert(identity&&identity->text().contains("92045C7007"));
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        assert(identity->text().isEmpty()&&identity->toolTip().isEmpty());
         for(const auto field:{"VIN","CAL ID","CVN"}){
             assert(!console->toPlainText().contains(field)&&!identity->text().contains(field));
         }
@@ -529,7 +534,7 @@ int main(int argc,char **argv){
         QSettings prefs(temp.filePath("ecu_logger.ini"),QSettings::IniFormat);
         prefs.setValue("openFullSize",false);
         prefs.setValue("normalSize",QSize(12000,9000));
-        prefs.setValue("csvPattern","run_{protocol}_{cal}_{time}");
+        prefs.setValue("csvPattern",QString("run_{protocol}_{cal}_{time}_")+QString(70,'x'));
         prefs.setValue("absoluteTime",true);prefs.sync();
         QComboBox ports;ports.addItems({"Mock","Backup"});
         QPushButton refresh;
@@ -539,15 +544,46 @@ int main(int argc,char **argv){
         w.show();app.processEvents();
         const auto bounds=app.primaryScreen()->availableGeometry();
         assert(!w.isMaximized()&&w.width()<=bounds.width()&&w.height()<=bounds.height());
-        w.resize(720,510);app.processEvents();const auto size=w.size();w.close();
+        w.resize(QSize(720,510).boundedTo(bounds.size()-QSize(24,24)));
+        app.processEvents();const auto size=w.size();w.close();
         w.resize(840,600);w.show();app.processEvents();assert(w.size()==size);
         auto *combo=w.findChild<QComboBox*>("loggerAdapter");
         assert(combo->count()==2);combo->activated(1);assert(ports.currentIndex()==1);
         combo->activated(0);
         button(w,"Start")->click();assert(!combo->isEnabled());
         button(w,"Start file log")->click();
+        auto *ids=w.findChild<QLabel*>("loggerIdentity");
+        auto *recording=w.findChild<QLabel*>("loggerRecording");
+        auto *metrics=w.findChild<QLabel*>("loggerMetrics");
+        auto *proto=w.findChild<QComboBox*>("loggerProtocol");
+        auto *end=button(w,"End file log");
+        const int endWidth=end->width();
+        assert(ids->text()=="CAL ID: LF9B200U");
+        const auto color=recording->palette().color(QPalette::WindowText);
+        assert(color.green()>color.red()&&color.green()>color.blue());
+        assert(recording->toolTip().startsWith("Recording: ")&&recording->toolTip().endsWith(".csv"));
+        for(int width:{1400,600,1400}){
+            w.resize(width,510);app.processEvents();app.processEvents();
+            assert(recording->isVisible()&&metrics->isVisible());
+            assert(!ids->geometry().intersects(recording->geometry()));
+            assert(!metrics->geometry().intersects(recording->geometry()));
+            assert(!metrics->geometry().intersects(ids->geometry()));
+            assert(recording->fontMetrics().horizontalAdvance(recording->text())<=recording->contentsRect().width());
+            if(width==1400){
+                assert(proto->width()==proto->sizeHint().width());
+                assert(proto->geometry().right()<end->x()&&combo->x()>w.width()/2);
+                assert(recording->text()==recording->fontMetrics().elidedText(recording->toolTip(),Qt::ElideMiddle,recording->width()));
+                assert(ids->x()<recording->x()&&recording->x()<metrics->x());
+            }else{
+                assert(w.width()<800);
+                assert(recording->text()!=recording->toolTip()&&recording->text().endsWith(".csv"));
+                assert(recording->y()>ids->y()&&metrics->y()>recording->y());
+            }
+        }
         const int before=adapter.reads;wait([&]{return adapter.reads>=before+4;});
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        assert(recording->isHidden()&&ids->text().isEmpty());
+        assert(button(w,"Start file log")->width()==endWidth);
         auto files=QDir(temp.path()).entryList({"run_OBD_LF9B200U_*.csv"});assert(files.size()==1);
         QFile csv(temp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
         ecu_logger::LogReader reader;

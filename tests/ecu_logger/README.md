@@ -39,7 +39,7 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    adapter and try again. A persistent driver error may require restarting
    FastECU.
    Stop clears the displayed samples, retains the last applicable parameter
-   list for editing, and labels the last ECU identity. Next Start revalidates it.
+   list for editing, and clears the footer identity. Next Start revalidates it.
 5. Start file log creates a new CSV in the configured datalog directory.
    End file log closes it without stopping polling or releasing the adapter.
    Reset Data clears only min/max, not Current, selection, units, CSV or polling.
@@ -84,7 +84,7 @@ The CSV viewer's file and sample limits also apply when reopening exports.
 
 The Console tab keeps its history in memory, including across Stop
 and Retry. Copy selected text with Ctrl+C. Each successful polling start
-records local time, logger type and ECU ID. CAL ID, CVN and VIN appear only
+records local time, logger type, interface, ISO transport, XML path and ECU ID. CAL ID, CVN and VIN appear only
 when the ECU returns a valid value. The full VIN is visible
 to anyone viewing or copying the console. It is omitted from logger CSV
 files, profiles and CAN warning payloads. When automatic
