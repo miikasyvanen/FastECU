@@ -173,5 +173,33 @@ int main() {
         check(partialRecoveryName("part","STAMP",none).empty());
         check(partialRecoveryName("","STAMP",none).empty());
     }
+    // Partial log recovery: CSV structure validation and corrupt-tail removal.
+    {
+        std::string cleaned;int dropped=0,rows=0;
+        // A clean file is kept verbatim.
+        check(sanitizePartialCsv("Time (s),RPM\n0.0,800\n0.5,900\n",cleaned,dropped,rows));
+        check(cleaned=="Time (s),RPM\n0.0,800\n0.5,900\n"&&dropped==0&&rows==2);
+        // An unterminated last line is a partial write: drop it.
+        check(sanitizePartialCsv("Time (s),RPM\n0.0,800\n0.5,9",cleaned,dropped,rows));
+        check(cleaned=="Time (s),RPM\n0.0,800\n"&&dropped==1&&rows==1);
+        // A trailing line with the wrong field count is dropped.
+        check(sanitizePartialCsv("h1,h2\n1,2\n3,4,5\n",cleaned,dropped,rows));
+        check(cleaned=="h1,h2\n1,2\n"&&dropped==1&&rows==1);
+        // Header only (no data rows) is valid.
+        check(sanitizePartialCsv("Time (s),RPM\n",cleaned,dropped,rows));
+        check(cleaned=="Time (s),RPM\n"&&dropped==0&&rows==0);
+        // Empty input and a blank header are rejected.
+        check(!sanitizePartialCsv("",cleaned,dropped,rows));
+        check(!sanitizePartialCsv("\n",cleaned,dropped,rows));
+        // CRLF endings are normalised; a quoted header field containing a comma counts as one.
+        check(sanitizePartialCsv("Time (s),\"Bank 1, A/F\"\r\n0.0,14.7\r\n",cleaned,dropped,rows));
+        check(cleaned=="Time (s),\"Bank 1, A/F\"\n0.0,14.7\n"&&dropped==0&&rows==1);
+        // An interior malformed line is kept so the time sequence survives; only the tail is cleaned.
+        check(sanitizePartialCsv("h1,h2\n1,2,3\n4,5\n",cleaned,dropped,rows));
+        check(cleaned=="h1,h2\n1,2,3\n4,5\n"&&dropped==0&&rows==2);
+        // An unterminated tail plus a wrong-count last complete line are both removed.
+        check(sanitizePartialCsv("h1,h2\n1,2\n3,4,5\n6",cleaned,dropped,rows));
+        check(cleaned=="h1,h2\n1,2\n"&&dropped==2&&rows==1);
+    }
     std::cout<<"PASS "<<n<<" logger conversion, framing, bitmap, CSV, debug log and partial log assertions\n";
 }

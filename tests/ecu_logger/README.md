@@ -57,8 +57,11 @@ fall back to the first conversion. ECU capability checks still apply.
   close or a polling fault finalizes the CSV. An interrupted process can
   leave the partial file behind; the dialog also offered on window opening
   and under Logging > Recover partial logs... lists every found .csv.part
-  and recovers it as .csv (never overwriting an existing file) or deletes
-  it. A write failure is reported.
+  except the one being recorded right now. Recover validates the CSV
+  structure, drops a corrupt trailing line left by the interrupted write,
+  saves the cleaned result as .csv (never overwriting an existing file) and
+  preserves the raw original as .recovered; Delete removes it. A read,
+  validation or write failure is reported and leaves the original intact.
 - **Save full session** writes `fastecu_session_*.csv` to the datalog directory.
   It includes completed cycles up to the click, even when file logging was
   off, across Stop and Retry. It works while polling or stopped. It does

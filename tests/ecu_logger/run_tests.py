@@ -62,6 +62,11 @@ assert 'debugLog_.isOpen()' in extract(menusrc,'void EcuLoggerWindow::editOption
 assert 'Recover partial logs...' in menusrc and 'recoverPartialLogs();' in menusrc
 assert 'QFile::rename' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
 assert 'QFile::remove' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
+# Review H10: recovery validates/cleans the CSV and preserves the original.
+recov=extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
+assert 'sanitizePartialCsv' in recov and 'QSaveFile' in recov
+assert 'source+".recovered"' in recov
+assert 'bool sanitizePartialCsv' in (root/'ecu_logger_partfiles.h').read_text()
 assert 'partialRecoveryName' in extract(menusrc,'QString EcuLoggerWindow::partialRecoveryName(')
 assert 'partialScanDone_' in extract(window,'void EcuLoggerWindow::showEvent(')
 # Review C3: the file being recorded right now is never offered for recovery.

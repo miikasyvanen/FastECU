@@ -277,7 +277,8 @@ void EcuLoggerWindow::recoverPartialLogs()
     QDialog dialog(this);dialog.setWindowTitle(tr("Partial log files"));
     auto *layout=new QVBoxLayout(&dialog);
     auto *note=new QLabel(tr("These .csv.part recordings were never finalized (the process was interrupted).\n"
-        "Recover keeps the recorded rows and renames the file to .csv; Delete removes it."),&dialog);
+        "Recover validates the CSV structure, drops a corrupt trailing line left by the interrupted write and\n"
+        "saves the result as .csv, preserving the original as .recovered; Delete removes it."),&dialog);
     note->setWordWrap(true);layout->addWidget(note);
     auto *table=new QTableWidget(static_cast<int>(parts.size()),4,&dialog);
     table->setHorizontalHeaderLabels({tr("File"),tr("Size, bytes"),tr("Modified"),tr("Action")});
@@ -305,12 +306,35 @@ void EcuLoggerWindow::recoverPartialLogs()
         const int mode=action->currentIndex();
         if(mode==0)continue;
         if(mode==1){
-            const QString target=partialRecoveryName(file.absoluteFilePath());
-            if(target.isEmpty())continue;
-            if(QFile::rename(file.absoluteFilePath(),target))
-                logEvent(tr("Recovered partial log: %1 -> %2").arg(file.fileName(),QFileInfo(target).fileName()));
+            const QString source=file.absoluteFilePath();
+            const QString target=partialRecoveryName(source);
+            if(target.isEmpty()){logEvent(tr("Cannot recover %1: the target name is unusable.").arg(file.fileName()));continue;}
+            QFile in(source);
+            if(!in.open(QIODevice::ReadOnly)||in.size()>128*1024*1024){
+                logEvent(tr("Cannot read %1 for recovery.").arg(file.fileName()));continue;
+            }
+            const QByteArray raw=in.readAll();
+            in.close();
+            std::string cleaned;int droppedTail=0,dataRows=0;
+            if(!ecu_logger::sanitizePartialCsv(raw.toStdString(),cleaned,droppedTail,dataRows)){
+                logEvent(tr("Cannot recover %1: no valid CSV header found.").arg(file.fileName()));continue;
+            }
+            QSaveFile out(target);
+            const qint64 want=qint64(cleaned.size());
+            if(!out.open(QIODevice::WriteOnly)||out.write(cleaned.data(),want)!=want||!out.commit()){
+                logEvent(tr("Cannot write the recovered %1: %2").arg(QFileInfo(target).fileName(),out.errorString()));continue;
+            }
+            // Preserve the raw original as a backup and drop it from the active
+            // partial listing so the same file is never recovered twice.
+            const QString backup=source+".recovered";
+            QFile::remove(backup);
+            if(QFile::rename(source,backup))
+                logEvent(tr("Recovered %1 -> %2: %3 row(s) kept, %4 corrupt tail line(s) dropped, original preserved as %5")
+                    .arg(file.fileName(),QFileInfo(target).fileName())
+                    .arg(dataRows).arg(droppedTail).arg(QFileInfo(backup).fileName()));
             else
-                logEvent(tr("Cannot recover %1: %2").arg(file.fileName(),QFile(file.absoluteFilePath()).errorString()));
+                logEvent(tr("Recovered %1 -> %2 but could not preserve the original %3.")
+                    .arg(file.fileName(),QFileInfo(target).fileName(),file.fileName()));
         }else{
             if(QMessageBox::question(this,tr("Delete partial log"),
                     tr("Delete %1 permanently?").arg(file.fileName()))!=QMessageBox::Yes)continue;

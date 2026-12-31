@@ -9,8 +9,62 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace ecu_logger {
+
+// Number of CSV fields in one line, honouring double-quoted fields (a ""
+// inside quotes is an escaped quote, not a separator). The logger quotes
+// header names that may contain commas; data cells are plain numbers.
+inline int csvFieldCount(const std::string &line) {
+    int fields = 1;
+    bool inQuotes = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < line.size() && line[i + 1] == '"') ++i;
+                else inQuotes = false;
+            }
+        } else if (c == '"') inQuotes = true;
+        else if (c == ',') ++fields;
+    }
+    return fields;
+}
+
+// Clean a partially written CSV left by a crashed process. The first line is
+// the header and defines the expected field count. A final line that was not
+// newline-terminated, plus any trailing lines whose field count differs from
+// the header, are treated as corruption from the interrupted write and are
+// dropped; interior lines are kept verbatim so the time sequence survives.
+// Returns false when there is no usable (non-blank) header. Reports how many
+// trailing lines were dropped and how many data rows were kept.
+inline bool sanitizePartialCsv(const std::string &raw, std::string &cleaned,
+                               int &droppedTail, int &dataRows) {
+    cleaned.clear();
+    droppedTail = 0;
+    dataRows = 0;
+    if (raw.empty()) return false;
+    std::vector<std::string> lines;
+    std::string cur;
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const char c = raw[i];
+        if (c == '\n') { lines.push_back(cur); cur.clear(); }
+        else if (c != '\r') cur.push_back(c);
+    }
+    const bool incompleteTail = !cur.empty();  // the file did not end in a newline
+    if (incompleteTail) lines.push_back(cur);
+    if (lines.empty() || lines[0].empty()) return false;
+    const int cols = csvFieldCount(lines[0]);
+    if (cols <= 0) return false;
+    std::size_t keep = lines.size();
+    if (incompleteTail && keep > 1) { --keep; ++droppedTail; }
+    while (keep > 1 && csvFieldCount(lines[keep - 1]) != cols) { --keep; ++droppedTail; }
+    if (keep == 0) return false;
+    for (std::size_t i = 0; i < keep; ++i) { cleaned += lines[i]; cleaned += '\n'; }
+    dataRows = static_cast<int>(keep) - 1;
+    return true;
+}
 
 // "dir/X.csv.part" -> "dir/X.csv"; "X.part" -> "X.csv"; case-insensitive.
 // An existing target never gets overwritten: the name becomes
