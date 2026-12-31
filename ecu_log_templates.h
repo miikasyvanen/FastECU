@@ -141,10 +141,15 @@ public:
         if(bytes.size()>limit)return QObject::tr("Templates exceed 4 MiB.");
         if(file.error()!=QFile::NoError)return file.errorString();
         QDomDocument doc;
+        if(bytes.contains("<!DOCTYPE"))return QObject::tr("Document type declarations are not supported.");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        const auto result=doc.setContent(bytes,QDomDocument::ParseOption::Default);
+        if(!result)return QObject::tr("XML line %1: %2").arg(result.errorLine).arg(result.errorMessage);
+#else
         QString message;
         int line=0;
-        if(bytes.contains("<!DOCTYPE"))return QObject::tr("Document type declarations are not supported.");
         if(!doc.setContent(bytes,false,&message,&line))return QObject::tr("XML line %1: %2").arg(line).arg(message);
+#endif
         const auto root=doc.documentElement();
         const auto tools=root.firstChildElement("ecu_tools");
         if(root.tagName()!="ecus"||tools.isNull()||!tools.nextSiblingElement("ecu_tools").isNull())

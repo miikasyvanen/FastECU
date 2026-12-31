@@ -141,6 +141,8 @@ subprocess.run([sys.executable,str(base/'formula_compare'/'run_compare.py'),'--s
 project=(root/'FastECU.pro').read_text()
 assert 'logger_rev.depends = FORCE' in project and 'logger_rev.variable_out = SOURCES' in project
 assert 'QMAKE_EXTRA_COMPILERS += logger_rev' in project
+assert 'system(git -C' not in project and 'exists($$candidate)' in project
+assert '!isEmpty(LOGGER_GIT)' in project and 'logger_rev.commands = $$LOGGER_GIT -C' in project
 fmt=next(line for line in project.splitlines() if 'LOGGER_FORMAT =' in line)
 fmt=fmt.split('=',1)[1].strip()[1:-1].replace(r'\"','"')
 with tempfile.TemporaryDirectory(prefix='FastECU test ') as folder:

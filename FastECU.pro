@@ -9,15 +9,31 @@ CONFIG += c++17
 # Only this object needs recompiling when the revision changes.
 exists($$PWD/.git) {
     LOGGER_GIT_ROOT = $$shell_quote($$shell_path($$PWD))
-    LOGGER_HEAD = $$system(git -C $$system_quote($$PWD) rev-parse --verify HEAD)
-    !isEmpty(LOGGER_HEAD) {
+    # Native Windows qmake may run with a restricted MSYS2 PATH.
+    equals(QMAKE_HOST.os, Windows) {
+        LOGGER_PATH = $$getenv(PATH)
+        LOGGER_DIRS = $$split(LOGGER_PATH, ";")
+        LOGGER_DIRS += "$$getenv(ProgramFiles)/Git/cmd" "$$getenv(LOCALAPPDATA)/Programs/Git/cmd"
+        for(dir, LOGGER_DIRS) {
+            isEmpty(dir): next()
+            candidate = $$clean_path($$dir/git.exe)
+            exists($$candidate) {
+                LOGGER_GIT = $$candidate
+                break()
+            }
+        }
+    } else {
+        LOGGER_GIT = $$system(command -v git, lines)
+    }
+    !isEmpty(LOGGER_GIT) {
+        LOGGER_GIT = $$shell_quote($$shell_path($$LOGGER_GIT))
         DEFINES += FASTECU_BUILD_REVISION
         LOGGER_REVISION_INPUT = $$PWD/FastECU.pro
         LOGGER_FORMAT = "--format=extern const char fastEcuBuildRevision[] = \"%H\";"
         logger_rev.input = LOGGER_REVISION_INPUT
         logger_rev.output = fastecu_build_revision.cpp
         logger_rev.depends = FORCE
-        logger_rev.commands = git -C $$LOGGER_GIT_ROOT log -1 --no-show-signature --no-color --no-notes $$shell_quote($$LOGGER_FORMAT) HEAD > ${QMAKE_FILE_OUT}
+        logger_rev.commands = $$LOGGER_GIT -C $$LOGGER_GIT_ROOT log -1 --no-show-signature --no-color --no-notes $$shell_quote($$LOGGER_FORMAT) HEAD > ${QMAKE_FILE_OUT}
         logger_rev.variable_out = SOURCES
         QMAKE_EXTRA_COMPILERS += logger_rev
     }

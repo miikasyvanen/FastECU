@@ -279,6 +279,8 @@ int main(int argc,char **argv) {
     QFile malformed(custom);
     assert(malformed.open(QIODevice::WriteOnly|QIODevice::Truncate));
     malformed.write("<ecus>");malformed.close();
+    const auto parseError=catalog.read();
+    assert(parseError.startsWith("XML line 1: ")&&parseError.size()>12);
     refresh->click();
     assert(!viewer.findChild<QPushButton*>("saveGridTemplate")->isEnabled());
     assert(!catalog.remove(extra.name).isEmpty());
