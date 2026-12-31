@@ -47,14 +47,14 @@ void EcuLoggerWindow::createMenus()
         preferences_->setValue("autoConnect",on);
         if(on&&definition())preferences_->setValue("last/"+QString::fromLatin1(transport_.toUtf8().toHex()),group());
     });
-    fastPollAction_=connection->addAction(tr("Fast Poll Mode"));
-    fastPollAction_->setCheckable(true);
-    fastPollAction_->setToolTip(tr("Batch several SSM addresses into one request (default). "
+    batchPollingAction_=connection->addAction(tr("Batch Polling"));
+    batchPollingAction_->setCheckable(true);
+    batchPollingAction_->setToolTip(tr("Batch several SSM addresses into one request (default). "
         "Disable to read one address per request, for example to compare SSM polling speed. "
         "SUBUDS reads its batched 22 request by protocol design and is not affected."));
-    connect(fastPollAction_,&QAction::toggled,this,[this](bool on){
-        fastPoll_=on;
-        if(preferences_)preferences_->setValue("fastPoll",on);
+    connect(batchPollingAction_,&QAction::toggled,this,[this](bool on){
+        batchPolling_=on;
+        if(preferences_)preferences_->setValue("batchPolling",on);
     });
     connection->addSeparator();
     connection->addAction(tr("Options..."),this,&EcuLoggerWindow::editOptions);
@@ -354,10 +354,15 @@ void EcuLoggerWindow::restoreOptions()
     autoConnect_->setChecked(preferences_->value("autoConnect",false).toBool());
     autoWrite_->setChecked(autoRecord_->isChecked());
     {
-        const QSignalBlocker blockFast(fastPollAction_);
-        fastPollAction_->setChecked(preferences_->value("fastPoll",true).toBool());
+        const QSignalBlocker blockBatch(batchPollingAction_);
+        // The option was renamed from "fastPoll" to "batchPolling"; honour an
+        // existing saved choice under the old key so an update never resets it.
+        const bool batch=preferences_->contains("batchPolling")
+            ?preferences_->value("batchPolling").toBool()
+            :preferences_->value("fastPoll",true).toBool();
+        batchPollingAction_->setChecked(batch);
     }
-    fastPoll_=fastPollAction_->isChecked();
+    batchPolling_=batchPollingAction_->isChecked();
     debugLogEnabled_=preferences_->value("debugLog",false).toBool();
     auto font=QApplication::font();
     font.setFamily(preferences_->value("display/font",font.family()).toString());

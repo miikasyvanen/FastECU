@@ -125,9 +125,12 @@ private:
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
     QCheckBox *autoRecord_;
     QSettings *preferences_=nullptr;
-    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*fastPollAction_;
+    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_;
     QMenu *recent_;
-    bool fastPoll_=true;
+    // Batch Polling: combine several SSM addresses into one A8 request. The
+    // persisted option key is "batchPolling"; a legacy "fastPoll" value from
+    // earlier builds is honoured as a fallback (see restoreOptions).
+    bool batchPolling_=true;
     ecu_logger::DebugLog debugLog_;
     bool debugLogEnabled_=false;
     int debugCycles_=0;

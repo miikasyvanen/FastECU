@@ -43,19 +43,21 @@ for name in ['base_config_directory','config_files_directory','definition_files_
     assert name in folders,name
 assert 'openExistingFolder(folder)' in folders and 'getExistingDirectory' not in folders
 assert 'ShellExecuteW' in extract(settings,'static bool openExistingFolder(')
-# P0: debug log and fast poll mode wiring.
+# P0: debug log and batch polling wiring.
 menusrc=(root/'ecu_logger_menus.cpp').read_text()
 assert 'void EcuLoggerWindow::debugLog(' in window and 'void EcuLoggerWindow::openDebugLog(' in window
 assert 'debugLog("event",message)' in extract(window,'void EcuLoggerWindow::logEvent(')
-assert 'fastPoll_&&d->fastPoll&&!request.empty()' in extract(window,'void EcuLoggerWindow::pollOne(')
-assert 'if(m.hasAttribute("fastpoll"))d.fastPoll=' in defs and 'bool fastPoll=true;' in defs
+assert 'batchPolling_&&!request.empty()' in extract(window,'void EcuLoggerWindow::pollOne(')
+# M14 withdrawn: the definition's fastpoll attribute must not gate batching.
+assert 'fastpoll' not in defs and 'fastPoll' not in defs
 assert 'debugCycles_=0;' in extract(window,'void EcuLoggerWindow::startPolling(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::closeEvent(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::reject()')
 assert 'openDebugLog();' in extract(window,'void EcuLoggerWindow::setSource(')
-assert 'Fast Poll Mode' in menusrc and 'setValue("fastPoll",on)' in menusrc
+assert 'Batch Polling' in menusrc and 'setValue("batchPolling",on)' in menusrc
 assert 'Debug log' in menusrc and 'setValue("debugLog",debug->isChecked())' in menusrc
-assert 'value("fastPoll",true)' in extract(menusrc,'void EcuLoggerWindow::restoreOptions(')
+ro=extract(menusrc,'void EcuLoggerWindow::restoreOptions(')
+assert 'contains("batchPolling")' in ro and 'value("fastPoll",true)' in ro
 assert 'value("debugLog",false)' in extract(menusrc,'void EcuLoggerWindow::restoreOptions(')
 assert 'debugLog_.isOpen()' in extract(menusrc,'void EcuLoggerWindow::editOptions()')
 # P0: partial (.csv.part) recovery wiring.

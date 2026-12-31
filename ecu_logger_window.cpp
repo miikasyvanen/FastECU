@@ -1062,7 +1062,7 @@ void EcuLoggerWindow::startPolling()
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
     debugCycles_=0;debugStatsClock_.invalidate();
-    debugLog("poll",tr("start: %1 channel(s) | fast poll: %2").arg(cycle_.size()).arg(fastPoll_?tr("on"):tr("off")));
+    debugLog("poll",tr("start: %1 channel(s) | batch polling: %2").arg(cycle_.size()).arg(batchPolling_?tr("on"):tr("off")));
     startAutoRecording();
     if(polling_)pollTimer_->start(0);
 }
@@ -1093,10 +1093,12 @@ void EcuLoggerWindow::pollOne()
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
-            // Batch several SSM addresses into one A8 request only when the user
-            // enabled Fast Poll Mode and the definition's module allows it
-            // (RomRaider's fastpoll gate); otherwise read one address at a time.
-            if(!obd&&!singleSsm_&&fastPoll_&&d->fastPoll&&!request.empty()){
+            // Batch several SSM addresses into one A8 request only when the
+            // user enabled Batch Polling; otherwise read one address at a time.
+            // This is request batching, not RomRaider's K-Line "fastpoll"
+            // streaming mechanism, so the definition's fastpoll attribute does
+            // not gate it.
+            if(!obd&&!singleSsm_&&batchPolling_&&!request.empty()){
                 for(int i=cursor_+1;i<wire_.size();++i){
                     const auto next=valueRequest(wire_[i]);
                     if(next.size()<5||request.size()+next.size()-2>50)break;
