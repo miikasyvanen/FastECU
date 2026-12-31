@@ -66,7 +66,10 @@ conversions).
 | FASTECU_CONVERT_SKIPPED | production `parseParameter` width/endian rules skip the conversion |
 | FASTECU_ENDIAN_INVALID | SUBUDS conversion with an endian value FastECU rejects |
 | FASTECU_DECODE_FAIL | FastECU decode rejects the RAW bytes |
-| ROMRAIDER_PARSE_FAIL | JEP cannot parse the expression; stock RomRaider shows 0 |
+| ROMRAIDER_PARSE_FAIL | JEP cannot parse the expression; stock RomRaider shows 0 (superseded by the REFERENCE_* categories below) |
+| REFERENCE_MATCH | JEP cannot parse the expression, but FastECU agrees with the independent Python reference value for one of the four known contracts |
+| REFERENCE_MISMATCH | FastECU disagrees with the independent Python reference (unexpected; fails the run) |
+| REFERENCE_UNVERIFIED | JEP cannot parse this expression and no independent reference contract covers it |
 | ROMRAIDER_NAN_ZERO | RomRaider maps a non-finite result to 0 |
 | ROMRAIDER_ERROR | exception escaped the RomRaider conversion |
 | EXPR_FAIL_VS_ROMRAIDER_OK | FastECU fails for this value, RomRaider computes |
@@ -75,6 +78,19 @@ conversions).
 | DERIVED_MISMATCH | calculated-channel expansion differs (fails the run) |
 | DERIVED_REJECT | expanded calculated formula divides by zero for the sampled dependency values |
 | DERIVED_CYCLE | circular/too deep calculated reference (not compared) |
+
+## Independent reference values for parse-fail contracts (review P1-8)
+
+The Jengacat OBD definitions use four C-style expressions that JEP cannot
+parse (`(x>>8)/200`, `(x>>16)/32768`, `(x>>16)/32768*14.7`,
+`(x&65535)/256-128`), so those comparisons have no oracle on the RomRaider
+side. `run_compare.py` evaluates the identical RAW bytes with an independent
+Python reference (unsigned big-endian decode plus the documented contract,
+without reusing FastECU's expression parser) and classifies every
+parse-fail comparison as REFERENCE_MATCH / REFERENCE_MISMATCH /
+REFERENCE_UNVERIFIED. The `--selftest` run cross-checks the same reference
+against FastECU on deterministic harness vectors (boundary set plus a seeded
+sample), CI-safe without the RomRaider tree.
 
 ## Usage
 

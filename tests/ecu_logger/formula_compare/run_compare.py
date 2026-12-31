@@ -96,6 +96,44 @@ def sig_key(rec):
 
 
 # ---------------------------------------------------------------------------
+# Review P1-8: independent reference values for the unique conversion
+# contracts behind the ROMRAIDER_PARSE_FAIL comparisons. JEP cannot parse
+# these C-style expressions, so those comparisons have no oracle on the
+# RomRaider side; the Python functions below evaluate the identical RAW
+# bytes independently (unsigned big-endian decode + the documented
+# contract) instead of reusing FastECU's Expression parser. All four
+# contracts are unsigned, so the reference semantics coincide with the
+# FastECU language exactly.
+
+
+def reference_contracts():
+    return {
+        "(x>>8)/200": (2, lambda x: (x >> 8) / 200.0),
+        "(x>>16)/32768": (4, lambda x: (x >> 16) / 32768.0),
+        "(x>>16)/32768*14.7": (4, lambda x: (x >> 16) / 32768.0 * 14.7),
+        "(x&65535)/256-128": (4, lambda x: (x & 65535) / 256.0 - 128.0),
+    }
+
+
+def reference_value(rec, raw):
+    """Independent expected value for a known parse-fail contract.
+
+    Returns None when the record does not match a known contract exactly
+    (expression text, storage width, big-endian, no <address bit>), so such
+    comparisons stay explicitly unverified instead of silently passing.
+    """
+    contract = reference_contracts().get(rec["expr"].strip())
+    if contract is None:
+        return None
+    width, compute = contract
+    if rec.get("width") != width or rec.get("endian_attr") != "big":
+        return None
+    if rec.get("subuds") or rec.get("bit", -1) != -1:
+        return None
+    return compute(int(raw, 16))
+
+
+# ---------------------------------------------------------------------------
 # RAW vectors
 
 
@@ -448,22 +486,42 @@ def selftest():
                    "fallback": fb, "subuds": bool(sub), "obd": bool(obd), "endian_attr": endian, "bit": bit,
                    "expr": expr}
             lines.append(encode_line(rec, "v0", raw))
+        # Review P1-8: the unique contracts behind the ROMRAIDER_PARSE_FAIL
+        # comparisons, cross-checked against the independent Python reference
+        # on deterministic harness vectors (boundary set + seeded sample).
+        vectors = build_vectors()
+        ref_expect = []
+        for j, (expr, (width, compute)) in enumerate(sorted(reference_contracts().items())):
+            raws = vectors[f"w{width}"]
+            for raw in raws[:24] + raws[24::10]:
+                rec = {"recid": f"ref{j}", "kind": "param", "type_present": True,
+                       "type_attr": "uint16" if width == 2 else "uint32",
+                       "fallback": width, "subuds": False, "obd": False,
+                       "endian_attr": "big", "bit": -1, "expr": expr}
+                lines.append(encode_line(rec, raw, raw))
+                ref_expect.append((f"ref{j}", raw, compute(int(raw, 16))))
         proc = subprocess.run([str(build / "fastecu_eval")], input="\n".join(lines).encode(),
                               capture_output=True, check=True)
         results = {}
         for row in proc.stdout.decode().splitlines():
             f = row.split("\t")
-            results[f[0]] = (f[2], float(f[3]))
+            results[(f[0], f[1])] = (f[2], float(f[3]))
         failures = 0
         for i, (expr, *_rest, status, value) in enumerate(SELFTEST):
-            got_status, got_value = results.get(f"s{i}", ("MISSING", 0.0))
+            got_status, got_value = results.get((f"s{i}", "v0"), ("MISSING", 0.0))
             ok = got_status == status and (value is None or math.isclose(got_value, value, rel_tol=1e-12, abs_tol=1e-12))
             if not ok:
                 failures += 1
                 print(f"FAIL s{i} {expr!r}: expected {status} {value}, got {got_status} {got_value}")
+        for recid, raw, expected in ref_expect:
+            got_status, got_value = results.get((recid, raw), ("MISSING", 0.0))
+            if not (got_status == "OK" and math.isclose(got_value, expected, rel_tol=1e-12, abs_tol=1e-12)):
+                failures += 1
+                print(f"FAIL {recid} raw={raw}: expected reference {expected}, got {got_status} {got_value}")
         if failures:
             raise SystemExit(f"SELFTEST FAILURES: {failures}")
-        print(f"PASS: formula_compare selftest ({len(SELFTEST)} fixtures, FastECU side)")
+        print(f"PASS: formula_compare selftest ({len(SELFTEST)} fixtures + "
+              f"{len(ref_expect)} independent reference vectors, FastECU side)")
 
 
 # ---------------------------------------------------------------------------
@@ -826,7 +884,8 @@ def main():
                   "ROMRAIDER_NAN_ZERO", "ROMRAIDER_ERROR", "FASTECU_EXPR_REJECTED",
                   "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID", "FASTECU_DECODE_FAIL",
                   "FASTECU_EXPR_FAIL", "FASTECU_OTHER", "EXPR_FAIL_VS_ROMRAIDER_OK",
-                  "BOTH_REJECT", "DERIVED_REJECT", "DERIVED_CYCLE")
+                  "BOTH_REJECT", "DERIVED_REJECT", "DERIVED_CYCLE",
+                  "REFERENCE_MATCH", "REFERENCE_MISMATCH", "REFERENCE_UNVERIFIED")
 
     def add(category, rec, vec, extra=None):
         categories[category] = categories.get(category, 0) + 1
@@ -862,9 +921,20 @@ def main():
                 add(cat, rec, vid, {"fastecu": fe_value, "romraider": rr_value,
                                     "bit": rec.get("addr_bit", -1)})
             elif fe_ok and not rr_ok:
-                cat = {"ROMRAIDER_PARSE_FAIL": "ROMRAIDER_PARSE_FAIL",
-                       "ROMRAIDER_NAN_ZERO": "ROMRAIDER_NAN_ZERO"}.get(rr_status, "ROMRAIDER_ERROR")
-                add(cat, rec, vid, {"fastecu": fe_value, "romraider_status": rr_status})
+                if rr_status == "ROMRAIDER_PARSE_FAIL":
+                    # Review P1-8: JEP cannot parse these C-style expressions,
+                    # so the comparison has no oracle. Check FastECU against
+                    # the independent Python reference for the known contracts;
+                    # anything else stays explicitly unverified.
+                    ref = reference_value(rec, raw)
+                    cat = ("REFERENCE_MATCH" if ref is not None and close(fe_value, ref)
+                           else "REFERENCE_MISMATCH" if ref is not None
+                           else "REFERENCE_UNVERIFIED")
+                    add(cat, rec, vid, {"fastecu": fe_value, "reference": ref,
+                                        "romraider_status": rr_status})
+                else:
+                    cat = {"ROMRAIDER_NAN_ZERO": "ROMRAIDER_NAN_ZERO"}.get(rr_status, "ROMRAIDER_ERROR")
+                    add(cat, rec, vid, {"fastecu": fe_value, "romraider_status": rr_status})
             elif rr_ok and not fe_ok:
                 is_nonfinite = rec["is_float"] and raw in ("7f800000", "ff800000", "7fc00000")
                 cat = ("NONFINITE_INPUT" if is_nonfinite else
@@ -892,7 +962,8 @@ def main():
             derived_other += 1
             add("DERIVED_REJECT", d, vid, {"fastecu_status": fe_status, "romraider_status": rr_status})
 
-    mismatch = categories.get("MISMATCH", 0) + categories.get("DERIVED_MISMATCH", 0)
+    mismatch = (categories.get("MISMATCH", 0) + categories.get("DERIVED_MISMATCH", 0)
+                + categories.get("REFERENCE_MISMATCH", 0))
     verdict = "PASS" if mismatch == 0 else "FAIL"
 
     # --- report -------------------------------------------------------------
@@ -946,6 +1017,9 @@ def main():
         "DERIVED_REJECT": "the expanded calculated formula divides by zero for the sampled dependency values: FastECU invalidates the sample, RomRaider computes through IEEE-754 (Inf/NaN shown as 0)",
         "DERIVED_CYCLE": "circular or too deep calculated-channel reference (not compared)",
         "FASTECU_OTHER": "unexpected FastECU status",
+        "REFERENCE_MATCH": "FastECU agrees with the independent Python reference value for this contract (review P1-8)",
+        "REFERENCE_MISMATCH": "FastECU disagrees with the independent Python reference (unexpected)",
+        "REFERENCE_UNVERIFIED": "JEP cannot parse this expression and no independent reference contract covers it",
     }
     for cat in sorted(categories, key=lambda k: (-categories[k], k)):
         w(f"| {cat} | {categories[cat]} | {meanings.get(cat, '')} |")
@@ -989,6 +1063,8 @@ def main():
                 parts.append(f"FastECU={extra['fastecu']!r}")
             if "romraider" in extra:
                 parts.append(f"RomRaider={extra['romraider']!r}")
+            if extra.get("reference") is not None:
+                parts.append(f"reference={extra['reference']!r}")
             if "fastecu_status" in extra:
                 parts.append(f"FastECU={extra['fastecu_status']}")
             if "romraider_status" in extra:
@@ -1004,12 +1080,13 @@ def main():
     if mismatch:
         w("## Mismatches (must be fixed)")
         w("")
-        for cat in ("MISMATCH", "DERIVED_MISMATCH"):
+        for cat in ("MISMATCH", "DERIVED_MISMATCH", "REFERENCE_MISMATCH"):
             itemize(cat)
-    for cat in ("ROMRAIDER_PARSE_FAIL", "FASTECU_EXPR_REJECTED",
-                "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID", "FASTECU_DECODE_FAIL",
-                "EXPR_FAIL_VS_ROMRAIDER_OK", "ROMRAIDER_NAN_ZERO", "ROMRAIDER_ERROR",
-                "BOTH_REJECT", "DERIVED_REJECT", "FASTECU_EXPR_FAIL", "FASTECU_OTHER"):
+    for cat in ("REFERENCE_MATCH", "REFERENCE_UNVERIFIED", "ROMRAIDER_PARSE_FAIL",
+                "FASTECU_EXPR_REJECTED", "FASTECU_CONVERT_SKIPPED", "FASTECU_ENDIAN_INVALID",
+                "FASTECU_DECODE_FAIL", "EXPR_FAIL_VS_ROMRAIDER_OK", "ROMRAIDER_NAN_ZERO",
+                "ROMRAIDER_ERROR", "BOTH_REJECT", "DERIVED_REJECT", "FASTECU_EXPR_FAIL",
+                "FASTECU_OTHER"):
         itemize(cat)
     w("## Known intentional deviations (documented, not failures)")
     w("")
@@ -1018,6 +1095,11 @@ def main():
       "asserted by tests/ecu_logger/xml_test.cpp. The core-layer comparison above uses the "
       "literal XML expressions on both sides.")
     w("- FastECU rejects non-finite samples; RomRaider maps them to 0.")
+    w("- ROMRAIDER_PARSE_FAIL comparisons carry no JEP oracle; since review P1-8 every")
+    w("  comparison of a known contract (the four unique expressions behind those")
+    w("  comparisons) is cross-checked against an independent Python reference value")
+    w("  (REFERENCE_MATCH/MISMATCH), and any other parse-fail expression is reported")
+    w("  as REFERENCE_UNVERIFIED instead of passing silently.")
     w("- FastECU `^` is XOR, JEP `^` is power; neither v370 nor the Jengacat files use `^`.")
     w("- 24-bit storage: FastECU decodes it, RomRaider's converter reads 0 (capacity 3 is "
       "not handled by its switch).")
