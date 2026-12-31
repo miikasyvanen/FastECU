@@ -78,8 +78,8 @@ The CSV viewer's file and sample limits also apply when reopening exports.
 
 The Console tab keeps its history in memory, including across Stop
 and Retry. Copy selected text with Ctrl+C. Each successful polling start
-records local time, logger type, CAL ID, ECU ID and CVN. The SSM and SUBUDS
-console also shows the VIN or "not available". The full VIN is visible
+records local time, logger type and ECU ID. CAL ID, CVN and VIN appear only
+when the ECU returns a valid value. The full VIN is visible
 to anyone viewing or copying the console. It is omitted from logger CSV
 files, profiles and CAN warning payloads. When automatic
 recording is disabled the console explicitly reports that file logging is off.
@@ -104,7 +104,9 @@ tries 22 F1 94 for RH850 CAL ID and 22 F1 90 for VIN on the OBD pair.
 When logging on 7A2/7AA, the logger adds a second ISO15765 flow control
 filter for 7E0/7E8. If the adapter refuses it, the console reports this
 and startup proceeds on the original route without the OBD fields.
-A missing optional reply leaves that field unavailable. Transport errors,
+CAL ID, CVN and VIN are optional for both SSM CAN and SUBUDS. A timeout,
+negative reply or invalid value omits the field on all markets. Only the debug
+log records the reason for an unavailable identifier. Transport errors,
 unresolved Response Pending and a failed mandatory SSM handshake block
 polling. K-Line uses the original SSM2 BF handshake without CAN requests.
 
@@ -141,28 +143,40 @@ logger defaults to maximized. Disable it for the saved normal size, bounded by
 the current screen work area. Reset Data is on Dash.
 The bottom-right status area shows the same completed-cycle rate in polls/s
 and Hz. Graph remembers checked IDs per logger profile across reconnects and
-restarts. An explicitly opened scheme can override that choice. In the log
+restarts. If saved IDs no longer overlap, up to two channels appear by
+default. A deliberately empty selection stays empty. An explicitly opened scheme can override that choice. In the log
 viewer, use Label size (8–28 pt) to resize the parameter list, plot labels and readings. The
 setting is stored in log_viewer.ini.
 
 The rate counts complete polls per second. The slow counter counts completed
-cycles longer than 100 ms, including the configured interval. Timing fields in
-milliseconds measure time spent sending, reading, decoding/updating samples
-and writing CSV (including trace output). Timer waits and UI scheduling also
-contribute to total elapsed time.
+cycles longer than 100 ms, including the configured interval. Disconnect
+resets the current rate to zero and preserves counters until the next start.
+Timing fields use milliseconds with three decimals. TX includes request
+preparation and transmission. response_wait measures time between sending
+and entering the read callback, including gaps between repeated reads.
+RX measures time inside receiveStep, including blocking adapter reads.
+Decode, UI and CSV cover conversion, sample/graph updates and session,
+trace and CSV writes. Scheduling and other work also affect total cycle time.
 
 When Debug log is enabled, keep the matching `fastecu_debug_*.log.trace`
 alongside the CSV and TXT files. This separate file retains initialization,
 VIN payloads, the definition hash, and RAW samples beyond normal log rotation.
-Capture stops below 64 MiB free to reserve space for CSV. Check free space and review vehicle
-identifiers before sharing. Run qmake again after changing revisions to refresh
-the Git commit recorded in the build. Source archives can report unavailable.
+Capture stops below 64 MiB free to reserve space for CSV. Check free space and
+review vehicle identifiers before sharing. After updating from older builds,
+run qmake once to install the build-time Git revision rule. Subsequent builds
+refresh the revision automatically. Source archives can report unavailable.
 
-Each CSV start has a detailed reference row. Subsequent compact rows use the
-`columns=` order, including hidden inputs. Hex contains the decoder input
-(service and PID included for OBD), with a dash for missing replies. Row
-numbers restart for each CSV. The companion TXT includes connection details
-and only that recording's events. Save full session retains session events.
+RAW rows follow completed polls, even when CSV recording is off. Row numbers
+span reconnects and CSV files in the window. Time is relative to the session,
+as in Save full session. A CSV's detailed first row names its session_cycle.
+Columns include hidden inputs. Hex contains decoder input (including service
+and PID for OBD), with a dash for missing replies. Each recording TXT contains
+its own connection details and events. Full-session TXT includes all connections
+up to the snapshot and the export result.
+
+A negative or incorrectly sized grouped SSM reply switches to individual
+reads at the same cursor for the rest of the connection. The discarded
+batch produces no samples. Transport faults still use normal recovery.
 
 An invalid length or NRC 0x31 on a matched individual OBD/SSM read excludes
 that channel while other channels remain. Its CSV column stays blank until

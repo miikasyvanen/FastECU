@@ -16,7 +16,7 @@ def extract(signature):
 methods=''.join(extract(sig) for sig in (
  'bool EcuLoggerWindow::recoverSession(', 'bool EcuLoggerWindow::beginExchange(', 'EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(',
  'EcuLoggerWindow::Reply EcuLoggerWindow::exchange(', 'Bytes EcuLoggerWindow::valueRequest(',
- 'int EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
+ 'QString EcuLoggerWindow::identityText(', 'int EcuLoggerWindow::convertValue(', 'void EcuLoggerWindow::clearIdentity(', 'void EcuLoggerWindow::updateAvailability(',
  'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::installPlan(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'bool EcuLoggerWindow::openAndInitialize(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::attemptReconnect(', 'void EcuLoggerWindow::startPolling(',
@@ -61,7 +61,7 @@ QByteArray array(const Bytes &v){return QByteArray(reinterpret_cast<const char*>
 template<class T>T qMin(T a,T b){return std::min(a,b);}template<class T>T qMax(T a,T b){return std::max(a,b);}
 template<class T>struct Vec:std::vector<T>{using std::vector<T>::vector;int size()const{return int(std::vector<T>::size());}bool isEmpty()const{return this->empty();}void append(const T&v){this->push_back(v);}void fill(const T&v,int n){this->assign(n,v);}int count(const T&v)const{return int(std::count(this->begin(),this->end(),v));}int indexOf(const T&v)const{auto i=std::find(this->begin(),this->end(),v);return i==this->end()?-1:int(i-this->begin());}};
 static qint64 now=0;
-struct QElapsedTimer{qint64 begin=0;void start(){begin=now;}void invalidate(){begin=-1;}bool isValid()const{return begin>=0;}qint64 elapsed()const{return now-begin;}qint64 restart(){auto b=begin;begin=now;return now-b;}};
+struct QElapsedTimer{qint64 begin=0;void start(){begin=now;}void invalidate(){begin=-1;}bool isValid()const{return begin>=0;}qint64 elapsed()const{return now-begin;}qint64 nsecsElapsed()const{return elapsed()*1000000;}qint64 restart(){auto b=begin;begin=now;return now-b;}};
 struct QThread{static void msleep(int v){now+=v;}};struct QEventLoop{enum{ExcludeUserInputEvents};};struct QCoreApplication{static void processEvents(int,int){}};
 struct QSerialPort{enum{NoParity};};
 struct QTimer{bool active=false;int delay=0;void start(int v){delay=v;active=true;}void stop(){active=false;}};
@@ -114,10 +114,11 @@ struct EcuLoggerWindow:QDialog{
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
     QString cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
+    QString identityText(bool=false)const;
     void beginConsoleSession(){}
     void traceVin(const Bytes&,const Bytes&,const QString&){}
-    int slowCycles_=0;QElapsedTimer cycleClock_;qint64 txMs_=0,rxMs_=0,decodeMs_=0;
-    void finishCycleTiming(qint64){}
+    int slowCycles_=0;QElapsedTimer cycleClock_;qint64 txNs_=0,rxNs_=0,waitNs_=0,decodeNs_=0,uiNs_=0,waitStartNs_=0;
+    void finishCycleTiming(qint64){}void captureSession(){}void showStoppedRate(){}
     void logStart(){}void logEvent(const QString &message){events+=message;}
     QString debugLines;bool batchPolling_=true;int debugCycles_=0;
     void debugLog(const QString &category,const QString &message){debugLines+=category+": "+message+"\n";}
@@ -239,9 +240,62 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});
  test("SSM A8 reply alone cannot identify ECU",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xe8,0x1f,0x40});assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);});
  test("Truncated EA cannot establish connected state",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,1,2,3,4});assert(!w.connectEcu()&&w.ecuId_.empty()&&!w.polling_&&w.adapter.sent.size()==1);});
- test("Unresolved CAL request prevents automatic A8",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07});assert(!w.connectEcu()&&!w.connected_&&w.owned_&&!w.polling_&&w.adapter.sent.size()==2);});
- test("Explicit CAL refusal allows SSM with unavailable CAL label",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07});w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x7f,9,0x12});assert(w.connectEcu()&&w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);w.stopPolling();});
- test("Malformed CAL positive cannot start polling",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07});w.adapter.reply({0x49,4,1,0});assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==2);});
+ test("SUBUDS missing optional IDs: zeros, rejection and silence",[]{
+  for(int mode=0;mode<4;++mode){
+    EcuLoggerWindow w;w.def.id="SH725XX";w.def.subuds=true;
+    w.def.parameters[0].byEcu["92045C7007"]={0xfff8ab2a,0xfff8ab2b};
+    if(mode==3){w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x7f,9,0x12});}
+    else w.calibration();
+    if(mode==0){Bytes b{0x49,2,1};b.resize(20,0);w.adapter.reply(b);w.adapter.reply({0x7f,0x22,0x31});}
+    else if(mode==2){for(int i=0;i<120;i++)w.adapter.empty();}
+    else {w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x7f,0x22,0x31});}
+    w.adapter.reply({0x50,3});w.adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,7});
+    w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,0});
+    assert(w.connectEcu()&&w.polling_&&w.vin_.empty()&&w.ecuId_=="92045C7007");
+    if(mode!=3)assert(w.calId_=="LF9B200U"&&w.cvn_=="0123ABCD");
+    else assert(w.calId_.empty()&&w.cvn_.empty()&&w.identityLabel.text.find("CVN")==QString::npos);
+    assert(w.events.find("VIN")==QString::npos);
+    w.tick();w.adapter.reply({0x62,0xf3,0,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000);
+    w.stopPolling();
+  }
+ });
+ test("SSM optional CAL timeout still allows an A8 sample",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,4,0x5c,0x70,7});
+    assert(w.connectEcu()&&w.calId_.empty()&&w.polling_);w.tick();
+    w.adapter.reply({0xe8,0x1f,0x40});w.tick();assert(w.samples_[0].valid&&w.samples_[0].value==2000);
+ });
+ test("SSM optional IDs do not suppress transport failures or unresolved pending",[]{
+    for(bool failed:{false,true}){
+        EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,4,0x5c,0x70,7});
+        if(failed)w.adapter.fail();else w.adapter.reply({0x7f,9,0x78});
+        assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==2);
+    }
+ });
+ test("Explicit CAL refusal allows SSM without a CAL label",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07});w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x7f,9,0x12});assert(w.connectEcu()&&w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);w.stopPolling();});
+ test("SSM malformed optional CAL does not hide CVN or block polling",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,4,0x5c,0x70,7});
+    w.adapter.reply({0x49,4,1,0});w.adapter.reply({0x49,6,1,1,0x23,0xab,0xcd});w.vin();
+    assert(w.connectEcu()&&w.polling_&&w.calId_.empty()&&w.cvn_=="0123ABCD");
+ });
+ test("Bad SSM group length retries individually without publishing a partial cycle",[]{
+    for(bool extra:{false,true}){
+        EcuLoggerWindow w;w.def.id="SSM";auto p=w.def.parameters[0];p.addresses={8,9};w.addParameter(p);w.selected_[1]=1;
+        w.ssmIdentity();assert(w.connectEcu());w.record=true;w.tick();
+        w.adapter.reply(extra?Bytes{0xe8,1,2,3,4,5}:Bytes{0xe8,1,2});w.tick();
+        assert(w.errors_==1&&w.singleSsm_&&w.cursor_==0&&w.polling_&&!w.rows&&!w.graphs);
+        w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,{0xa8,0,0,0,14,0,0,15}));
+        w.adapter.reply({0xe8,0x1f,0x40});w.tick();assert(!w.rows);
+        w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,{0xa8,0,0,0,8,0,0,9}));
+        w.adapter.reply({0xe8,0,8});w.tick();
+        assert(w.rows==1&&w.graphs==1&&w.samples_[0].value==2000&&w.samples_[1].value==2);
+    }
+ });
+ test("Response wait includes time between receive callbacks",[]{
+    EcuLoggerWindow w;w.connectOk();w.beginPoll();now+=150;w.adapter.empty();w.tick();
+    assert(w.awaiting_&&w.waitNs_>=150000000&&w.rxNs_==20000000);
+    now+=42;w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();
+    assert(w.waitNs_>=192000000&&w.rxNs_==21000000&&w.samples_[0].valid);
+ });
  test("ECU capability bitmap and exact mapping determine pollable rows",[]{EcuLoggerWindow w;w.def.id="SSM";auto &p=w.def.parameters[0];p.ecuByte=8;p.ecuBit=7;Parameter blocked=p;blocked.id="P2";blocked.ecuBit=2;w.addParameter(blocked);Parameter match=p;match.id="E1";match.ecuByte=match.ecuBit=-1;match.ecuIds={"92045C7007","1122334455"};match.addresses={0x100,0x101};w.addParameter(match);Parameter foreign=match;foreign.id="E2";foreign.ecuIds={"C000A04007"};w.addParameter(foreign);w.selected_={1,1,1,1};w.ssmIdentity();assert(w.connectEcu());assert(w.available_[0]&&!w.available_[1]&&w.available_[2]&&!w.available_[3]&&w.cycle_==Vec<int>({0,2}));assert(w.valueRequest(1).empty()&&w.valueRequest(3).empty());assert(w.valueRequest(2)==ssmRequest({0x100,0x101}));w.stopPolling();});
  test("Legacy saved ECU selection applies only to matching ECU and available IDs",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);p.id="E2";p.ecuIds={"C000A04007"};w.addParameter(p);savedEcu="92045C7007";savedProtocol="SSM";savedIds={};savedIds.insert("E1");savedIds.insert("E2");w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({1}));w.stopPolling();});
  test("Explicit operator selection overrides legacy preset",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);savedEcu="92045C7007";savedProtocol="SSM";savedIds.insert("E1");w.selectionEdited_=true;w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({0}));w.stopPolling();});
@@ -380,7 +434,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     EcuLoggerWindow w;w.owned_=w.adapter.open=true;QString error;
     w.adapter.reply({0x7f,9,0x12});w.adapter.reply({0x49,6,1,1});
     assert(w.readVehicleInfo(error)&&w.calId_.empty()&&w.cvn_.empty());
-    assert(w.events.find("Invalid CVN")!=QString::npos);
+    assert(w.events.find("CVN")==QString::npos&&w.debugLines.find("Invalid CVN")!=QString::npos);
  });
  test("SUBUDS rejects malformed, wrong DID and negative replies without CSV",[]{
     for(const auto &reply:std::vector<Bytes>{{0x62,0xf3,0,3},{0x62,0xf3,1,3,2},{0x7f,0x22,0x31}}){

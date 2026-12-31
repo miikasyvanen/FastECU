@@ -111,14 +111,17 @@ private:
     QPushButton *refreshAdapter_;
     QLabel *metrics_;
     QElapsedTimer statsClock_,cycleClock_;
-    qint64 txMs_=0,rxMs_=0,decodeMs_=0;
+    qint64 txNs_=0,rxNs_=0,waitNs_=0,decodeNs_=0,uiNs_=0,waitStartNs_=0;
     int slowCycles_=0;
-    void finishCycleTiming(qint64 csvMs);
+    void finishCycleTiming(qint64 csvNs);
+    void showStoppedRate();
     void traceVin(const ecu_logger::Bytes &request,const ecu_logger::Bytes &response,const QString &error);
     void beginConsoleSession();
     void beginConsoleRecording();
     QString consoleHeader_;
-    int sessionOffset_=0,recordOffset_=0;
+    int windowOffset_=0,sessionOffset_=0,recordOffset_=0;
+    QString snapshotConsole_;
+    qint64 sessionCycle_=0;
     QFile trace_;
     QVector<int> traceOrder_;
     void traceRow(const QString &time);
@@ -253,6 +256,7 @@ private:
     int convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
     Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,bool obdPair=false);
     void updateAvailability();
+    QString identityText(bool last=false) const;
     void clearIdentity();
     bool initializeEcu(QString &error);
     bool configureSubuds(QString &error);

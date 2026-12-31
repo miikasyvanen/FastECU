@@ -6,7 +6,7 @@ public:
     bool open=false,readError=false;
     int opens=0,releases=0,reads=0;
     QByteArray request;
-    bool wrongPid=false,badVin=false;
+    bool wrongPid=false,badVin=false,noOptionalIds=false;
     int batches=0,extraFilters=0,clears=0;
     uint32_t tx=0,rx=0;
     bool add_iso15765_filter_checked(uint32_t source,uint32_t destination){
@@ -25,6 +25,9 @@ public:
         return open&&frame.left(4)==QByteArray::fromHex(address==0x7a2?"000007A2":"000007E0");}
     bool read_serial_frame_checked(uint16_t,QByteArray &reply){
         if(readError)return false;
+        if(noOptionalIds&&request.mid(4,1)==QByteArray::fromHex("09")){
+            reply=QByteArray::fromHex("000007E87F0912");return true;
+        }
         if(request.endsWith(QByteArray::fromHex("0904"))){
             reply=QByteArray::fromHex("000007E8490401")+"LF9B200U"+QByteArray(8,0);return true;
         }

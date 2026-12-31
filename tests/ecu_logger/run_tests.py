@@ -135,3 +135,22 @@ subprocess.run(cmd,check=True)
 # comparison runs separately with the definition files and a RomRaider tree;
 # see formula_compare/README.md.
 subprocess.run([sys.executable,str(base/'formula_compare'/'run_compare.py'),'--selftest'],check=True)
+
+# R06: the same build command must follow HEAD without re-running qmake.
+# Exercise its Git formatter inside an isolated checkout with spaces in the path.
+project=(root/'FastECU.pro').read_text()
+assert 'logger_rev.depends = FORCE' in project and 'logger_rev.variable_out = SOURCES' in project
+assert 'QMAKE_EXTRA_COMPILERS += logger_rev' in project
+fmt=next(line for line in project.splitlines() if 'LOGGER_FORMAT =' in line)
+fmt=fmt.split('=',1)[1].strip()[1:-1].replace(r'\"','"')
+with tempfile.TemporaryDirectory(prefix='FastECU test ') as folder:
+    git=['git','-C',folder]
+    subprocess.run(git+['init','-q'],check=True)
+    for message in ('first','second'):
+        subprocess.run(git+['-c','user.name=Test','-c','user.email=test@example.invalid',
+                            '-c','commit.gpgsign=false','commit','-q','--allow-empty','-m',message],check=True)
+        head=subprocess.check_output(git+['rev-parse','HEAD'],text=True).strip()
+        unit=subprocess.check_output(git+['log','-1','--no-show-signature','--no-color',
+                                         '--no-notes',fmt,'HEAD'],text=True)
+        assert unit.strip()==f'extern const char fastEcuBuildRevision[] = "{head}";'
+print('PASS Git revision formatter across two HEADs (qmake wiring checked statically)')

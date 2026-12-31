@@ -33,6 +33,7 @@ methods+=''.join(extract(logger,name) for name in (
     'bool EcuLoggerWindow::stopRecording(',
     'int EcuLoggerWindow::convertValue(',
     'void EcuLoggerWindow::logCsvVerifyRow(',
+    'QString EcuLoggerWindow::identityText(',
     'void EcuLoggerWindow::attemptReconnect('))
 
 stub=r'''
@@ -178,9 +179,10 @@ struct EcuLoggerWindow{
     QString csvTime(){return QString::number(csvClock_.elapsed()/1000.0,'f',3);}
     QString outputPath_;QString recordingPath(const QString&p){return p;}bool publishRecording(){return true;}
     void saveConsole(const QString&){}
+    QString identityText(bool=false)const;
     void beginConsoleSession(){}void beginConsoleRecording(){}
+    int sessionCycle_=42;
     struct Trace {bool isOpen()const{return true;}} trace_;
-    Vec<int> traceOrder_;void traceRow(const QString&){}
     void toggleRecording();void appendCsvRow();bool stopRecording(bool=false);
     int convertValue(int row,const Bytes&response,double&value,QString&error)const;
     void logCsvVerifyRow(const Definition*d,const QString&time);
@@ -246,6 +248,7 @@ int main(){
   w.verifyRaw_.resize(1);w.verifyRaw_[0]=response;
   w.appendCsvRow();
   assert(w.csvRows_==1&&w.csv_.content=="Time (s),\"Engine Speed (rpm)\"\n1.234,250\n");
+  assert(w.debugLines.find("session_cycle=42")!=std::string::npos);
   assert(w.debugLines.find("row 1 t=1.234 | RPM raw=E8 03 E8 expr=(x)/4 units=rpm =250")!=std::string::npos);
  });
  test("Verification trail walks hidden calculated dependencies",[]{

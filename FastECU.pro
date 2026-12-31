@@ -5,10 +5,22 @@ QT += charts
 
 CONFIG += c++17
 
-# Resolve the application revision from the source checkout for shadow builds.
+# A small generated translation unit keeps incremental builds tied to HEAD.
+# Only this object needs recompiling when the revision changes.
 exists($$PWD/.git) {
-    LOGGER_REVISION = $$system(git -C $$shell_quote($$PWD) rev-parse --verify HEAD)
-    !isEmpty(LOGGER_REVISION): DEFINES += FASTECU_GIT_REVISION=$$LOGGER_REVISION
+    LOGGER_GIT_ROOT = $$shell_quote($$shell_path($$PWD))
+    LOGGER_HEAD = $$system(git -C $$system_quote($$PWD) rev-parse --verify HEAD)
+    !isEmpty(LOGGER_HEAD) {
+        DEFINES += FASTECU_BUILD_REVISION
+        LOGGER_REVISION_INPUT = $$PWD/FastECU.pro
+        LOGGER_FORMAT = "--format=extern const char fastEcuBuildRevision[] = \"%H\";"
+        logger_rev.input = LOGGER_REVISION_INPUT
+        logger_rev.output = fastecu_build_revision.cpp
+        logger_rev.depends = FORCE
+        logger_rev.commands = git -C $$LOGGER_GIT_ROOT log -1 --no-show-signature --no-color --no-notes $$shell_quote($$LOGGER_FORMAT) HEAD > ${QMAKE_FILE_OUT}
+        logger_rev.variable_out = SOURCES
+        QMAKE_EXTRA_COMPILERS += logger_rev
+    }
 }
 
 # The following define makes your compiler emit warnings if you use

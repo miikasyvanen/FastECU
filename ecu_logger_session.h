@@ -46,10 +46,11 @@ public:
         current_=mappings_.indexOf(mapping);
         if(current_<0){current_=mappings_.size();mappings_.append(mapping);}
     }
-    bool append(const QByteArray &values){
+    bool append(const QByteArray &values,QByteArray *timestamp=nullptr){
         if(failed_)return false;
-        const QByteArray row=QByteArray::number(current_)+','+
-            QByteArray::number(clock_.elapsed()/1000.0,'f',3)+values+'\n';
+        const auto time=QByteArray::number(clock_.elapsed()/1000.0,'f',3);
+        if(timestamp)*timestamp=time;
+        const QByteArray row=QByteArray::number(current_)+','+time+values+'\n';
         if((!spool_.isOpen()&&!spool_.open())||spool_.write(row)!=row.size()){
             failed_=true;
             return false;

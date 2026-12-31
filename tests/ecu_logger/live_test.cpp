@@ -107,6 +107,7 @@ int main(int argc,char **argv){
         w.findChild<QCheckBox*>("autoRecord")->setChecked(true);
     }
     write(true);
+    {QSettings prefs(tmp.filePath("ecu_logger.ini"),QSettings::IniFormat);prefs.setValue("debugLog",true);prefs.sync();}
     {
         EcuLoggerWindow w(&adapter);auto *table=setup(w);
         assert(table->item(0,0)->checkState()&&!table->item(1,0)->checkState());
@@ -155,13 +156,40 @@ int main(int argc,char **argv){
         assert(files.size()==1);
         assert(text().contains("Save log file: "+tmp.filePath(files.first())));
         assert(text().contains("File logging is off."));
-        assert(QFile::exists(tmp.filePath(QFileInfo(files.first()).completeBaseName()+".txt")));
+        QFile fullText(tmp.filePath(QFileInfo(files.first()).completeBaseName()+".txt"));
+        assert(fullText.open(QIODevice::ReadOnly));
+        const auto all=fullText.readAll();
+        assert(all.count("Log started at: ")==3&&all.contains("Receive/transport error"));
+        assert(all.contains(files.first().toUtf8())&&all.contains("File logging is off."));
+        const auto rate=w.findChild<QLabel*>("loggerMetrics")->text();
+        assert(rate.startsWith("0.0 polls/s (0.0 Hz)")&&rate.contains("-- ms/cycle"));
         QFile csv(tmp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
         ecu_logger::LogReader reader;
         while(!csv.atEnd())assert(reader.read(csv.readLine().toStdString()));
         assert(reader.names.size()==2&&reader.points.size()>=7);
         assert(reader.points.front().values[0]==14.5&&std::isnan(reader.points.front().values[1]));
         assert(std::isnan(reader.points.back().values[0])&&reader.points.back().values[1]==100);
+        const auto traces=QDir(tmp.path()).entryList({"*.log.trace"});
+        assert(traces.size()==1);
+        QFile raw(tmp.filePath(traces.first()));assert(raw.open(QIODevice::ReadOnly));
+        const auto data=raw.readAll();
+        assert(data.mid(data.lastIndexOf("File logging is off")).contains("raw: row "));
+        int n=0;
+        for(const auto &line:data.split('\n'))if(line.contains("raw: row ")){
+            ++n;assert(line.contains("raw: row "+QByteArray::number(n)+" t="));
+            if(n<=int(reader.points.size()))
+                assert(line.contains(" t="+QByteArray::number(reader.points[n-1].seconds,'f',3)+" "));
+        }
+        assert(n>=int(reader.points.size())&&data.contains(" 410b64\n"));
+        assert(data.contains("raw: row "+QByteArray::number(int(reader.points.size()))+" t="));
+        auto *g=w.findChild<QListWidget*>("graphChannels");assert(g->count()==1);
+        g->item(0)->setCheckState(Qt::Unchecked);g->item(0)->setCheckState(Qt::Checked);
+        table->item(0,0)->setCheckState(Qt::Unchecked);table->item(1,0)->setCheckState(Qt::Checked);
+        button(w,"Start")->click();assert(w.polling()&&g->count()==1&&g->item(0)->checkState()==Qt::Checked);
+        g->item(0)->setCheckState(Qt::Unchecked);
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        button(w,"Start")->click();assert(w.polling()&&g->item(0)->checkState()==Qt::Unchecked);
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         button(w,"Unselect All")->click();
         w.close();w.show();assert(!button(w,"Save full session")->isEnabled());
     }
@@ -239,7 +267,7 @@ int main(int argc,char **argv){
                 for(const auto &name:QDir(tmp.path()).entryList({"*.log.trace"})){
                     QFile trace(tmp.filePath(name));assert(trace.open(QIODevice::ReadOnly));
                     const auto data=trace.readAll();
-                    if(!data.contains("raw: columns=map"))continue;
+                    if(!data.contains("raw: columns=map")||!data.contains("SUBUDS / SH725XX"))continue;
                     assert(data.contains("raw: row 1 t=")&&data.contains("raw: row 2 t="));
                     assert(data.contains(" 64\n")&&data.contains("Git commit: "));
                     assert(data.contains("TX=09 02 RX=49 02 01")&&data.contains("Invalid VIN characters"));
@@ -248,7 +276,9 @@ int main(int argc,char **argv){
                     auto timing=ring.readAll();
                     assert(timing.contains("timing: cycle=")&&timing.contains(" tx=")&&timing.contains(" rx="));
                     assert(timing.contains(" decode=")&&timing.contains(" csv=")&&!timing.contains("raw: row"));
-                    assert(timing.contains("slow=1"));
+                    assert(timing.contains("slow=1")&&timing.contains(" response_wait=")&&timing.contains(" ui="));
+                    assert(w.findChild<QLabel*>("loggerMetrics")->text().startsWith("0.0 polls/s"));
+                    assert(data.contains("session_cycle="));
                     verified=true;
                 }
                 assert(verified);
@@ -286,12 +316,21 @@ int main(int argc,char **argv){
             assert(text.contains("ECU ID: 92045C7007")&&text.contains("CVN: 0123ABCD")&&text.contains("CAL ID: LF9B200U"));
             if(!bad)diagnostics(w,false);
             if(bad){
-                assert(text.contains("VIN: not available")&&text.contains("Invalid VIN response"));
+                assert(!text.contains("VIN")&&!text.contains("incorrect CAN answer"));
                 assert(!text.contains("TESTABC")&&!text.contains("54 45 53 54"));
             }else assert(text.contains("VIN: TESTABC1234567890"));
             wait([&]{return adapter.reads>before;});
             button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         }
+        adapter.noOptionalIds=true;console->clear();
+        button(w,"Start")->click();assert(w.polling());
+        const auto *identity=w.findChild<QLabel*>("loggerIdentity");
+        assert(identity&&identity->text().contains("92045C7007"));
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        for(const auto field:{"VIN","CAL ID","CVN"}){
+            assert(!console->toPlainText().contains(field)&&!identity->text().contains(field));
+        }
+        adapter.noOptionalIds=false;adapter.badVin=false;
         w.show();app.processEvents();
         button(w,"Unselect All")->click();
         auto *rows=w.findChild<QTableWidget*>("loggerParameters");
