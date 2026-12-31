@@ -1,10 +1,9 @@
 {
  "verdict": "PASS",
  "categories": {
-  "MATCH": 69380,
+  "MATCH": 71512,
   "NONFINITE_INPUT": 102,
   "BOTH_REJECT": 15,
-  "BIT_ATTR_DIVERGENCE": 2132,
   "ROMRAIDER_PARSE_FAIL": 479,
   "DERIVED_REJECT": 8
  },
