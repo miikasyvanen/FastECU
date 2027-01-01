@@ -276,6 +276,55 @@ int main(){
     f.disconnectOk=true;
     assert(s.open_serial_port_checked(error)&&s.release_serial_port_checked());
  });
+ test("TR-01: ROM cleanup after failed checked close allows Logger to open",[]{
+    SerialPortActionsDirect s;QString error;
+    assert(s.open_serial_port_checked(error));
+    f.closeOk=false;assert(!s.release_serial_port_checked()&&s.checked_release_failed);
+    f.closeOk=true;s.reset_connection();
+    assert(!f.device&&!s.checked_release_failed&&s.last_release_ok);
+    assert(f.n("close")==2&&f.n("disconnect")==1);
+    assert(s.open_serial_port_checked(error)&&s.release_serial_port_checked());
+ });
+ test("TR-01: idle reset cannot confirm a lost device",[]{
+    SerialPortActionsDirect s;QString error;s.checked_release_failed=true;
+    s.reset_connection();
+    assert(s.checked_release_failed&&!s.last_release_ok&&!s.release_serial_port_checked());
+    assert(!s.open_serial_port_checked(error)&&!f.n("open")&&!f.n("close"));
+ });
+ test("TR-02: failed legacy close retains the device and blocks acquisition until retry",[]{
+    SerialPortActionsDirect s;QString error;
+    s.J2534_init_ok=s.j2534->J2534_init_ok=true;f.device=f.channel=true;s.devID=41;s.chanID=73;
+    f.closeOk=false;s.reset_connection();
+    assert(f.n("close")==5&&f.device&&!f.channel&&s.checked_release_failed&&!s.last_release_ok);
+    assert(!s.is_serial_port_open()&&!s.open_serial_port_checked(error)&&!f.n("open"));
+    f.closeOk=true;assert(s.release_serial_port_checked());
+    assert(f.n("disconnect")==1&&f.n("close")==6&&!f.device);
+    assert(s.open_serial_port_checked(error)&&s.release_serial_port_checked());
+ });
+ test("TR-02: retry after failed disconnect and close keeps both original handles",[]{
+    SerialPortActionsDirect s;
+    s.J2534_init_ok=s.j2534->J2534_init_ok=true;f.device=f.channel=true;s.devID=41;s.chanID=73;
+    f.disconnectOk=f.closeOk=false;
+    assert(!s.release_serial_port_checked()&&f.channel&&f.device);
+    f.disconnectOk=f.closeOk=true;
+    assert(s.release_serial_port_checked()&&f.n("disconnect")==6&&f.n("close")==6);
+ });
+ test("TR-02: lost legacy bridge needs confirmed host exit",[]{
+    SerialPortActionsDirect s;QString error;
+    s.J2534_init_ok=true;s.j2534->J2534_init_ok=false;
+    f.bridge=f.device=f.channel=true;s.devID=41;s.chanID=73;
+    f.disconnectOk=f.closeOk=false;
+    assert(!s.release_serial_port_checked()&&s.checked_release_failed);
+    assert(!s.open_serial_port_checked(error)&&!f.n("open"));
+    f.exited=true;assert(s.release_serial_port_checked()&&!f.device&&!s.checked_release_failed);
+ });
+ test("TR-01: partial checked acquisition can retry close without disconnect",[]{
+    SerialPortActionsDirect s;QString error;
+    f.connectStatus=ERR_CHANNEL_IN_USE;f.closeOk=false;
+    assert(!s.open_serial_port_checked(error)&&s.checked_release_failed&&f.device);
+    f.closeOk=true;s.reset_connection();
+    assert(!s.checked_release_failed&&!f.device&&!f.n("disconnect")&&f.n("close")==2);
+ });
  test("Legacy successful handover", []{SerialPortActionsDirect s;s.J2534_init_ok=s.j2534->J2534_init_ok=true;f.device=f.channel=true;s.devID=41;s.chanID=73;assert(s.release_serial_port_checked()&&f.n("disconnect")==1&&f.n("close")==1);});
  test("Raw CAN requires registered J2534", []{SerialPortActionsDirect s;QString e;s.serial_port_list={"COM1 - cable"};assert(!s.open_serial_port_checked(e)&&f.calls.empty());});
  test("Plain serial busy has no J2534 fallback", []{SerialPortActionsDirect s;QString e;s.serial_port_list={"COM1 - cable"};s.is_iso15765_connection=false;f.portAvailable=false;assert(!s.open_serial_port_checked(e)&&f.n("serialOpen")==1&&f.n("open")==0);});

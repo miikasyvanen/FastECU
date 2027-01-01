@@ -1184,12 +1184,9 @@ void SerialPortActions::set_read_vbatt(bool value)
 
 bool SerialPortActions::reset_connection()
 {
-    bool r = true;
     if (isDirectConnection())
-        serial_direct->reset_connection();
-    else
-        r = remote_rpc([&] { return serial_remote->reset_connection(); });
-    return r;
+        return release_serial_port_checked();
+    return remote_rpc([&] { return serial_remote->reset_connection(); });
 }
 
 QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)

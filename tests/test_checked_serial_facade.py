@@ -8,7 +8,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'serial_port/serial_port_actions.cpp').read_text(encoding='latin1')
-methods = ('add_iso15765_filter_checked', 'open_serial_port_checked', 'release_serial_port_checked',
+methods = ('reset_connection', 'add_iso15765_filter_checked', 'open_serial_port_checked', 'release_serial_port_checked',
            'write_serial_frame_checked', 'read_serial_frame_checked')
 
 def extract(name):
@@ -34,6 +34,7 @@ template<class T> struct QScopedValueRollback {
     ~QScopedValueRollback(){value=previous;}
 };
 struct Direct {
+    void reset_connection(){open=false;}
     int opens=0,releases=0,writes=0,reads=0;
     bool open=false,openOk=true,releaseOk=true,ioOk=true;
     bool *busy=nullptr;
@@ -46,6 +47,12 @@ struct Direct {
     bool read_serial_frame_checked(uint16_t t,QByteArray &frame){++reads;check();assert(t==50);frame=QByteArray("reply");return ioOk;}
 };
 struct SerialPortActions {
+    struct Remote {
+        bool ok=false;
+        bool reset_connection(){return ok;}
+    } remote,*serial_remote=&remote;
+    bool remote_rpc(std::function<bool()> call){return call();}
+    bool reset_connection();
     Direct direct;Direct *serial_direct=&direct;
     bool local=true,checked_operation_active=false,is_comm_busy=false;
     SerialPortActions(){direct.busy=&is_comm_busy;}
@@ -63,6 +70,17 @@ cases = r'''
 int main(){
  int n=0;
  auto test=[&](const char* name,void(*fn)()){fn();++n;std::cout<<name<<" PASS\n";};
+ test("TR-02: local reset propagates driver failure and refuses nested reset",[]{
+    SerialPortActions s;s.direct.open=true;s.direct.releaseOk=false;
+    s.direct.during=[&]{assert(!s.reset_connection());};
+    assert(!s.reset_connection()&&s.direct.releases==1&&!s.is_comm_busy);
+    s.direct.releaseOk=true;
+    assert(s.reset_connection()&&!s.direct.open&&s.direct.releases==2);
+ });
+ test("TR-02: remote reset still returns the RPC result",[]{
+    SerialPortActions s;s.local=false;assert(!s.reset_connection());
+    s.remote.ok=true;assert(s.reset_connection()&&!s.direct.releases);
+ });
  test("Additional filter requires an open local interface and rejects reentry",[]{
     SerialPortActions s;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));
     s.direct.open=true;s.local=false;assert(!s.add_iso15765_filter_checked(0x7e0,0x7e8));

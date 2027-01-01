@@ -525,7 +525,7 @@ QString SerialPortActionsDirect::open_serial_port()
 #endif
     {
         reset_connection();
-        //close_serial_port();
+        if (checked_release_failed) return {};
         //use_openport2_adapter = true;
 
         J2534_is_denso_dsti = serial_port.contains("DST-i");
@@ -556,6 +556,7 @@ QString SerialPortActionsDirect::open_serial_port()
             emit LOG_D("J2534: Failed to open interface!", true, true);
             use_openport2_adapter = false;
             reset_connection();
+            if (checked_release_failed) return {};
 #if defined(_WIN32)
             if (installed_drivers.contains(serial_port))
                 return {};
@@ -771,8 +772,14 @@ void SerialPortActionsDirect::reset_connection()
 {
     if (j2534_read_active)
         return;
+    // An idle reset cannot prove that a previously lost handle was released.
+    if (checked_release_failed && !J2534_open_ok) {
+        last_release_ok = false;
+        return;
+    }
     close_j2534_serial_port();
     close_serial_port();
+    checked_release_failed = !last_release_ok || is_serial_port_open();
     delay(250);
 }
 
@@ -791,7 +798,9 @@ void SerialPortActionsDirect::close_j2534_serial_port()
 {
     if (j2534_read_active)
         return;
-    if (J2534_open_ok || j2534->is_serial_port_open())
+    // A legacy session can outlive a failed bridge. A dead IPC channel
+    // alone does not confirm that the helper has released the device.
+    if (J2534_open_ok || J2534_init_ok || j2534->is_serial_port_open())
     {
         // The terminal records partial acquisition. Never disconnect a channel
         // that failed to open. Preserve the legacy close path for other callers.
@@ -831,18 +840,21 @@ void SerialPortActionsDirect::close_j2534_serial_port()
         // A successful device close also retires a stale channel after sleep.
         // For a failed bridge call require proof that our own DLL host exited.
 #if defined Q_OS_WIN32
-        if (!j2534_close_ok && J2534_open_ok && j2534->usesBridge())
+        if (!j2534_close_ok && j2534->usesBridge())
             j2534_close_ok = j2534->stopBridgeAndConfirm();
-        if (!j2534_close_ok && J2534_open_ok && (J2534_init_ok || checked_release_failed))
+        if (!j2534_close_ok)
         {
-            // Keep the acquired device for another explicit close, never for I/O.
-            if (j2534_disconnect_ok) J2534_connect_ok = false;
+            // Legacy ROM sessions also own devID. Retain only unclosed handles
+            // for a later explicit release, including a partial checked open.
+            J2534_open_ok = true;
+            J2534_connect_ok = !j2534_disconnect_ok;
+            checked_release_failed = true;
             J2534_init_ok = j2534->J2534_init_ok = false;
             last_release_ok = false;
             return;
         }
 #endif
-        last_release_ok = j2534_close_ok && (J2534_open_ok || j2534_disconnect_ok);
+        last_release_ok = j2534_close_ok;
     }
     else last_release_ok = true;
 #if defined Q_OS_UNIX
