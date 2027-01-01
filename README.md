@@ -45,15 +45,18 @@ See [bridge setup, limitations and tests](serial_port/j2534_bridge/README.md).
 
 ### Logger & Log Viewer
 
-**Logger (F3)** displays live ECU data on gauges and graphs. Load compatible
-XML definitions for OBD, SSM or experimental SUBUDS logging. Save parameter
-selections and units as a logger scheme, record to CSV or use **Save full session**
-to export samples collected before recording started.
+Open **Ecu > Open logger (F3)** to plot live data and monitor gauges.
+With compatible SSM or OBD definitions, select the engine (ECU), transmission
+(TCU) or both. In dual mode FastECU polls each controller in turn within
+one cycle. Experimental SUBUDS logging supports the ECU only.
 
-**Log Viewer (File > Open Log File)** opens FastECU and compatible RomRaider
-and subaruEdit CSV logs without an adapter. Inspect individual samples,
-overlay up to 10 traces per plot or use grid templates to view values such
-as air-fuel ratio by engine speed and load.
+Save channels and units as a logger scheme. Record to CSV while polling or
+use **Save full session** before closing the window to include samples
+collected before file recording started.
+
+**File > Open Log File** opens FastECU and compatible RomRaider and subaruEdit
+CSV logs without an adapter. Inspect samples, overlay up to 10 traces per
+plot or use grid templates to view air-fuel ratio by engine speed and load.
 
 See the [Logger and Log Viewer guide](tests/ecu_logger/README.md) for setup,
 supported formats and limitations.
