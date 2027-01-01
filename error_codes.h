@@ -66,6 +66,37 @@ const QHash<int, QString> FileActions::neg_rsp_codes {
     { 0x94, "Resource temporary unavailable" },
 };
 
+/* Refusal codes of FastECU's SH705x kernels (FastECU-kernels npk_errcodes.h, cmd_parser.c): the kernel answers 7F <cmd> <code>.
+ * Some numbers are also UDS NRCs with another meaning (0x88 is "Vehicle speed too high" in neg_rsp_codes), so kernel replies are
+ * named from this table. */
+const QHash<int, QString> FileActions::kernel_rsp_codes {
+    { 0x30, "general format error (bad length or argument)" },
+    { 0x31, "bad request length (CRC32 command)" },
+    { 0x34, "command not supported by this kernel" },
+    { 0x35, "unrecognised message" },
+    { 0x36, "no unread CAN message" },
+    { 0x80, "generic flash error (FWE etc.), or the EEPROM did not answer" },
+    { 0x81, "flash initialisation failed" },
+    { 0x82, "flash operating frequency setting abnormal" },
+    { 0x84, "flash user branch setting abnormal" },
+    { 0x88, "destination out of bounds (outside the flash, or outside the block just erased)" },
+    { 0x89, "destination not on a 128-byte boundary" },
+    { 0x8A, "length not a multiple of 128 bytes" },
+    { 0x8B, "post-write verify failed" },
+    { 0x8C, "erase: not an erase block start address" },
+    { 0x8D, "erase verify failed" },
+    { 0x8E, "kernel not running on the expected silicon (0.18 / 0.35 um)" },
+    { 0x8F, "maximum number of rewrite attempts reached" },
+    { 0xA8, "flash init: FCCS check failed" },
+    { 0xA9, "flash init: RAMER check failed" },
+    { 0xAA, "flash init: erase routine download failed" },
+    { 0xAB, "flash init: write routine download failed" },
+    { 0xAC, "flash init: erase routine initialisation failed" },
+    { 0xAD, "flash init: write routine initialisation failed" },
+    { 0xAE, "flash init: TDER check failed" },
+    { 0xAF, "flash init: FTDAR check failed" },
+};
+
 const QHash<int, QString> FileActions::dtc_Pxxxx_codes {
     { 0x0000, "P0000 - No trouble code" },
     { 0x0001, "P0001 - Fuel Volume Regulator Control Circuit / Open" },

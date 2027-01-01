@@ -1,5 +1,6 @@
 #include "eeprom_ecu_subaru_denso_sh705x_kline.h"
 #include "serial_port_actions.h"
+#include "../read_page_check.h"
 
 EepromEcuSubaruDensoSH705xKline::EepromEcuSubaruDensoSH705xKline(SerialPortActions *serial, FileActions::EcuCalDefStructure *ecuCalDef, QString cmd_type, QWidget *parent)
     : QDialog(parent),
@@ -72,13 +73,14 @@ void EepromEcuSubaruDensoSH705xKline::run()
     serial->open_serial_port();
 
     int ret = QMessageBox::information(this, tr("Connecting to ECU"),
-                                       tr("Downloading EEPROM content. There is 3 different option depends on "
-                                          "ECU. All 3 option shows content on screen and you can save it when "
-                                          "it looks ok.\n\n"
+                                       tr("Downloading EEPROM content. The kernel finds which wiring the EEPROM is on and "
+                                          "how big it is, and the whole chip is read in one go (with an older kernel the "
+                                          "3 wirings are tried in turn, with the ignition turned off and on between them).\n\n"
                                           "Turn ignition ON and press OK to start initializing connection to ECU"),
                                        QMessageBox::Ok | QMessageBox::Cancel,
                                        QMessageBox::Ok);
 
+    bool legacy_wiring_loop = false;    // the kernel has no probe: modes 2, 3 and 4 in turn, as before
     switch (ret)
     {
     case QMessageBox::Ok:
@@ -101,7 +103,24 @@ void EepromEcuSubaruDensoSH705xKline::run()
                 {
                     emit external_logger("Reading ROM, please wait...");
                     emit LOG_I("Reading EEPROM from Subaru 07+ 32-bit using CAN", true, true);
-                    result = read_mem(flashdevices[mcu_type_index].eblocks[0].start, flashdevices[mcu_type_index].eblocks[0].len);
+                    uint32_t eeprom_size = 0;
+                    if (!legacy_wiring_loop)
+                    {
+                        int probe = probe_eeprom(&eeprom_size);
+                        if (probe == EEPROM_PROBE_FOUND)
+                            EEPROM_MODE = 0;            // the wiring the probe found
+                        else if (probe == EEPROM_PROBE_UNSUPPORTED)
+                            legacy_wiring_loop = true;
+                        else
+                            result = STATUS_ERROR;
+                    }
+                    if (result == STATUS_SUCCESS)
+                    {
+                        if (legacy_wiring_loop)
+                            result = read_mem(flashdevices[mcu_type_index].eblocks[0].start, flashdevices[mcu_type_index].eblocks[0].len);
+                        else
+                            result = read_mem(0, eeprom_size);
+                    }
                 }
                 else if (cmd_type == "test_write" || cmd_type == "write")
                 {
@@ -111,6 +130,8 @@ void EepromEcuSubaruDensoSH705xKline::run()
                 }
             }
             emit external_logger("Finished");
+            if (result != STATUS_SUCCESS && !legacy_wiring_loop)
+                break;                          // the probe answered for every wiring: nothing to retry
 
             if (result == STATUS_SUCCESS)
             {
@@ -127,6 +148,11 @@ void EepromEcuSubaruDensoSH705xKline::run()
                 case QMessageBox::Ignore: {
                     result = STATUS_ERROR;
                     ecuCalDef->FullRomData.clear();
+                    if (!legacy_wiring_loop)
+                    {
+                        save_and_exit = true;           // the probe chose the wiring: there is no other one to try
+                        break;
+                    }
                     EEPROM_MODE++;
                     int ret = QMessageBox::warning(this, tr("Connecting to ECU"),
                                                    tr("Turn ignition OFF and back ON and press OK to start initializing connection to ECU"),
@@ -218,7 +244,7 @@ int EepromEcuSubaruDensoSH705xKline::connect_bootloader()
     {
         if ((uint8_t)received.at(0) != ((SUB_KERNEL_START_COMM >> 8) & 0xFF) || (uint8_t)received.at(1) != (SUB_KERNEL_START_COMM & 0xFF) || (uint8_t)received.at(4) != (SUB_KERNEL_ID | 0x40))
         {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4, received.length()-1)), true, true);
+            emit LOG_E("Wrong response from ECU: " + FileActions::parse_kernel_reply(received, 0), true, true);
             
         }
         else
@@ -465,147 +491,202 @@ int EepromEcuSubaruDensoSH705xKline::upload_kernel(QString kernel, uint32_t kern
 }
 
 /*
- * Read memory from Subaru Denso K-Line 32bit ECUs, nisprog kernel
+ * EEPROM probe (kernel command 0x08): the kernel finds which wiring the 93Cxx EEPROM is on and its address width.
+ * Reply 48 + [format 1][chosen mode, 0 none][address bits][stock flags] + one 10-byte record per wiring + 16 register bytes.
+ *
+ * @return EEPROM_PROBE_FOUND (size set), EEPROM_PROBE_NONE, EEPROM_PROBE_UNSUPPORTED (an older kernel: 7F 08 34) or EEPROM_PROBE_ERROR
+ */
+int EepromEcuSubaruDensoSH705xKline::probe_eeprom(uint32_t *size)
+{
+    static const char *wiring_names[] = { "", "", "SCI3 + PJ2", "SCI3 + PJ3", "SCI4 + PF10" };
+    QByteArray payload;
+
+    emit LOG_I("Probing the EEPROM wirings...", true, true);
+    payload.append((uint8_t)SUB_KERNEL_PROBE_EEPROM);
+    kernel_send(payload);
+    QByteArray rsp = kernel_read_payload(serial_read_extra_long_timeout);
+    if (rsp.isEmpty())
+    {
+        emit LOG_E("No valid answer to the EEPROM probe", true, true);
+        return EEPROM_PROBE_ERROR;
+    }
+    if ((uint8_t)rsp.at(0) == 0x7F)
+    {
+        if (rsp.length() > 2 && (uint8_t)rsp.at(2) == 0x34)
+        {
+            emit LOG_W("This kernel has no EEPROM probe (an older kernel): trying the wirings one by one", true, true);
+            return EEPROM_PROBE_UNSUPPORTED;
+        }
+        emit LOG_E("EEPROM probe refused: " + FileActions::parse_kernel_nrc_message(rsp), true, true);
+        return EEPROM_PROBE_ERROR;
+    }
+    if ((uint8_t)rsp.at(0) != (SUB_KERNEL_PROBE_EEPROM | 0x40) || rsp.length() < 1 + 4 + 10 + 16 || (uint8_t)rsp.at(1) != 1)
+    {
+        emit LOG_E("Unexpected answer to the EEPROM probe: " + parse_message_to_hex(rsp), true, true);
+        return EEPROM_PROBE_ERROR;
+    }
+
+    uint8_t chosen = (uint8_t)rsp.at(2);
+    uint8_t abits = (uint8_t)rsp.at(3);
+    int records = (rsp.length() - 1 - 4 - 16) / 10;
+    if (chosen == 0 || abits < 6 || abits > 11 || chosen > 4)
+    {
+        emit LOG_E("No EEPROM answered on any wiring", true, true);
+        for (int i = 0; i < records; i++)
+        {
+            const char *r = rsp.constData() + 5 + 10 * i;
+            uint8_t mode = (uint8_t)r[0];
+            uint8_t flags = (uint8_t)r[3];
+            QString what;
+            if (flags & 0x08) what = "not tried";
+            else
+            {
+                what = QString("dummy zero %1, both reads %2%3").arg((flags & 0x01) ? "seen" : "not seen").arg((flags & 0x02) ? "equal" : "differ")
+                    .arg((flags & 0x04) ? ", DO low too early" : "");
+            }
+            emit LOG_I(QString("Wiring %1 (%2): address bits %3, flags 0x%4 (%5), DO trace 0x%6, reads 0x%7 / 0x%8")
+                .arg(mode).arg(mode <= 4 ? wiring_names[mode] : "?").arg((uint8_t)r[2])
+                .arg(flags, 2, 16, QLatin1Char('0')).arg(what)
+                .arg(((uint8_t)r[4] << 8) | (uint8_t)r[5], 4, 16, QLatin1Char('0'))
+                .arg(((uint8_t)r[6] << 8) | (uint8_t)r[7], 4, 16, QLatin1Char('0'))
+                .arg(((uint8_t)r[8] << 8) | (uint8_t)r[9], 4, 16, QLatin1Char('0')), true, true);
+        }
+        return EEPROM_PROBE_NONE;
+    }
+
+    bool x8 = abits & 1;
+    *size = x8 ? (1u << abits) : (2u << abits);
+    QString chip = (abits <= 7) ? "93C46" : (abits <= 9) ? "93C56 / 93C66" : "93C76 / 93C86";
+    emit LOG_I(QString("EEPROM found: %1, %2 bytes, %3, wiring %4 = %5").arg(chip).arg(*size).arg(x8 ? "x8" : "x16")
+        .arg(chosen).arg(wiring_names[chosen]), true, true);
+    return EEPROM_PROBE_FOUND;
+}
+
+/*
+ * Read the EEPROM with kernel command 0x07, 0x400 bytes per request, wiring EEPROM_MODE (0 = the one the probe found).
+ * The kernel answers 47, then one "7F 07 xx" notice per word whose dummy zero was missing, then the data as a message of its own.
  *
  * @return success
  */
 int EepromEcuSubaruDensoSH705xKline::read_mem(uint32_t start_addr, uint32_t length)
 {
     QElapsedTimer timer;
-    QByteArray output;
-    QByteArray received;
-    QByteArray msg;
-    QByteArray pagedata;
     QByteArray mapdata;
-    uint32_t cplen = 0;
-    uint32_t timeout = 0;
+    uint32_t addr = start_addr;
+    uint32_t remain = length;
+    int notices_total = 0;
 
-    uint32_t skip_start = 0;
-    uint32_t addr = 0;
-    uint32_t willget = 0;
-    uint32_t len_done = 0;
-
-    skip_start = start_addr & (32 - 1);
-    addr = start_addr - skip_start;
-    willget = (skip_start + length + 31) & ~(32 - 1);
-    len_done = 0;
-
-    LOG_D("Read EEPROM start at: 0x" + QString::number(start_addr, 16) + " and size of 0x" + QString::number(length, 16), true, true);
-
-    #define NP10_MAXBLKS    32   //# of blocks to request per loop. Too high might flood us
-    serial->set_add_iso14230_header(true);
-
-    output.clear();
-    output.append((uint8_t)SID_DUMP);
-    output.append((uint8_t)EEPROM_MODE);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-    output.append((uint8_t)0x00);
-
-    timer.start();
+    emit LOG_I(QString("Reading EEPROM 0x%1 bytes from 0x%2 with wiring mode %3").arg(length, 0, 16).arg(start_addr, 0, 16).arg(EEPROM_MODE), true, true);
     set_progressbar_value(0);
+    timer.start();
 
-    while (willget)
+    while (remain)
     {
         if (kill_process)
             return STATUS_ERROR;
 
-        uint32_t numblocks = 0;
-        unsigned curspeed = 0, tleft = 0;
-        float pleft = 0;
-        unsigned long chrono;
+        uint32_t chunk = remain > 0x400 ? 0x400 : remain;
+        QByteArray payload;
+        payload.append((uint8_t)SUB_KERNEL_READ_EEPROM);
+        payload.append((uint8_t)EEPROM_MODE);
+        payload.append((uint8_t)(addr >> 16) & 0xFF);
+        payload.append((uint8_t)(addr >> 8) & 0xFF);
+        payload.append((uint8_t)addr & 0xFF);
+        payload.append((uint8_t)(chunk >> 8) & 0xFF);
+        payload.append((uint8_t)chunk & 0xFF);
+        kernel_send(payload);
 
-        //delay(1);
-        numblocks = willget / 32;
+        QByteArray rsp = kernel_read_payload(serial_read_extra_long_timeout);
+        if (rsp.isEmpty())
+        {
+            emit LOG_E("No valid response from ECU", true, true);
+            return STATUS_ERROR;
+        }
+        if ((uint8_t)rsp.at(0) != (SUB_KERNEL_READ_EEPROM | 0x40))
+        {
+            emit LOG_E(QString("EEPROM read at 0x%1 refused: ").arg(addr, 0, 16) + FileActions::parse_kernel_nrc_message(rsp), true, true);
+            return STATUS_ERROR;
+        }
 
-        if (numblocks > NP10_MAXBLKS)
-            numblocks = NP10_MAXBLKS;
-
-        uint32_t curblock = (addr / 32);
-
-        uint32_t pagesize = numblocks * 32 + numblocks * 3;
-        pleft = (float)(addr - start_addr) / (float)length * 100.0f;
-        set_progressbar_value(pleft);
-
-        output[2] = numblocks >> 8;
-        output[3] = numblocks >> 0;
-
-        output[4] = curblock >> 8;
-        output[5] = curblock >> 0;
-
-        received = serial->write_serial_data_echo_check(output);
-        delay(500);
-        timeout = 0;
-        pagedata.clear();
-        while ((uint32_t)pagedata.length() < pagesize && timeout < 5)
+        int notices = 0;
+        QByteArray data;
+        while (true)
         {
             if (kill_process)
                 return STATUS_ERROR;
-            delay(100);
-            received = serial->read_serial_data(serial_read_timeout);
-            if (received.length()) {
-                pagedata.append(received);
+            rsp = kernel_read_payload(serial_read_extra_long_timeout);
+            if (rsp.isEmpty())
+            {
+                emit LOG_E(QString("EEPROM data at 0x%1: no answer").arg(addr, 0, 16), true, true);
+                return STATUS_ERROR;
             }
-            else
-                timeout++;
-
-            received.clear();
+            // a notice is 3 bytes, the data at least 4: data starting with 0x7F is not a notice
+            if (rsp.length() == 3 && (uint8_t)rsp.at(0) == 0x7F && (uint8_t)rsp.at(1) == SUB_KERNEL_READ_EEPROM)
+            {
+                notices++;
+                continue;
+            }
+            if ((uint32_t)rsp.length() != chunk)
+            {
+                emit LOG_E(QString("EEPROM data at 0x%1: the answer is %2 bytes, %3 were expected").arg(addr, 0, 16).arg(rsp.length()).arg(chunk), true, true);
+                return STATUS_ERROR;
+            }
+            data = rsp;
+            break;
         }
-        for (uint32_t i = 0; i < numblocks; i++)
-        {
-            pagedata.remove(i * 32, 2);
-            pagedata.remove((i + 1) * 32, 1);
-            emit LOG_I(parse_message_to_hex(pagedata.mid(i * 32, 32)), false, true);
-        }
-        if (timeout >= 1000)
-        {
-            emit LOG_I("Page data timeout!", true, true);
-            return STATUS_ERROR;
-        }
-        mapdata.append(pagedata);
+        if (notices)
+            emit LOG_W(QString("EEPROM 0x%1..0x%2: %3 words had no dummy zero (the chip did not answer them, their bytes are not trustworthy)")
+                .arg(addr, 0, 16).arg(addr + chunk - 1, 0, 16).arg(notices), true, true);
+        notices_total += notices;
 
-        // don't count skipped first bytes //
-        cplen = (numblocks * 32) - skip_start; //this is the actual # of valid bytes in buf[]
-        skip_start = 0;
+        for (int i = 0; i < data.length(); i += 16)
+            emit LOG_I(parse_message_to_hex(data.mid(i, 16)), true, true);
+        mapdata.append(data);
 
-        chrono = timer.elapsed();
-        timer.start();
-
-        if (cplen > 0 && chrono > 0)
-            curspeed = cplen * (1000.0f / chrono);
-
-        if (!curspeed) {
-            curspeed += 1;
-        }
-
-        tleft = (willget / curspeed) % 9999;
-        tleft++;
-
-        QString start_address = QString("%1").arg(addr,8,16,QLatin1Char('0')).toUpper();
-        QString block_len = QString("%1").arg(pagesize,8,16,QLatin1Char('0')).toUpper();
-        msg = QString("Kernel read addr:  0x%1  length:  0x%2,  %3  B/s  %4 s").arg(start_address).arg(block_len).arg(curspeed, 6, 10, QLatin1Char(' ')).arg(tleft, 6, 10, QLatin1Char(' ')).toUtf8();
-        emit LOG_I(msg, true, true);
-        delay(1);
-
-        // and drop extra bytes at the end //
-        uint32_t extrabytes = (cplen + len_done);   //hypothetical new length
-        if (extrabytes > length) {
-            cplen -= (extrabytes - length);
-            //thus, (len_done + cplen) will not exceed len
-        }
-
-        // increment addr, len, etc //
-        len_done += cplen;
-        addr += (numblocks * 32);
-        willget -= (numblocks * 32);
-
+        addr += chunk;
+        remain -= chunk;
+        set_progressbar_value((float)(length - remain) / (float)length * 100.0f);
     }
+
+    emit LOG_I(QString("EEPROM read ready, 0x%1 bytes in %2 ms%3").arg(length, 0, 16).arg(timer.elapsed())
+        .arg(notices_total ? QString(", %1 words unanswered").arg(notices_total) : QString()), true, true);
 
     ecuCalDef->FullRomData = mapdata;
     set_progressbar_value(100);
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * Send one kernel message: BE EF len16 payload, then the 8-bit sum
+ */
+void EepromEcuSubaruDensoSH705xKline::kernel_send(QByteArray payload)
+{
+    QByteArray output;
+    output.append((uint8_t)((SUB_KERNEL_START_COMM >> 8) & 0xFF));
+    output.append((uint8_t)(SUB_KERNEL_START_COMM & 0xFF));
+    output.append((uint8_t)(payload.length() >> 8) & 0xFF);
+    output.append((uint8_t)payload.length() & 0xFF);
+    output.append(payload);
+    output.append((uint8_t)calculate_checksum(output, false));
+    serial->write_serial_data_echo_check(output);
+}
+
+/*
+ * Read one kernel message and return its payload; empty when none came, or it is not a whole BE EF frame with a good sum
+ */
+QByteArray EepromEcuSubaruDensoSH705xKline::kernel_read_payload(uint16_t timeout)
+{
+    QByteArray received = serial->read_serial_data(timeout);
+    if (received.length() < 6 || (uint8_t)received.at(0) != ((SUB_KERNEL_START_COMM >> 8) & 0xFF) || (uint8_t)received.at(1) != (SUB_KERNEL_START_COMM & 0xFF))
+        return QByteArray();
+    int len = ((uint8_t)received.at(2) << 8) | (uint8_t)received.at(3);
+    if (received.length() != 4 + len + 1 || !ReadPageCheck::ssm_sum_ok(received))
+    {
+        emit LOG_D("Kernel message rejected (length or sum): " + parse_message_to_hex(received), true, true);
+        return QByteArray();
+    }
+    return received.mid(4, len);
 }
 
 /*

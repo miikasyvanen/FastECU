@@ -482,6 +482,7 @@ public:
     static const QHash<int, QString> dtc_Bxxxx_codes; //Inited at error_codes.h
     static const QHash<int, QString> dtc_Cxxxx_codes; //Inited at error_codes.h
     static const QHash<int, QString> dtc_Uxxxx_codes; //Inited at error_codes.h
+    static const QHash<int, QString> kernel_rsp_codes; //Inited at error_codes.h: refusal codes of FastECU's own SH705x kernels (7F cmd code), not UDS
 
     /****************************************************
      * Check if FastECU dir exists in users home folder
@@ -599,6 +600,16 @@ public:
      * Parse negative response code message
      *************************************************/
     static QString parse_nrc_message(QByteArray nrc);
+    /**************************************************
+     * Parse a refusal (7F cmd code) of FastECU's SH705x kernels: their codes are not UDS NRCs
+     *************************************************/
+    static QString parse_kernel_nrc_message(QByteArray nrc);
+    /**************************************************
+     * Name the refusal in a whole received frame that answered a kernel request. frame_start: where BE EF would start (0 K-line,
+     * 4 after the CAN id). A BE EF frame is the kernel's: its code is named from kernel_rsp_codes; anything else (no kernel running
+     * yet, the ECU's own bootloader answered) is named as a UDS NRC from the payload at index 4.
+     *************************************************/
+    static QString parse_kernel_reply(QByteArray received, int frame_start);
     /**************************************************
      * Parse diagnostic trouble code message
      *************************************************/

@@ -92,6 +92,10 @@ private:
     int connect_bootloader();
     int upload_kernel(QString kernel, uint32_t kernel_start_addr);
     int read_mem(uint32_t start_addr, uint32_t length);
+    enum { EEPROM_PROBE_FOUND, EEPROM_PROBE_NONE, EEPROM_PROBE_UNSUPPORTED, EEPROM_PROBE_ERROR };
+    int probe_eeprom(uint32_t *size);
+    void kernel_send(QByteArray payload);
+    QByteArray kernel_read_payload(uint16_t timeout);
 
 
     uint8_t cks_add8(QByteArray chksum_data, unsigned len);

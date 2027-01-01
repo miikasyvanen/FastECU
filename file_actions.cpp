@@ -3218,6 +3218,24 @@ QString FileActions::parse_nrc_message(QByteArray nrc)
     return ret;
 }
 
+QString FileActions::parse_kernel_nrc_message(QByteArray nrc)
+{
+    if (nrc.isEmpty() || (uint8_t)nrc.at(0) != 0x7f)
+        return "Not a valid answer";
+    if (nrc.length() < 3)
+        return "Unknown kernel error code";
+    uint8_t code = (uint8_t)nrc.at(2);
+    return QString("kernel error 0x%1: %2").arg(code, 2, 16, QLatin1Char('0'))
+        .arg(kernel_rsp_codes.value(code, "unknown kernel error code"));
+}
+
+QString FileActions::parse_kernel_reply(QByteArray received, int frame_start)
+{
+    if (received.length() >= frame_start + 5 && (uint8_t)received.at(frame_start) == 0xBE && (uint8_t)received.at(frame_start + 1) == 0xEF)
+        return parse_kernel_nrc_message(received.mid(frame_start + 4));
+    return parse_nrc_message(received.mid(4));
+}
+
 QString FileActions::parse_dtc_message(uint16_t dtc)
 {
     QString ret = QString("P%1 - Unknown error code").arg((uint16_t)dtc,4,16,QLatin1Char('0'));
