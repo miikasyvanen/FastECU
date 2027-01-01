@@ -42,6 +42,7 @@ struct Definition {
     QDomElement diagnostics;
     bool can=false,subuds=false,tcu=false,dual=false;
     std::uint32_t tester=0x7e0, ecu=0x7e8;
+    std::uint32_t secondaryTester=0,secondaryModule=0;
     QVector<Parameter> parameters;
     int skipped=0;
 };
@@ -59,7 +60,7 @@ inline bool hexAddress(const QString &value,std::uint32_t &out) {
     bool ok=false;const auto n=value.trimmed().toUInt(&ok,16);if(ok)out=n;return ok;
 }
 inline bool moduleTarget(const QDomElement &e,bool tcu) {
-    bool ok=false;const auto mask=e.attribute("target","1").toUInt(&ok,10);return ok&&(mask&(tcu?2u:1u));
+    bool ok=false;const auto mask=e.attribute("target","1").toUInt(&ok,10);return ok&&mask<=3&&(mask&(tcu?2u:1u));
 }
 inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDomElement &addressOwner=QDomElement(),bool subuds=false) {
     p.id=e.attribute("id").trimmed();p.name=e.attribute("name").trimmed();p.description=e.attribute("desc");
@@ -284,9 +285,12 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
                 if(d.subuds&&(!m.hasAttribute("tester")||!m.hasAttribute("address")))continue;
                 std::uint32_t ecu=0,tester=0;
                 if(!hexAddress(m.attribute("address",can?"0x7E8":"0x10"),ecu)||!hexAddress(m.attribute("tester",can?"0x7E0":"0xF0"),tester))continue;
-                if(tcu){
-                    if(can?(tester!=0x7e1||ecu!=0x7e9):(tester!=0xf0||ecu!=0x18))continue;
-                }else if(can?(ecu>0x7ff||tester>0x7ff||ecu==tester):(ecu!=0x10||tester!=0xf0))continue;
+                // FHI-CAN component 204: translate only the complete logical
+                // TCU pair to LawId. Never probe both pairs or infer a peer.
+                if(can&&tcu&&d.id=="SSM"&&tester==0x7a3&&ecu==0x7ab){
+                    tester=0x7e1;ecu=0x7e9;
+                }
+                if(!loggerEndpoint(can,tcu,tester,ecu))continue;
                 if(d.subuds){
                     if((tester!=0x7e0&&tester!=0x7a2)||ecu!=tester+8)continue;
                     if(module=="ecu (7e0)"&&tester!=0x7e0)continue;

@@ -96,7 +96,7 @@ struct Parameter{bool tcu=false;std::vector<MaskedAddress> masked;std::map<std::
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
-struct Definition{bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0;int skipped=0;Vec<Parameter> parameters;};
+struct Definition{bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0,secondaryTester=0,secondaryModule=0;int skipped=0;Vec<Parameter> parameters;};
 struct EcuLoggerWindow:QDialog{
     enum class Reply{Waiting,Positive,Negative,Fault};
     struct Sample{bool seen=false,valid=false;double value=0,minimum=0,maximum=0;QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr;};
@@ -121,7 +121,7 @@ struct EcuLoggerWindow:QDialog{
     void updateSessionControls(){}
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
-    bool secondary_=false;QString tcuId_,reconnectTcuId_,cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
+    QString tcuId_,reconnectTcuId_,cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
     QString identityText()const;
     void beginConsoleSession(){}
     void traceVin(const Bytes&,const Bytes&,const QString&){}
@@ -152,7 +152,7 @@ struct EcuLoggerWindow:QDialog{
     void LOG_I(const QString&,bool,bool){}void LOG_W(const QString&,bool,bool){}
     void rebuildGauges(){}void filterParameters(){}void stopRecording(){record=false;}void appendCsvRow(const QString&st){++rows;lastRowStamp_=st;}
     void toggleRecording(){record=!record;}
-    bool beginExchange(const Bytes&,uint8_t,int,QString&,bool=false);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,bool=false);
+    bool beginExchange(const Bytes&,uint8_t,int,QString&,LoggerRoute=LoggerRoute::Primary);Reply receiveStep(Bytes&,QString&);Reply exchange(const Bytes&,uint8_t,int,Bytes&,QString&,LoggerRoute=LoggerRoute::Primary);
     Bytes valueRequest(int)const;int convertValue(int,const Bytes&,double&,QString&)const;int convertValueAt(int,int,const Bytes&,double&,QString&)const;void clearIdentity();void updateAvailability();
     bool installPlan(const SubudsPlan&,QString&);bool configureSubuds(QString&);bool initializeEcu(QString&);bool connectEcu();bool openAndInitialize(QString&);void disconnectEcu();void attemptReconnect();void scheduleReconnect();void startPolling();void stopPolling();void pollOne();void closeEvent(QCloseEvent*);void reject();
     int autoReconnectAttempts_=0,autoReconnectMax_=3,reconnectBackoffMs_=0,cycleStartErrors_=0;
@@ -348,8 +348,48 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  // Review S01: the SSM terminal "different ECU" outcome releases the adapter.
  assert(w.statusText_.find("different ECU")!=QString::npos&&!w.polling_&&!w.owned_&&!w.fault_&&!w.connected_);
  assert(w.adapter.releases>=1&&w.startButton.enabled&&w.startButton.text=="Start");});
+ test("Reject mismatched routes and wrong controller rows before opening",[]{
+    for(int mode=0;mode<4;++mode){
+        EcuLoggerWindow w;
+        if(mode==0){w.def.tester=0x7e1;w.def.ecu=0x7e9;}
+        if(mode==1){w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e8;}
+        if(mode==2)w.def.parameters[0].tcu=true;
+        if(mode==3){w.def.tcu=true;w.def.parameters[0].tcu=true;}
+        assert(!w.connectEcu()&&!w.adapter.opens&&w.adapter.sent.empty());
+    }
+ });
+ test("Reject wrong batch routes immediately before transmit",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.owned_=w.adapter.open=true;QString error;
+    const auto request=ssmRequest({14,15,2,3});
+    assert(!w.beginExchange(request,0xe8,-1,error,LoggerRoute::Transmission));
+    assert(!w.beginExchange(request,0xe8,-1,error,LoggerRoute::VehicleInfo));
+    w.def.dual=true;w.def.secondaryTester=0x7e0;w.def.secondaryModule=0x7e8;
+    assert(!w.beginExchange(request,0xe8,-1,error,LoggerRoute::Transmission));
+    assert(w.adapter.sent.empty()&&!w.awaiting_);
+ });
+ test("Dual SSM CAN batches, ignores stale ECU replies and retries on TCU only",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e9;
+    for(int i=1;i<4;++i){
+        auto p=w.def.parameters[0];p.tcu=i>=2;p.addresses={unsigned(2*i),unsigned(2*i+1)};
+        w.addParameter(p);w.selected_[i]=1;
+    }
+    w.ssmIdentity();w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,4,0x5c,0x70,8,0xf3},0x7e9);
+    assert(w.connectEcu()&&w.adapter.extraFilters==1);
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,ssmRequest({14,15,2,3})));
+    w.adapter.reply({0xe8,0,4,0,8});w.tick();
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e1,ssmRequest({4,5,6,7})));
+    w.adapter.reply({0xe8,0,16,0,20},0x7e8);w.tick();assert(w.awaiting_&&!w.samples_[2].seen);
+    w.adapter.reply({0x7f,0xa8,0x31},0x7e9);w.tick();
+    for(unsigned a:{4u,6u}){
+        w.tick();assert(w.adapter.sent.back()==canFrame(0x7e1,ssmRequest({a,a+1})));
+        w.adapter.reply({0xe8,0,12},0x7e9);w.tick();
+    }
+    assert(w.samples_[2].value==3&&w.samples_[3].value==3);
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,ssmRequest({14,15})));
+    w.adapter.reply({0xe8,0,4});w.tick();w.stopPolling();w.disconnectEcu();
+ });
  test("Dual K-Line verifies both module addresses and does not batch across targets",[]{
-    EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.dual=true;w.def.tester=0xf0;w.def.ecu=0x10;
+    EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.dual=true;w.def.secondaryTester=0xf0;w.def.secondaryModule=0x18;w.def.tester=0xf0;w.def.ecu=0x10;
     auto p=w.def.parameters[0];p.tcu=true;w.addParameter(p);w.selected_[1]=1;w.batchPolling_=true;
     for(int id:{0x10,0x18})w.adapter.incoming.push_back({true,ssmFrame(0xf0,id,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,uint8_t(id)})});
     assert(w.connectEcu()&&w.ecuId_=="92045C7010"&&w.tcuId_=="92045C7018");
@@ -361,7 +401,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     w.stopPolling();w.disconnectEcu();
  });
  test("Dual CAN rejects unavailable second filter without sending a request",[]{
-    EcuLoggerWindow w;w.def.dual=true;w.adapter.filterOk=false;
+    EcuLoggerWindow w;w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e9;w.adapter.filterOk=false;
     assert(!w.connectEcu()&&w.adapter.sent.empty()&&!w.polling_);w.disconnectEcu();
  });
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});

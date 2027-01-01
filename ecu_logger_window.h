@@ -174,7 +174,6 @@ private:
     QHBoxLayout *targets_;
     QStringList subudsFiles_,additionalFiles_;
     QString preferred_,tcuId_,reconnectTcuId_;
-    bool secondary_=false;
     int loadedTargets_=0;
     QSettings *preferences_=nullptr;
     QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_,*debugLogAction_;
@@ -288,7 +287,7 @@ private:
     bool stopRecording(bool writeFailed=false);
     void appendCsvRow(const QString &time);
     void logCsvVerifyRow(const ecu_logger::Definition *d,const QString &time);
-    bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error,bool obdPair=false);
+    bool beginExchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,QString &error,ecu_logger::LoggerRoute route=ecu_logger::LoggerRoute::Primary);
     Reply receiveStep(ecu_logger::Bytes &response,QString &error);
     ecu_logger::Bytes valueRequest(int row) const;
     int convertValue(int row,const ecu_logger::Bytes &response,double &value,QString &error) const;
@@ -296,7 +295,7 @@ private:
     // needs the value a calculated dependency actually references (row, unit
     // pair), which may differ from the unit displayed for that channel.
     int convertValueAt(int row,int unit,const ecu_logger::Bytes &response,double &value,QString &error) const;
-    Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,bool obdPair=false);
+    Reply exchange(const ecu_logger::Bytes &request,std::uint8_t expected,int expectedPid,ecu_logger::Bytes &response,QString &error,ecu_logger::LoggerRoute route=ecu_logger::LoggerRoute::Primary);
     void updateAvailability();
     QString identityText() const;
     void clearIdentity();

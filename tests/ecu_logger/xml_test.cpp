@@ -158,6 +158,19 @@ int main(int argc,char **argv) {
         QVector<Parameter> rows;
         assert(!parseEcuParameter(doc.documentElement(),rows,true));
     }
+    auto acceptsRoute=[&](const QByteArray &module,bool tcu){
+        write(QByteArray("<logger><protocols><protocol id='SSM'><transports><transport id='iso15765'>")+
+              module+"</transport></transports><parameters><parameter id='P8' target='3' name='RPM'>"
+              "<address>0x0E</address><conversions><conversion units='raw'/></conversions>"
+              "</parameter></parameters></protocol></protocols></logger>");
+        return loadDefinitions(fileName,"iso15765",definitions,error,unsupported,tcu);
+    };
+    assert(acceptsRoute("<module id='tcu' tester='7A3' address='7AB'/>",true));
+    assert(definitions.first().tester==0x7e1&&definitions.first().ecu==0x7e9);
+    assert(!acceptsRoute("<module id='tcu' tester='7A3' address='7E9'/>",true));
+    assert(!acceptsRoute("<module id='tcu' tester='7E0' address='7E8'/>",true));
+    assert(!acceptsRoute("<module id='ecu' tester='7E1' address='7E9'/>",false));
+    assert(!acceptsRoute("<module id='ecu' tester='7DF' address='7E8'/>",false));
     write("<logger><protocols>");assert(!loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
     write(R"xml(<config><logger><ecu id="92045C7007"><protocol id="SSM"><parameters><gauges><parameter id="J01"/></gauges><lower_panel><parameter id="E2"/></lower_panel></parameters><switches><switch id="S01"/></switches></protocol></ecu><ecu id="C000A04007"><protocol id="SSM"><parameters><gauges><parameter id="E99"/></gauges></parameters></protocol></ecu></logger></config>)xml");
     const auto ids=savedLoggerSelection(fileName,"92045C7007","SSM");

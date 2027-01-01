@@ -376,6 +376,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
                 if(match==transmissions.end())continue;
                 collapse(*match);
                 d.dual=true;
+                d.secondaryTester=match->tester;d.secondaryModule=match->ecu;
                 const int offset=d.parameters.size();
                 for(auto &p:d.parameters){p.id.prepend("ECU:");p.name.prepend("ECU: ");}
                 for(auto p:match->parameters){
@@ -779,17 +780,27 @@ void EcuLoggerWindow::updateControls(){
     record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End file log"):tr("Start file log"));reset_->setEnabled(!samples_.isEmpty());
     parameters_->setEnabled(!busy_&&!polling_&&!recording());updateSessionControls();emit stateChanged();
 }
-bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,bool obdPair)
+bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,LoggerRoute route)
 {
     lastNrc_=0;timedOut_=false;error.clear();
     const auto *d=definition();
     if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
     // A second flow filter leaves the primary XML route intact. Bind each
     // request to its own receive ID, including pending and delayed replies.
-    requestRx_=secondary_?(d->can?0x7e9:0x18):(obdPair?0x7e8:d->ecu);
-    const auto tx=secondary_?0x7e1:(obdPair?0x7e0:d->tester);
+    const bool info=route==LoggerRoute::VehicleInfo;
+    const bool tcu=route==LoggerRoute::Transmission||(route==LoggerRoute::Primary&&d->tcu);
+    const bool second=tcu&&d->dual;
+    const auto tx=second?d->secondaryTester:(info?0x7e0u:d->tester);
+    requestRx_=second?d->secondaryModule:(info?0x7e8u:d->ecu);
+    if((!d->dual&&tcu!=d->tcu)||(tcu&&d->subuds)||
+       (info&&(!d->can||d->tcu||d->dual||
+               !(request==Bytes{9,2}||request==Bytes{9,4}||request==Bytes{9,6}||
+                 request==Bytes{0x22,0xf1,0x90}||request==Bytes{0x22,0xf1,0x94})))||
+       !loggerEndpoint(d->can,tcu,tx,requestRx_)){
+        error=tr("Invalid logger target or address pair. Request blocked.");return false;
+    }
     expectedDidLow_=request.size()==3&&request[0]==0x22&&request[1]==0xf1?request[2]:-1;
-    const auto frame=d->can?canFrame(tx,request):ssmFrame(static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(d->tester),request);
+    const auto frame=d->can?canFrame(tx,request):ssmFrame(static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(tx),request);
     if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error. Use Connect to ECU to retry or Disconnect from ECU to release.");return false;}
     rx_.clear();pending_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
     requestClock_.start();awaiting_=true;
@@ -844,9 +855,9 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
 
 // Connection initialization only. Polling uses the same bounded receiver one
 // timer tick at a time, without nested user-input event loops.
-EcuLoggerWindow::Reply EcuLoggerWindow::exchange(const Bytes &request,std::uint8_t expected,int pid,Bytes &response,QString &error,bool obdPair)
+EcuLoggerWindow::Reply EcuLoggerWindow::exchange(const Bytes &request,std::uint8_t expected,int pid,Bytes &response,QString &error,LoggerRoute route)
 {
-    if(!beginExchange(request,expected,pid,error,obdPair))return Reply::Fault;
+    if(!beginExchange(request,expected,pid,error,route))return Reply::Fault;
     while(awaiting_){
         const auto result=receiveStep(response,error);
         if(result!=Reply::Waiting)return result;
@@ -919,7 +930,7 @@ QString EcuLoggerWindow::identityText() const
 
 void EcuLoggerWindow::clearIdentity()
 {
-    secondary_=false;tcuId_.clear();ecuId_.clear();calId_.clear();cvn_.clear();vin_.clear();
+    tcuId_.clear();ecuId_.clear();calId_.clear();cvn_.clear();vin_.clear();
     identityLabel_->setText(QString());
     identityLabel_->setToolTip(QString());
 }
@@ -976,7 +987,7 @@ bool EcuLoggerWindow::readVehicleInfo(QString &error)
     auto query=[&](const Bytes &request,const QString &label,QString &field){
         const bool uds=request[0]==0x22;
         Bytes response;
-        const auto result=exchange(request,uds?0x62:0x49,request[1],response,error,alternate);
+        const auto result=exchange(request,uds?0x62:0x49,request[1],response,error,alternate?LoggerRoute::VehicleInfo:LoggerRoute::Primary);
         if(debugLog_.isOpen()&&(request[1]==2||(uds&&request[2]==0x90)))
             traceVin(request,response,error);
         if(result==Reply::Fault&&(!timedOut_||pending_))return false;
@@ -1044,13 +1055,14 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         // Query each controller independently. Never share PID maps, SSM
         // capability bytes or ECU-specific address mappings between modules.
         for(int pass=0;pass<(d->dual?2:1);++pass){
-            secondary_=pass!=0;
-            const bool tcu=d->tcu||secondary_;
+            const bool secondary=pass!=0;
+            const bool tcu=d->tcu||secondary;
+            const auto route=tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
             if(d->id=="OBD"){
                 int maxPid=0;
                 for(const auto &p:d->parameters)if(p.tcu==tcu)maxPid=qMax(maxPid,p.pid);
                 for(int base=0;base<maxPid&&base<=224;base+=32){
-                    Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error);
+                    Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error,route);
                     if(result!=Reply::Positive)return false;
                     if(map.size()!=6){error=tr("Invalid OBD supported-PID response.");logCanProblem(error,map);return false;}
                     for(int i=0;i<d->parameters.size();++i){
@@ -1059,15 +1071,15 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                     }
                     if(!obdSupported(map,unsigned(base),unsigned(base+32)))break;
                 }
-                if(!secondary_&&available_.indexOf(true)>=0&&!readVehicleInfo(error))return false;
+                if(!secondary&&available_.indexOf(true)>=0&&!readVehicleInfo(error))return false;
             }else{
-                Bytes init;const auto result=exchange(Bytes{static_cast<uint8_t>(d->can?0xaa:0xbf)},d->can?0xea:0xff,-1,init,error);
+                Bytes init;const auto result=exchange(Bytes{static_cast<uint8_t>(d->can?0xaa:0xbf)},d->can?0xea:0xff,-1,init,error,route);
                 if(result!=Reply::Positive)return false;
                 const auto id=ssmEcuId(init,d->can);
                 if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
-                if(secondary_)tcuId_=QString::fromStdString(id);
+                if(secondary)tcuId_=QString::fromStdString(id);
                 else ecuId_=QString::fromStdString(id);
-                if(d->can&&!secondary_&&!readVehicleInfo(error))return false;
+                if(d->can&&!secondary&&!readVehicleInfo(error))return false;
                 for(int i=0;i<d->parameters.size();++i){
                     const auto &p=d->parameters[i];
                     if(p.tcu!=tcu)continue;
@@ -1076,7 +1088,6 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 }
             }
         }
-        secondary_=false;
         if(d->id=="SSM"){
             filterCalculated();
             if(!d->dual&&!d->tcu&&!selectionEdited_){
@@ -1152,6 +1163,15 @@ bool EcuLoggerWindow::installPlan(const SubudsPlan &plan,QString &error)
 bool EcuLoggerWindow::openAndInitialize(QString &error)
 {
     const auto *d=definition();if(!d)return false;
+    // Check both routes before touching the adapter, including reconnect.
+    if(!loggerEndpoint(d->can,d->tcu,d->tester,d->ecu)||
+       (d->subuds&&(d->tcu||d->dual||!d->can))||
+       (d->dual&&(d->tcu||!loggerEndpoint(d->can,true,d->secondaryTester,d->secondaryModule)))){
+        error=tr("Invalid ECU/TCU route in logger definition.");return false;
+    }
+    for(const auto &p:d->parameters)if(!d->dual&&p.tcu!=d->tcu){
+        error=tr("Parameter belongs to another controller.");return false;
+    }
     // No reset or release of an existing connection, even if opening fails.
     serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
     error.clear();
@@ -1160,11 +1180,10 @@ bool EcuLoggerWindow::openAndInitialize(QString &error)
         const auto previousAvailability=available_;
         const auto previousSelection=selected_;
         clearIdentity();clearSamples();
-        if(d->dual&&d->can&&!serial_->add_iso15765_filter_checked(0x7e1,0x7e9)){
+        if(d->dual&&d->can&&!serial_->add_iso15765_filter_checked(d->secondaryTester,d->secondaryModule)){
             error=tr("The adapter cannot add the TCU CAN filter. Select one module.");
             connected_=false;
         }else connected_=initializeEcu(error);
-        secondary_=false;
         fault_=!connected_;
         if(!connected_){
             if(d->dual){
@@ -1526,10 +1545,10 @@ void EcuLoggerWindow::pollOne()
         busy_=true;updateControls();
         const auto requestStart=cycleClock_.nsecsElapsed();
         uiNs_+=requestStart-stageStart;
-        secondary_=d->dual&&d->parameters[row].tcu;
+        const auto route=d->parameters[row].tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
         const bool obd=d->id=="OBD";
         if(d->subuds){
-            if(beginExchange(subudsPlan_.request,0x62,-1,error))++reqs_;else result=Reply::Fault;
+            if(beginExchange(subudsPlan_.request,0x62,-1,error,route))++reqs_;else result=Reply::Fault;
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
@@ -1546,7 +1565,7 @@ void EcuLoggerWindow::pollOne()
                     request.insert(request.end(),next.begin()+2,next.end());++groupCount_;
                 }
             }
-            if(beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error))++reqs_;else result=Reply::Fault;
+            if(beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error,route))++reqs_;else result=Reply::Fault;
         }
         waitStartNs_=cycleClock_.nsecsElapsed();
         txNs_+=waitStartNs_-requestStart;

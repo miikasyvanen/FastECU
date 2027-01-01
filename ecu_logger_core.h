@@ -174,6 +174,14 @@ inline std::string ssmEcuId(const Bytes &payload,bool can) {
 inline bool validEcuId(const std::string &id) {
     return id.size()==10&&std::all_of(id.begin(),id.end(),[](char c){return (c>='0'&&c<='9')||(c>='A'&&c<='F');})&&id!="0000000000"&&id!="FFFFFFFFFF";
 }
+enum class LoggerRoute { Primary, Engine, Transmission, VehicleInfo };
+
+inline bool loggerEndpoint(bool can,bool tcu,std::uint32_t tester,std::uint32_t module) {
+    if(!can)return tester==0xf0&&module==(tcu?0x18u:0x10u);
+    if(tcu)return tester==0x7e1&&module==0x7e9;
+    return (tester==0x7e0&&module==0x7e8)||(tester==0x7a2&&module==0x7aa);
+}
+
 struct MaskedAddress {
     std::uint64_t pattern,mask;
     std::vector<std::uint32_t> addresses;

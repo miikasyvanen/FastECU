@@ -438,6 +438,19 @@ Only share a rule across verified ROMs with identical addresses and decoding.
 Reconnect still compares the full ID. Other XML readers may ignore the
 extension or reject it when validating against the original DTD.
 
+## Batch routing
+
+The SSM logger builds A8 batches for one controller at a time. Initialization,
+individual retries and the next cycle choose their own route. Only a response
+from that route can satisfy the pending request. A missing second CAN filter
+stops dual initialization before any request is sent.
+
+For SSM CAN, a TCU module with tester 7A3 and address 7AB (component 204)
+maps to the supplied LawId pair 7E1/7E9. The logger does not probe both
+pairs. Use tester 7E1 and address 7E9 for a direct TCU definition.
+Controller IDs alone do not enable UDS2, Phase4 or KWP2000 services.
+The K-Line 18/F0 route here uses SSM2 framing only.
+
 ## Logger targets
 
 Select ECU, TCU or both before connecting. The Logger transport selector
