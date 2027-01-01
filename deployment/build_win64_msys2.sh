@@ -38,14 +38,28 @@ printf 'Build log: %s\n' "$LOG"
     echo "Target: $DIST"
 
     if [[ "${1:-}" != --deploy-only ]]; then
-        QMAKE="$MINGW_PREFIX/qt6-static/bin/qmake6.exe"
-        [[ -x "$QMAKE" && -f "$MINGW_PREFIX/qt6-static/lib/libQt6Core.a" && -f "$MINGW_PREFIX/lib/libcrypto.a" ]] || {
+        QT_ROOT="$MINGW_PREFIX/qt6-static"
+        QMAKE="$QT_ROOT/bin/qmake6.exe"
+        QT_DATA="$QT_ROOT/share/qt6"
+        SPEC="$QT_DATA/mkspecs/win32-g++"
+        [[ -x "$QMAKE" && -f "$QT_ROOT/lib/libQt6Core.a" && -f "$MINGW_PREFIX/lib/libcrypto.a" ]] || {
             echo 'Install static Qt and OpenSSL: pacman -S --needed mingw-w64-ucrt-x86_64-qt6-static mingw-w64-ucrt-x86_64-openssl' >&2
             exit 1
         }
         QT_VERSION="$("$QMAKE" -query QT_VERSION)"
         [[ "$QT_VERSION" == 6.* ]] || { echo 'Qt 6 required.' >&2; exit 1; }
         echo "Static Qt: $QT_VERSION ($QMAKE)"
+        # MSYS2 keeps the static Qt mkspecs and host tools under share/qt6.
+        # Do not let a dynamic Qt installation supply specs or feature files.
+        for file in "$SPEC/qmake.conf" "$QT_DATA/mkspecs/qconfig.pri" "$QT_DATA/mkspecs/modules/qt_lib_core.pri"; do
+            [[ -f "$file" ]] || {
+                echo "Missing static Qt file: $file" >&2
+                echo 'Reinstall with: pacman -S mingw-w64-ucrt-x86_64-qt6-static' >&2
+                exit 1
+            }
+        done
+        unset QMAKESPEC QMAKEPATH QMAKEFEATURES XQMAKESPEC
+        export PATH="$QT_DATA/bin:$QT_ROOT/bin:$PATH"
         MAKE="$(command -v mingw32-make)"
         [[ "$(g++ -dumpmachine)" == x86_64-w64-mingw32 ]] || { echo 'x64 compiler required.' >&2; exit 1; }
         X86_CXX=/mingw32/bin/i686-w64-mingw32-g++.exe
@@ -64,16 +78,35 @@ printf 'Build log: %s\n' "$LOG"
         done
         rm -rf -- "$BUILD"
         mkdir -p "$BUILD/j2534_bridge"
+        cd "$BUILD"
+        # Keep overrides local to this build, including when MSYS2 is relocated.
+        cat > qt.conf <<EOF
+[Paths]
+Prefix=$(cygpath -m "$QT_ROOT")
+Headers=include/qt6
+Libraries=lib
+Binaries=bin
+LibraryExecutables=share/qt6/bin
+Data=share/qt6
+ArchData=share/qt6
+Plugins=share/qt6/plugins
+HostData=share/qt6
+HostBinaries=share/qt6/bin
+HostLibraryExecutables=share/qt6/bin
+EOF
+        QT_CONF="$(cygpath -m "$BUILD/qt.conf")"
+        echo "[build] Configuring static FastECU x64 with $SPEC"
+        "$QMAKE" -query -qtconf "$QT_CONF" | grep -E '^QT_(HOST_DATA|HOST_BINS|INSTALL_(HEADERS|LIBS|ARCHDATA)):'
+        "$QMAKE" -qtconf "$QT_CONF" -spec "$(cygpath -m "$SPEC")" "$(cygpath -m "$SRC/FastECU.pro")" CONFIG+=release CONFIG-=debug_and_release \
+            "INCLUDEPATH+=$(cygpath -m "$MINGW_PREFIX/include")" "LIBS+=-L$(cygpath -m "$MINGW_PREFIX/lib")" \
+            -after 'QMAKE_LFLAGS+=-static -s' 'LIBS+=-lws2_32 -lcrypt32 -ladvapi32 -lbcrypt -luser32'
+        [[ -s Makefile ]] || { echo 'qmake did not generate a Makefile.' >&2; exit 1; }
         echo '[build] Building static x86 J2534 helper'
         PATH="/mingw32/bin:$PATH" "$X86_CXX" -std=c++17 -O2 -s -static -static-libgcc -static-libstdc++ \
             "$(cygpath -m "$BRIDGE_SRC/host_main.cpp")" \
             "$(cygpath -m "$BRIDGE_SRC/j2534_bridge_protocol.cpp")" \
             -o "$(cygpath -m "$HOST")"
-        cd "$BUILD"
         echo '[build] Building static FastECU x64'
-        "$QMAKE" "$(cygpath -m "$SRC/FastECU.pro")" CONFIG+=release CONFIG-=debug_and_release \
-            "INCLUDEPATH+=$(cygpath -m "$MINGW_PREFIX/include")" "LIBS+=-L$(cygpath -m "$MINGW_PREFIX/lib")" \
-            -after 'QMAKE_LFLAGS+=-static -s' 'LIBS+=-lws2_32 -lcrypt32 -ladvapi32 -lbcrypt -luser32'
         "$MAKE" -j"${JOBS:-6}"
         touch "$BUILD/.build-complete"
     fi
