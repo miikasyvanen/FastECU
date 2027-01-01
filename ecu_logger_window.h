@@ -22,7 +22,6 @@ class QMenu;
 class LoggerGraph;
 class SerialPortActions;
 class QComboBox;
-class QHBoxLayout;
 class QCheckBox;
 class QSettings;
 class QTableWidget;
@@ -45,7 +44,7 @@ public:
                    const QString &port,const QString &datalogDirectory,const QString &profileFile,
                    const QStringList &subudsFiles=QStringList(),int subudsInterval=10,
                    const QStringList &additionalFiles=QStringList());
-    void bindTransport(QComboBox *transport);
+    QString transportForVehicle(const QString &vehicleId,const QString &configured);
     void bindAdapters(QComboBox *ports,QPushButton *refresh);
     void setLogTablesFile(const QString &path) { logTablesFile_=path; }
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
@@ -89,7 +88,7 @@ private:
     QVector<QDateTime> modified_;
     unsigned revision_=0;
     int subudsInterval_=10;
-    ecu_logger::SubudsPlan subudsPlan_;
+    ecu_logger::SubudsPages pages_;
     QVector<ecu_logger::Definition> definitions_;
     // Review S05: the definition XML hash is fixed when a file is loaded,
     // never re-read from disk later - the log must describe the exact
@@ -163,6 +162,10 @@ private:
     unsigned connectionEpoch_=0;
     int ssmInitLength_[2]={0,0};
     bool diagnosticsOnly_=false;
+    bool noApplicableSelection_=false;
+    bool temporarilyExcluded_=false;
+    bool tcuOffline_=false;
+    QVector<int> beforeConnect_;
     int requestedModules_=0;
     QComboBox *diagModule_=nullptr,*diagFilter_=nullptr;
     QLineEdit *diagSearch_=nullptr;
@@ -190,7 +193,8 @@ private:
     QString csvTime() const;
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
     QCheckBox *autoRecord_,*ecuTarget_,*tcuTarget_;
-    QHBoxLayout *targets_;
+    QComboBox *transportSelector_;
+    QString vehicleId_;
     QStringList subudsFiles_,additionalFiles_;
     QString preferred_,tcuId_,reconnectTcuId_;
     int loadedTargets_=0;

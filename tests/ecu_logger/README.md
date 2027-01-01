@@ -23,8 +23,15 @@ For troubleshooting and verification, see [Testing](TESTING.md).
 
 ## Controllers and definitions
 
-Select ECU, TCU or both before connecting. The Logger transport selector
-is independent of the flashing transport. SSM and OBD use the XML module
+Select ECU, TCU or both before connecting. The **Transport** selector
+defaults to the vehicle's logging transport when you open Logger or change
+vehicles. Choose **K-Line** (SSM2) or **ISO15765 CAN** independently of
+the vehicle's list and ROM programming settings. The choice survives adapter
+and settings refreshes while Logger is open. Disconnect before switching.
+If the vehicle has no recognized logging transport, choose one explicitly
+before connecting. Raw CAN does not automatically select ISO15765.
+Only compatible XML definitions appear. If the list is empty for K-Line,
+add an SSM definition with K-Line support in **Settings > Logger**. SSM and OBD use the XML module
 and parameter target mask (1 ECU, 2 TCU, 3 both). Dual polling reads
 the controllers sequentially in one cycle and labels CSV channels by module.
 Dual CAN requires two adapter filters (7E0/7E8 and 7E1/7E9). SSM K-Line
@@ -32,8 +39,13 @@ uses 10 and 18 hex. Select one controller if the adapter cannot add a filter.
 SUBUDS and Learning Table Values remain ECU-only. DTC operations use the selected module routes.
 
 Use a single XML with compatible modules for the same protocol in dual
-mode. Select at least one available channel per controller. If the TCU
-is absent, choose ECU only. OBD checks Mode 01 support per controller.
+mode. Select at least one available channel per controller. If the secondary TCU
+does not respond during identification or has no usable selected channels,
+the logger can continue with the ECU. A TCU timeout after a valid ECU
+sample also allows ECU logging to continue. Reconnect to retry the TCU.
+Adapter failures and unresolved pending replies still require recovery.
+Disconnect restores XML candidates and choices hidden by identification.
+The next connection checks support again. OBD checks Mode 01 support per controller.
 SSM checks capability bits and ROM mappings independently. Generic
 parameters without capability metadata are candidates until verified.
 A successful XML load alone cannot establish vehicle compatibility.
@@ -85,7 +97,10 @@ After optional identification, FastECU enters the extended session
 (`10 03`) and reads the five-byte ROM ID (`22 F1 82`) on the selected
 route. Verify that every selected channel maps to this ROM. Setup changes
 temporary diagnostic state by clearing dynamic DIDs (`2C 03`) and defining
-the logging DIDs. Each cycle reads them together with service 22.
+the logging DIDs. Service 22 reads one group at a time. Large selections
+are divided into groups that fit the controller limits. Switching groups
+redefines the temporary DIDs and can reduce the sample rate. Each completed
+cycle produces one CSV row, so values in a row are sampled sequentially.
 
 ## Console and identification
 
@@ -118,7 +133,10 @@ adapter and use **Connect > Connect to ECU** to retry. Unconfirmed release
 blocks acquisition and persistent driver errors may require restarting FastECU.
 
 A SUBUDS reply of `7F 22 31` triggers one session recovery with an ID check
-and DID rebuild. This is separate from transport reconnection.
+and DID rebuild. If the read is rejected again, the logger splits the
+group and retries smaller groups (up to 32 splits). A rejected single
+channel can be excluded while other groups remain. Setup failures, loss
+of transport and a changed ROM ID do not identify an unsupported channel.
 
 A negative or incorrectly sized grouped SSM reply switches to individual
 reads at the same cursor for the rest of the connection. The discarded
@@ -134,6 +152,13 @@ polling to avoid misalignment.
 ## Parameter selection and recording
 
 Select All and Unselect All affect only visible parameters matching the filter.
+After ECU identification, Logger silently unchecks unsupported channels
+and starts polling the remaining selection. If none of the selected channels
+apply, polling stays off and the status bar explains why. Diagnostics-only
+connections also refresh the available channels without starting polling.
+If an individual read is excluded during logging, its checkbox clears for
+the current polling session. The tooltip explains the exclusion. The saved
+selection stays intact and the CSV column remains present with empty cells.
 Use XML order, Name A–Z or Name Z–A to sort the list and Dash cards together
 without changing the polling or CSV column order. Single units appear as
 plain text. A dropdown is available when there are multiple conversions.

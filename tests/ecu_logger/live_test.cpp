@@ -137,10 +137,66 @@ int main(int argc,char **argv){
     }
     write(false);
     {
+        QTemporaryDir dir;assert(dir.isValid());
+        SerialPortActions bus;EcuLoggerWindow w(&bus);
+        w.setAcquireGuard([]{return QString();});
+        const QString cfg=dir.filePath("logger.cfg");
+        w.setSource(xml,"iso15765","OBD","Mock",dir.path(),cfg);
+        auto *rows=w.findChild<QTableWidget*>("loggerParameters");
+        button(w,"Select All")->click();
+        button(w,"Start")->click();assert(w.polling());
+        button(w,"Start file log")->click();assert(w.recording());
+        bus.scripted={QByteArray::fromHex("000007E87F0131")};
+        wait([&]{return rows->item(0,0)->checkState()==Qt::Unchecked;});
+        assert(rows->item(1,0)->checkState()==Qt::Checked&&w.recording()&&w.polling());
+        assert(rows->item(0,1)->toolTip().contains("Excluded"));
+        wait([&]{return bus.request.endsWith(QByteArray::fromHex("010B"));});
+        QElapsedTimer clock;clock.start();while(clock.elapsed()<120)app.processEvents();
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        const auto files=QDir(dir.path()).entryList({"*.csv"});assert(files.size()==1);
+        QFile csv(dir.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
+        const auto header=csv.readLine();
+        assert(header.contains("Speed")&&header.contains("Pressure")&&csv.readAll().contains(",,100"));
+        EcuLoggerWindow reopened(&bus);
+        reopened.setSource(xml,"iso15765","OBD","Mock",dir.path(),cfg);
+        auto *saved=reopened.findChild<QTableWidget*>("loggerParameters");
+        assert(saved->item(0,0)->checkState()==Qt::Checked&&saved->item(1,0)->checkState()==Qt::Checked);
+        std::cout<<"PASS temporary channel exclusion preserves CSV columns and saved selection\n";
+    }
+    {
         SerialPortActions bus;EcuLoggerWindow w(&bus);
         auto *params=setup(w);
         const auto initial=params->item(0,0)->checkState();
+        auto *transport=w.findChild<QComboBox*>("loggerTransport");
+        auto *protocol=w.findChild<QComboBox*>("loggerProtocol");
+        assert(transport&&protocol&&transport->count()==2);
+        auto refresh=[&](QString vehicle,QString configured){
+            w.setSource(xml,w.transportForVehicle(vehicle,configured),"OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        };
+        refresh("raw","CAN");
+        assert(transport->currentText()=="Select transport"&&!protocol->count());
+        transport->setCurrentIndex(transport->findData("iso15765"));
+        assert(transport->count()==2&&protocol->count()==1);
+        refresh("1","iso15765");
+        assert(transport->currentData()=="iso15765"&&protocol->count()==1);
+        transport->setCurrentIndex(transport->findData("K-Line"));
+        refresh("1","iso15765");
+        assert(transport->currentData()=="K-Line"&&protocol->count()==0);
+        refresh("2","iso15765");
+        assert(transport->currentData()=="iso15765"&&protocol->count()==1);
+        refresh("3","K-Line");
+        assert(transport->currentData()=="K-Line");
+        transport->setCurrentIndex(transport->findData("iso15765"));
+        refresh("3","K-Line");
+        assert(transport->currentData()=="iso15765"&&protocol->count()==1);
+        w.hide();refresh("3","K-Line");assert(transport->currentData()=="K-Line");
+        refresh("1","iso15765");w.show();app.processEvents();
+        button(w,"Select All")->click();
+        bus.scripted={QByteArray::fromHex("000007E8410000100000")};
         action(w,"Connect for diagnostics only")->trigger();
+        assert(params->item(0,0)->checkState()==Qt::Checked);
+        assert(params->item(1,0)->checkState()==Qt::Unchecked&&params->isRowHidden(1));
+        assert(!transport->isEnabled());
         assert(w.connected()&&!w.polling()&&!w.recording());
         auto *out=w.findChild<QPlainTextEdit*>("diagnosticResults");
         auto *table=w.findChild<QTableWidget*>("dtcTable");
@@ -174,6 +230,8 @@ int main(int argc,char **argv){
         assert(out->toPlainText().contains("verification incomplete")&&!w.connected());
         assert(params->item(0,0)->checkState()==initial&&table->item(0,3)->text().contains("Stale"));
         button(w,"Stop")->click();assert(!w.ownsTransport());
+        assert(transport->isEnabled());
+        std::cout<<"PASS vehicle defaults and independent logger transport selection\n";
         std::cout<<"PASS diagnostics-only, foreign reply, pending, clear confirmation, timeout and failed verification\n";
     }
 
@@ -345,7 +403,9 @@ int main(int argc,char **argv){
           <module id="ecu" tester="7A2" address="7AA"/></transport></transports>
           <ecuparams><ecuparam id="map" name="Pressure"><ecu id="9200000007" mask="FF000000FF"><address>0x1234</address></ecu>
           <conversions><conversion units="kPa"/><conversion units="psi" expr="x*0.145"/></conversions>
-          </ecuparam></ecuparams>
+          </ecuparam>
+          <ecuparam id="other" name="Other ROM"><ecu id="92045C7008"><address>0x5678</address></ecu>
+          <conversions><conversion units="kPa"/></conversions></ecuparam></ecuparams>
           <learning damtype="uint8" damexpr="x/16"><learningecu ids="92045C7007" dam="0xf81100"/></learning>
           <dtcodes><dtcode name="P0335" tmpaddr="0x000335"/></dtcodes></protocol></protocols></logger>)xml");
         sub.close();
@@ -392,16 +452,21 @@ int main(int argc,char **argv){
                 const int before=adapter.batches;
                 protocol->setCurrentIndex(2);
                 button(w,"Select All")->click();
+                assert(table->rowCount()==2&&table->item(1,0)->checkState()==Qt::Checked);
                 console->clear();
                 adapter.badVin=true;
                 button(w,"Start")->click();
                 adapter.badVin=false;
+                assert(table->item(0,0)->checkState()==Qt::Checked);
+                assert(table->item(1,0)->checkState()==Qt::Unchecked&&table->isRowHidden(1));
                 assert(w.polling()&&adapter.extraFilters==1);
                 const auto alternate=console->toPlainText();
                 assert(alternate.contains("CAL ID: LF9B200U")&&alternate.contains("ECU ID: 92045C7007"));
                 assert(alternate.contains("CVN: 0123ABCD")&&alternate.contains("VIN: TESTABC1234567890"));
                 wait([&]{return adapter.batches>before;});
                 button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+                assert(!table->isRowHidden(1)&&table->item(1,0)->checkState()==Qt::Checked);
+                assert(table->item(1,1)->toolTip().contains("XML candidate"));
                 w.close();
                 bool verified=false;
                 for(const auto &name:QDir(tmp.path()).entryList({"*.log.trace"})){
@@ -435,7 +500,8 @@ int main(int argc,char **argv){
         }
         QFile ssm(tmp.filePath("ssm.xml"));assert(ssm.open(QIODevice::WriteOnly));
         ssm.write(R"xml(<logger><protocols><protocol id="SSM">
-          <transports><transport id="iso15765"><module id="ecu"/></transport></transports>
+          <transports><transport id="iso15765"><module id="ecu"/></transport>
+          <transport id="K-Line"><module id="ecu" tester="F0" address="10"/></transport></transports>
           <dtcodes><dtcode id="D001" name="P0335" desc="Crank sensor" tmpaddr="0x8e" memaddr="0xae" bit="0"/>
           <dtcode id="D002" name="(end of list, not a trouble code)" tmpaddr="0x34F" memaddr="0x34F" bit="0"/></dtcodes>
           <parameters><parameter id="P8" name="Learning"><address length="2">0x0E</address>
@@ -449,6 +515,12 @@ int main(int argc,char **argv){
         ssm.close();
         EcuLoggerWindow w(&adapter);w.setAcquireGuard([]{return QString();});
         w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        auto *busChoice=w.findChild<QComboBox*>("loggerTransport");
+        auto *protocolChoice=w.findChild<QComboBox*>("loggerProtocol");
+        busChoice->setCurrentIndex(busChoice->findData("K-Line"));
+        assert(protocolChoice->count()==1&&protocolChoice->currentText()=="SSM");
+        assert(action(w,"Connect for diagnostics only")->isEnabled());
+        busChoice->setCurrentIndex(busChoice->findData("iso15765"));
         auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
         for(bool bad:{false,true}){
             adapter.badVin=bad;console->clear();const int before=adapter.reads;

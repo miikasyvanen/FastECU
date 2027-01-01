@@ -230,6 +230,7 @@ struct EcuLoggerWindow{
     bool reconnectPending_=false,reconnectStabilizing_=false,recordingBeforeFault_=false;
     int reconnectStableCycles_=0;
     bool openOk_=true;
+    bool tcuOffline_=false;
     QString tcuId_,reconnectTcuId_,port_,ecuId_,calId_,cvn_,vin_,reconnectEcuId_,reconnectCalId_,reconnectCvn_,reconnectVin_;
     std::function<QString()> acquireGuard_;
     Serial serialObj_;Serial*serial_=nullptr;
