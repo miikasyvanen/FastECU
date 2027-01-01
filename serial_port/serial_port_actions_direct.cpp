@@ -525,7 +525,7 @@ QString SerialPortActionsDirect::open_serial_port()
 #endif
     {
         reset_connection();
-        //close_serial_port();
+        if (checked_release_failed) return {};
         //use_openport2_adapter = true;
 
         J2534_is_denso_dsti = serial_port.contains("DST-i");
@@ -556,6 +556,7 @@ QString SerialPortActionsDirect::open_serial_port()
             emit LOG_D("J2534: Failed to open interface!", true, true);
             use_openport2_adapter = false;
             reset_connection();
+            if (checked_release_failed) return {};
 #if defined(_WIN32)
             if (installed_drivers.contains(serial_port))
                 return {};
@@ -759,11 +760,11 @@ bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
 bool SerialPortActionsDirect::release_serial_port_checked()
 {
     // A guarded/no-op reset must not be mistaken for successful release.
-    if (checked_release_failed) return false;
+    if (j2534_read_active || (checked_release_failed && !J2534_open_ok)) return false;
     last_release_ok = false;
     reset_connection();
     const bool released = last_release_ok && !is_serial_port_open();
-    if (!released) checked_release_failed = true;
+    checked_release_failed = !released;
     return released;
 }
 
@@ -771,8 +772,14 @@ void SerialPortActionsDirect::reset_connection()
 {
     if (j2534_read_active)
         return;
+    // An idle reset cannot prove that a previously lost handle was released.
+    if (checked_release_failed && !J2534_open_ok) {
+        last_release_ok = false;
+        return;
+    }
     close_j2534_serial_port();
     close_serial_port();
+    checked_release_failed = !last_release_ok || is_serial_port_open();
     delay(250);
 }
 
@@ -791,7 +798,9 @@ void SerialPortActionsDirect::close_j2534_serial_port()
 {
     if (j2534_read_active)
         return;
-    if (J2534_open_ok || j2534->is_serial_port_open())
+    // A legacy session can outlive a failed bridge. A dead IPC channel
+    // alone does not confirm that the helper has released the device.
+    if (J2534_open_ok || J2534_init_ok || j2534->is_serial_port_open())
     {
         // The terminal records partial acquisition. Never disconnect a channel
         // that failed to open. Preserve the legacy close path for other callers.
@@ -812,7 +821,12 @@ void SerialPortActionsDirect::close_j2534_serial_port()
             emit LOG_D("J2534 interface disconnected succesfully!", true, true);
         for (int i = 0; i < (J2534_open_ok ? 1 : 5); i++)
         {
-            if (!j2534->PassThruClose(devID))
+            const long status = j2534->PassThruClose(devID);
+            if (status == STATUS_NOERROR
+#if defined Q_OS_WIN32
+                || (J2534_open_ok && status == ERR_INVALID_DEVICE_ID)
+#endif
+            )
             {
                 j2534_close_ok = true;
                 break;
@@ -823,7 +837,24 @@ void SerialPortActionsDirect::close_j2534_serial_port()
             emit LOG_D("J2534 interface close failed!", true, true);
         else
             emit LOG_D("J2534 interface closed succesfully!", true, true);
-        last_release_ok = j2534_disconnect_ok && j2534_close_ok;
+        // A successful device close also retires a stale channel after sleep.
+        // For a failed bridge call require proof that our own DLL host exited.
+#if defined Q_OS_WIN32
+        if (!j2534_close_ok && j2534->usesBridge())
+            j2534_close_ok = j2534->stopBridgeAndConfirm();
+        if (!j2534_close_ok)
+        {
+            // Legacy ROM sessions also own devID. Retain only unclosed handles
+            // for a later explicit release, including a partial checked open.
+            J2534_open_ok = true;
+            J2534_connect_ok = !j2534_disconnect_ok;
+            checked_release_failed = true;
+            J2534_init_ok = j2534->J2534_init_ok = false;
+            last_release_ok = false;
+            return;
+        }
+#endif
+        last_release_ok = j2534_close_ok;
     }
     else last_release_ok = true;
 #if defined Q_OS_UNIX
@@ -1111,6 +1142,18 @@ QByteArray SerialPortActionsDirect::write_serial_data_echo_check(QByteArray outp
         return STATUS_SUCCESS;
     }
     return STATUS_SUCCESS;
+}
+
+// Optional 11-bit ISO15765 route. Never clear or replace the active logger filter.
+bool SerialPortActionsDirect::add_iso15765_filter_checked(uint32_t tx, uint32_t rx)
+{
+    if (!is_serial_port_open() || !use_openport2_adapter || !J2534_open_ok || !J2534_connect_ok ||
+        j2534_read_active || !is_iso15765_connection || protocol != ISO15765 || is_29_bit_id ||
+        tx > 0x7ff || rx > 0x7ff || tx == rx)
+        return false;
+    if (iso15765_flow_filters.contains(rx))
+        return iso15765_flow_filters.value(rx) == tx;
+    return iso15765_flow_filters.size() < 10 && start_iso15765_flow_filter(tx, rx) == STATUS_SUCCESS;
 }
 
 // One prepared frame per checked send. No implicit transport header or retry.

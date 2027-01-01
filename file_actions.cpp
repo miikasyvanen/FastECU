@@ -1,4 +1,5 @@
 //#include "file_actions.h"
+#include "ecu_dtc.h"
 #include "appearance.h"
 #include "error_codes.h"
 #include <QTemporaryFile>
@@ -99,6 +100,19 @@ static void normalizeConfigPaths(FileActions::ConfigValuesStructure *configValue
     configValues->ecuflash_definition_files_directory = user_paths::directoryPath(
         user_paths::importedPath(configValues->ecuflash_definition_files_directory, sourceBase, movedFrom), sourceBase);
     configValues->romraider_logger_definition_file = user_paths::importedPath(configValues->romraider_logger_definition_file, sourceBase, movedFrom);
+    QStringList additional;
+    for (const QString &file : configValues->additional_logger_definition_files)
+    {
+        const auto path = user_paths::importedPath(file, sourceBase, movedFrom);
+        if (!path.isEmpty() && !user_paths::samePath(path, configValues->romraider_logger_definition_file)
+            && !additional.contains(path, user_paths::pathCase()))
+            additional.append(path);
+    }
+    configValues->additional_logger_definition_files = additional;
+    for (QString &file : configValues->subuds_logger_definition_files)
+        file = user_paths::importedPath(file, sourceBase, movedFrom);
+    configValues->subuds_logger_definition_files.removeAll(QString());
+    configValues->subuds_logger_definition_files.removeDuplicates();
     for (QString &file : configValues->romraider_definition_files)
         file = user_paths::importedPath(file, sourceBase, movedFrom);
     for (QString &file : configValues->calibration_files)
@@ -176,6 +190,11 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
     QXmlStreamReader reader(&file);
     bool canonicalDatalog = false;
     configValues->calibration_files.clear();
+    configValues->romraider_logger_definition_file.clear();
+    configValues->additional_logger_definition_files.clear();
+    configValues->subuds_logger_definition_files.clear();
+    configValues->subuds_poll_interval_ms = 10;
+    configValues->log_custom_tables_file.clear();
     configValues->romraider_definition_files.clear();
 
     if (reader.readNextStartElement())
@@ -411,6 +430,36 @@ FileActions::ConfigValuesStructure *FileActions::read_config_file(ConfigValuesSt
                             }
                             emit LOG_D("Use EcuFlash definitions: " + configValues->use_ecuflash_definitions, true, true);
                         }
+                        else if (reader.name().toUtf8() == "setting" &&
+                                 (reader.attributes().value("name").toUtf8() == "additional_logger_definition_files" ||
+                                  reader.attributes().value("name").toUtf8() == "subuds_logger_definition_files" ||
+                                  reader.attributes().value("name").toUtf8() == "subuds_poll_interval_ms"))
+                        {
+                            const auto key = reader.attributes().value("name").toString();
+                            auto *files = key == "additional_logger_definition_files" ? &configValues->additional_logger_definition_files
+                                        : key == "subuds_logger_definition_files" ? &configValues->subuds_logger_definition_files : nullptr;
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name().toUtf8() == "value")
+                                {
+                                    const QString data = reader.attributes().value("data").toString().trimmed();
+                                    if (files && !data.isEmpty() && !files->contains(data, user_paths::pathCase()))
+                                        files->append(data);
+                                    if (!files && data.toInt() >= 10 && data.toInt() <= 1000)
+                                        configValues->subuds_poll_interval_ms = data.toInt();
+                                }
+                                reader.skipCurrentElement();
+                            }
+                        }
+                        else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "log_custom_tables_file")
+                        {
+                            while (reader.readNextStartElement())
+                            {
+                                if (reader.name().toUtf8() == "value")
+                                    configValues->log_custom_tables_file = reader.attributes().value("data").toString().trimmed();
+                                reader.skipCurrentElement();
+                            }
+                        }
                         else if (reader.name().toUtf8() == "setting" && reader.attributes().value("name").toUtf8() == "logger_definition_file")
                         {
                             while(reader.readNextStartElement())
@@ -623,6 +672,32 @@ FileActions::ConfigValuesStructure *FileActions::save_config_file(FileActions::C
     stream.writeEndElement();
     stream.writeEndElement();
 
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "log_custom_tables_file");
+    stream.writeEmptyElement("value");
+    stream.writeAttribute("data", configValues->log_custom_tables_file);
+    stream.writeEndElement();
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "additional_logger_definition_files");
+    for (const QString &file : configValues->additional_logger_definition_files)
+    {
+        stream.writeEmptyElement("value");
+        stream.writeAttribute("data", file);
+    }
+    stream.writeEndElement();
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "subuds_logger_definition_files");
+    for (const QString &file : configValues->subuds_logger_definition_files)
+    {
+        stream.writeEmptyElement("value");
+        stream.writeAttribute("data", file);
+    }
+    stream.writeEndElement();
+    stream.writeStartElement("setting");
+    stream.writeAttribute("name", "subuds_poll_interval_ms");
+    stream.writeEmptyElement("value");
+    stream.writeAttribute("data", QString::number(configValues->subuds_poll_interval_ms));
+    stream.writeEndElement();
     stream.writeStartElement("setting");
     stream.writeAttribute("name", "logger_definition_file");
     stream.writeStartElement("value");
@@ -3164,7 +3239,7 @@ QString FileActions::parse_kernel_reply(QByteArray received, int frame_start)
 
 QString FileActions::parse_dtc_message(uint16_t dtc)
 {
-    QString ret = QString("P%1 - Unknown error code").arg((uint16_t)dtc,4,16,QLatin1Char('0'));
+    QString ret = ecu_dtc::sae(dtc) + " - Unknown error code";
 
     int dtc_category = dtc >> 14;
     if (dtc_category == 0x00)

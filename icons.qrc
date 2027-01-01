@@ -3,6 +3,7 @@
         <file>icons/application-exit.png</file>
         <file>icons/document-new.png</file>
         <file>icons/document-open.png</file>
+        <file>icons/open-log-file.png</file>
         <file>icons/document-save.png</file>
         <file>icons/document-save-as.png</file>
         <file>icons/edit-copy.png</file>

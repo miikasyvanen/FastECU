@@ -1,4 +1,7 @@
 #include "dtc_operations.h"
+#include "ecu_dtc.h"
+#include <QMessageBox>
+#include <QElapsedTimer>
 #include "serial_port_actions.h"
 
 DtcOperations::DtcOperations(SerialPortActions *serial, QWidget *parent)
@@ -75,11 +78,17 @@ int DtcOperations::select_operation()
     QObject *obj = QObject::sender();
     int result = STATUS_SUCCESS;
 
-    if (ui->protocolComboBox->currentText().startsWith("SSM"))
+    if (!obj || kill_process || !ui->protocolComboBox->isEnabled()) return STATUS_ERROR;
+    const auto protocol = ui->protocolComboBox->currentText();
+    if (protocol.startsWith("SSM"))
     {
-
+        emit LOG_E(tr("Use Logger for SSM diagnostics."),true,true);
+        return STATUS_ERROR;
     }
-    else if (ui->protocolComboBox->currentText().startsWith("iso9141"))
+    ui->protocolComboBox->setEnabled(false);
+    ui->readDtcButton->setEnabled(false);
+    ui->clearDtcButton->setEnabled(false);
+    if (protocol.startsWith("iso9141"))
     {
         serial->set_kline_startbyte(0x68);
         serial->set_kline_tester_id(0xF1);
@@ -123,6 +132,9 @@ int DtcOperations::select_operation()
     serial->set_add_iso14230_header(false);
     serial->reset_connection();
 
+    ui->protocolComboBox->setEnabled(true);
+    ui->readDtcButton->setEnabled(true);
+    ui->clearDtcButton->setEnabled(true);
     if (result)
         return result;
 
@@ -160,16 +172,16 @@ int DtcOperations::five_baud_init(QString protocol)
 
     if (serial->get_use_openport2_adapter())
     {
-        if ((uint8_t)received.at(5) == '8' && (uint8_t)received.at(7) == '8' && protocol == "iso9141")
+        if (received.size() >= 8 && (uint8_t)received.at(5) == '8' && (uint8_t)received.at(7) == '8' && protocol == "iso9141")
             five_baud_init_iso9141_ok = true;
-        if ((uint8_t)received.at(8) == '8' && (uint8_t)received.at(9) == 'f' && protocol == "iso14230")
+        if (received.size() >= 10 && (uint8_t)received.at(8) == '8' && (uint8_t)received.at(9) == 'f' && protocol == "iso14230")
             five_baud_init_iso14230_ok = true;
     }
     else
     {
-        if ((uint8_t)received.at(1) == 0x08 && (uint8_t)received.at(2) == 0x08)
+        if (received.size() >= 3 && (uint8_t)received.at(1) == 0x08 && (uint8_t)received.at(2) == 0x08)
             five_baud_init_iso9141_ok = true;
-        if ((uint8_t)received.at(2) == 0x8f)
+        if (received.size() >= 3 && (uint8_t)received.at(2) == 0x8f)
             five_baud_init_iso14230_ok = true;
         serial->set_kline_timings(SERIAL_P1_MAX, 25);
     }
@@ -227,7 +239,7 @@ int DtcOperations::fast_init()
         received = serial->read_serial_obd_data(serial_read_short_timeout);
     //emit LOG_I("Response: " + parse_message_to_hex(response), true, true);
 
-    if ((uint8_t)received.at(0) == 0x83 && (uint8_t)received.at(1) == 0xf1 && (uint8_t)received.at(2) == 0x10 && (uint8_t)received.at(3) == 0xc1 && (uint8_t)received.at(4) == 0xe9 && (uint8_t)received.at(5) == 0x8f)
+    if (received.size() >= 6 && (uint8_t)received.at(0) == 0x83 && (uint8_t)received.at(1) == 0xf1 && (uint8_t)received.at(2) == 0x10 && (uint8_t)received.at(3) == 0xc1 && (uint8_t)received.at(4) == 0xe9 && (uint8_t)received.at(5) == 0x8f)
         fast_init_ok = true;
 
     if (fast_init_ok)
@@ -274,11 +286,11 @@ int DtcOperations::iso15765_init()
     output.append((uint8_t)0x00);
     serial->write_serial_data_echo_check(output);
     received = serial->read_serial_data(serial_read_timeout);
-    if (received.length() > 4)
+    if (received.length() >= 10 && received.left(4)==QByteArray::fromHex("000007E8") && received.at(5)==0)
     {
         if (received.at(4) == 0x7f)
         {
-            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(3, received.length()-1)), true, true);
+            emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(4)), true, true);
             return STATUS_ERROR;
         }
         else if (received.at(4) != 0x41)
@@ -337,7 +349,8 @@ QByteArray DtcOperations::request_data(const uint8_t cmd, const uint8_t sub_cmd)
 
         if (!received.length())
             break;
-        else if (received.length() > cmd_index)
+        else if (received.length() <= cmd_index+1) return {};
+        else
         {
             if (received.at(cmd_index) == 0x7f)
             {
@@ -352,7 +365,7 @@ QByteArray DtcOperations::request_data(const uint8_t cmd, const uint8_t sub_cmd)
         }
         if (ui->protocolComboBox->currentText().startsWith("iso15765"))
         {
-            received.remove(0, cmd_index+3);
+            received.remove(0, cmd_index+2+(cmd==vehicle_info?1:0));
             response.append(received);
         }
         else
@@ -452,6 +465,7 @@ void DtcOperations::request_vehicle_info()
 
 QByteArray DtcOperations::request_dtc_list(uint8_t cmd)
 {
+    if (kill_process) return {};
     QByteArray output;
     QByteArray received;
     QByteArray response;
@@ -468,161 +482,69 @@ QByteArray DtcOperations::request_dtc_list(uint8_t cmd)
     }
     output.append(cmd);
     serial->write_serial_data_echo_check(output);
-    while (1)
+    const bool can=cmd_index==4;
+    QElapsedTimer clock;
+    clock.start();
+    bool pending=false;
+    while (!kill_process && clock.elapsed()<5000)
     {
-        if (serial->get_use_openport2_adapter())
-            received = serial->read_serial_data(serial_read_short_timeout);
-        else
-            received = serial->read_serial_obd_data(serial_read_short_timeout);
-
-        if (!received.length())
+        received=serial->get_use_openport2_adapter()?serial->read_serial_data(serial_read_short_timeout)
+                                                   :serial->read_serial_obd_data(serial_read_short_timeout);
+        if (received.isEmpty()) {
+            if (pending) continue;
             break;
-        if (received.length() > cmd_index)
-        {
-            if (received.at(cmd_index) == 0x7f)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(cmd_index, received.length()-1)), true, true);
-                break;
-            }
-            else if (received.at(cmd_index) != (cmd | 0x40))
-            {
-                emit LOG_E("Wrong response from ECU: " + parse_message_to_hex(received), true, true);
-                break;
-            }
         }
-        if (ui->protocolComboBox->currentText().startsWith("iso15765"))
-        {
-            received.remove(0, cmd_index+2);
-            response.append(received);
+        if (can && received.left(4)!=QByteArray::fromHex("000007E8")) continue;
+        if (received.size()<=cmd_index+(can?0:1)) return {};
+        const auto body=received.mid(cmd_index,received.size()-cmd_index-(can?0:1));
+        if (uint8_t(body[0])==0x7f) {
+            if (body.size()!=3 || uint8_t(body[1])!=cmd) return {};
+            if (uint8_t(body[2])==0x78) {pending=true;continue;}
+            emit LOG_E(FileActions::parse_nrc_message(body),true,true);
+            return {};
         }
-        else
-        {
-            received.remove(received.length()-1, 1);
-            if (received.length() < 7)
-                received.remove(0, received.length()-1);
-            else
-                received.remove(0, 4);
-            response.append(received);
-        }
+        if (uint8_t(body[0])!=cmd+0x40) continue;
+        if (cmd==clear_DTCs || can) return body;
+        if ((body.size()-1)%2) return {};
+        if (response.isEmpty()) response.append(body[0]);
+        response.append(body.mid(1));
+        pending=false;
     }
-
-    return response;
-
+    return pending?QByteArray():response;
 }
 
 int DtcOperations::read_dtc()
 {
-    QByteArray response;
-    QStringList dtc_list;
-    bool ok = false;
-
-    response = request_dtc_list(read_stored_DTCs);
-    if (!response.length())
-        return STATUS_ERROR;
-
-    emit LOG_I("Stored DTCs: " + parse_message_to_hex(response), true, true);
-
-    for (int i = 0; i < response.length(); i+=2)
-    {
-        uint16_t dtc = ((uint8_t)response.at(i) << 8) + (uint8_t)response.at(i+1);
-        if (dtc != 0)
-        {
-            dtc_list.append(QString("%1").arg(dtc,4,16,QLatin1Char('0')).toUpper());
-            //emit LOG_I("DTC: " + FileActions::parse_dtc_message(dtc), true, true);
+    ecu_dtc::Records rows;
+    const bool can=ui->protocolComboBox->currentText().startsWith("iso15765");
+    for (const auto sid : {read_stored_DTCs,read_pending_DTCs}) {
+        const auto body=request_dtc_list(sid);
+        if (body.isEmpty() || !ecu_dtc::obd({body.begin(),body.end()},sid,can,false,rows)) {
+            emit LOG_E(tr("DTC read failed or malformed response."),true,true);
+            return STATUS_ERROR;
         }
     }
-    sort(dtc_list.begin(), dtc_list.end(), less<QString>());
-    for (int i = 0; i < dtc_list.length(); i++)
-        emit LOG_I("DTC: " + FileActions::parse_dtc_message(dtc_list.at(i).toUInt(&ok, 16)), true, true);
-
-    delay(250);
-
-    response = request_dtc_list(read_pending_DTCs);
-    if (!response.length())
-        return STATUS_ERROR;
-
-    emit LOG_I("Pending DTCs: " + parse_message_to_hex(response), true, true);
-
-    dtc_list.clear();
-    for (int i = 0; i < response.length(); i+=2)
-    {
-        uint16_t dtc = ((uint8_t)response.at(i) << 8) + (uint8_t)response.at(i+1);
-        if (dtc != 0)
-        {
-            dtc_list.append(QString("%1").arg(dtc,4,16,QLatin1Char('0')).toUpper());
-            //emit LOG_I("DTC: " + FileActions::parse_dtc_message(dtc), true, true);
-        }
-    }
-    sort(dtc_list.begin(), dtc_list.end(), less<QString>());
-    for (int i = 0; i < dtc_list.length(); i++)
-    {
-            emit LOG_I("DTC: " + FileActions::parse_dtc_message(dtc_list.at(i).toUInt(&ok, 16)), true, true);
-    }
-
-    delay(250);
-
-    emit LOG_I("Diagnostic trouble codes succesfully read!", true, true);
-
+    if (rows.isEmpty()) emit LOG_I(tr("No DTC"),true,true);
+    for (const auto &row:rows)
+        emit LOG_I(row.detail()+" "+FileActions::parse_dtc_message(row.raw),true,true);
     return STATUS_SUCCESS;
 }
 
 int DtcOperations::clear_dtc()
 {
-    QByteArray output;
-    QByteArray received;
-    uint8_t cmd_index = 3;
-    bool clear_dtc_ok = false;
-
-    result = read_dtc();
-    if (result)
+    if (QMessageBox::warning(this,tr("Clear DTC"),
+        tr("Clear engine ECU emissions codes? Freeze frames, readiness and other learned data may be lost. "
+           "Continue only when stationary with engine off."),QMessageBox::Yes|QMessageBox::Cancel,
+           QMessageBox::Cancel)!=QMessageBox::Yes || kill_process) return STATUS_ERROR;
+    if (read_dtc()!=STATUS_SUCCESS || kill_process) return STATUS_ERROR;
+    const auto body=request_dtc_list(clear_DTCs);
+    if (!ecu_dtc::clearAck({body.begin(),body.end()},false)) {
+        emit LOG_E(tr("Clear not confirmed. Verify ECU state before retrying."),true,true);
         return STATUS_ERROR;
-
-    output.clear();
-    if (ui->protocolComboBox->currentText().startsWith("iso15765"))
-    {
-        cmd_index = 4;
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)0x00);
-        output.append((uint8_t)(source_id >> 8));
-        output.append((uint8_t)source_id);
     }
-    output.append((uint8_t)clear_DTCs);
-    serial->write_serial_data_echo_check(output);
-    while (1)
-    {
-        if (serial->get_use_openport2_adapter())
-            received = serial->read_serial_data(serial_read_short_timeout);
-        else
-            received = serial->read_serial_obd_data(serial_read_short_timeout);
+    emit LOG_I(tr("Clear acknowledged. Reading codes again."),true,true);
+    return read_dtc();
 
-        if (!received.length())
-            break;
-        if (received.length() > cmd_index)
-        {
-            if (received.at(cmd_index) == 0x7f)
-            {
-                emit LOG_E("Wrong response from ECU: " + FileActions::parse_nrc_message(received.mid(cmd_index, received.length()-1)), true, true);
-                break;
-            }
-            else if (received.at(cmd_index) != (clear_DTCs | 0x40))
-            {
-                emit LOG_E("Wrong response from ECU: " + parse_message_to_hex(received), true, true);
-                break;
-            }
-            else
-            {
-                clear_dtc_ok = true;
-                break;
-            }
-        }
-    }
-
-    if (!clear_dtc_ok)
-        return STATUS_ERROR;
-
-    emit LOG_I("Diagnostic trouble codes succesfully cleared!", true, true);
-
-    return STATUS_SUCCESS;
 }
 
 

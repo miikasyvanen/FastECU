@@ -153,6 +153,9 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
     configValues = fileActions->read_config_file(configValues);
     if (!configValues)
         exit(1);
+    // Expose the build version app-wide (QCoreApplication::applicationVersion)
+    // so components such as the ECU Logger debug log can identify the recording.
+    QCoreApplication::setApplicationVersion(configValues->software_version);
     appearance::setTablePalette(configValues->table_palette);
     appearance::applyTheme(configValues->theme);
 
@@ -441,34 +444,15 @@ MainWindow::MainWindow(QString peerAddress, QString peerPassword, QWidget *paren
 
     ui->toolBar->addSeparator();
 
-    QLabel *log_transport = new QLabel("Log:");
-    log_transport->setMargin(10);
-    ui->toolBar->addWidget(log_transport);
-
-    log_transport_list = new QComboBox();
-    log_transport_list->setFixedHeight(toolbar_item_size.height());
-    log_transport_list->setFixedWidth(90);
+    // Keep the logger transport independent from the flash transport.
+    log_transport_list = new QComboBox(this);
+    log_transport_list->hide();
     log_transport_list->setObjectName("log_transport_list");
-    ui->toolBar->addWidget(log_transport_list);
 
     flash_transports = create_flash_transports_list();
     log_transports = create_log_transports_list();
     connect(flash_transport_list, SIGNAL(currentIndexChanged(int)), this, SLOT(flash_transport_changed()));
     connect(log_transport_list, SIGNAL(currentIndexChanged(int)), this, SLOT(log_transport_changed()));
-
-    //ui->toolBar->addSeparator();
-
-    QLabel *log_select = new QLabel();
-    log_select->setMargin(5);
-    ui->toolBar->addWidget(log_select);
-
-    ecu_radio_button = new QRadioButton("ECU");
-    ecu_radio_button->setChecked(true);
-    ui->toolBar->addWidget(ecu_radio_button);
-    tcu_radio_button = new QRadioButton("TCU");
-    ui->toolBar->addWidget(tcu_radio_button);
-
-    ui->toolBar->addSeparator();
 
     QLabel *serial_port_select = new QLabel("Port:");
     serial_port_select->setMargin(10);
@@ -917,7 +901,7 @@ void MainWindow::log_transport_changed()
     if (logger_owns_transport() || terminal_active || terminal_requested) return;
     QScopedValueRollback<bool> changing(interface_operation_active, true);
     //emit LOG_D("Change log transport";
-    QComboBox *log_transport_list = ui->toolBar->findChild<QComboBox*>("log_transport_list");
+
 
     serial->set_is_can_connection(false);
     serial->set_is_iso15765_connection(false);
@@ -2305,8 +2289,6 @@ QString MainWindow::logger_acquire_blocker()
         logging_request_active || ecu_init_complete || can_listener_on || simulate_obd_on ||
         haltech_ic7_display_on || serial->responsive_j2534_wait_enabled())
         return tr("The adapter is busy. Disconnect the current owner before starting ECU Logger. No connection was changed.");
-    if (tcu_radio_button->isChecked())
-        return tr("ECU Logger supports ECU only. Select ECU before connecting.");
     // The logger itself checks the local port and driver before configuring it.
     refresh_logger_source();
     return QString();
@@ -2314,13 +2296,17 @@ QString MainWindow::logger_acquire_blocker()
 
 void MainWindow::refresh_logger_source()
 {
-    if (!ecuLoggerWindow || logger_owns_transport()) return;
+    if (!ecuLoggerWindow) return;
+    ecuLoggerWindow->setLogTablesFile(configValues->log_custom_tables_file);
+    if (logger_owns_transport()) return;
     const int index = serial_port_list->currentIndex();
     const QString port = serial_ports.value(index);
     ecuLoggerWindow->setSource(configValues->romraider_logger_definition_file,
         configValues->flash_protocol_selected_log_transport,
         configValues->flash_protocol_selected_log_protocol, port,
-        configValues->datalog_files_directory, configValues->logger_file);
+        configValues->datalog_files_directory, configValues->logger_file,
+        configValues->subuds_logger_definition_files, configValues->subuds_poll_interval_ms,
+        configValues->additional_logger_definition_files);
 }
 
 EcuLoggerWindow *MainWindow::show_ecu_logger()
@@ -2329,7 +2315,11 @@ EcuLoggerWindow *MainWindow::show_ecu_logger()
     if (!ecuLoggerWindow)
     {
         ecuLoggerWindow = new EcuLoggerWindow(serial, this);
+        ecuLoggerWindow->bindTransport(log_transport_list);
+        ecuLoggerWindow->bindAdapters(serial_port_list, refresh_serial_port_list);
         ecuLoggerWindow->setAcquireGuard([this] { return logger_acquire_blocker(); });
+        // "Connect → Settings" opens the central Settings on the Logger page.
+        ecuLoggerWindow->setSettingsOpener([this] { show_preferences_window(SettingsPageLogger); });
         connect(ecuLoggerWindow, &EcuLoggerWindow::stateChanged, this, &MainWindow::sync_logger_state);
         connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_I, syslogger, &SystemLogger::log_messages);
         connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_W, syslogger, &SystemLogger::log_messages);
@@ -2352,8 +2342,6 @@ void MainWindow::sync_logger_state()
         refresh_serial_port_list->setEnabled(!owns);
         flash_transport_list->setEnabled(!owns);
         log_transport_list->setEnabled(!owns);
-        ecu_radio_button->setEnabled(!owns);
-        tcu_radio_button->setEnabled(!owns);
     }
     if (!ecuLoggerWindow) return;
     if (owns || changed)

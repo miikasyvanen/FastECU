@@ -133,6 +133,7 @@ bool J2534BridgeClient::Start()
     if (IsRunning())
         return true;
     Stop();
+    exitConfirmed_ = false;
     last_error_.clear();
     HANDLE child_stdin_read = nullptr, child_stdin_write = nullptr;
     HANDLE child_stdout_read = nullptr, child_stdout_write = nullptr, child_stderr = nullptr;
@@ -222,10 +223,12 @@ void J2534BridgeClient::Stop()
     // Closing stdin signals EOF, without a potentially blocked shutdown write.
     if (to_child_write_) { CloseHandle(to_child_write_); to_child_write_ = nullptr; }
     if (process_info_.hProcess) {
-        if (WaitForSingleObject(process_info_.hProcess, 1000) != WAIT_OBJECT_0) {
+        DWORD result = WaitForSingleObject(process_info_.hProcess, 1000);
+        if (result == WAIT_TIMEOUT) {
             TerminateProcess(process_info_.hProcess, 1);
-            WaitForSingleObject(process_info_.hProcess, 1000);
+            result = WaitForSingleObject(process_info_.hProcess, 1000);
         }
+        exitConfirmed_ = result == WAIT_OBJECT_0;
     }
     if (from_child_read_) { CloseHandle(from_child_read_); from_child_read_ = nullptr; }
     if (job_object_) { CloseHandle(job_object_); job_object_ = nullptr; }

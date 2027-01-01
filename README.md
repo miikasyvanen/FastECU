@@ -43,6 +43,24 @@ and package the helper alongside the 64-bit executable, use
 The MXE x86 C++ compiler is required for the helper; no x86 Qt SDK is needed.
 See [bridge setup, limitations and tests](serial_port/j2534_bridge/README.md).
 
+### Logger & Log Viewer
+
+Open **Ecu > Open logger (F3)** to plot live data and monitor gauges.
+With compatible SSM or OBD definitions, select the engine (ECU), transmission
+(TCU) or both. In dual mode FastECU polls each controller in turn within
+one cycle. Experimental SUBUDS logging supports the ECU only.
+
+Save channels and units as a logger scheme. Record to CSV while polling or
+use **Save full session** before closing the window to include samples
+collected before file recording started.
+
+**File > Open Log File** opens FastECU and compatible RomRaider and subaruEdit
+CSV logs without an adapter. Inspect samples, overlay up to 10 traces per
+plot or use grid templates to view air-fuel ratio by engine speed and load.
+
+See the [Logger and Log Viewer guide](tests/ecu_logger/README.md) for setup,
+supported formats and limitations.
+
 ### Reading and writing over OBD
 Read only where marked (the write is not implemented or not yet validated for those).
 

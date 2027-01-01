@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Alternative native Win64 build, using the MSYS2 UCRT64 environment.
-# Test-only helper; see ../README_PR04_05_UI_TEST.md. Not part of the PR.
+# MSYS2 UCRT64: build the standalone Qt 6 application and the x86 J2534 bridge.
+# Run once: pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,make,qt6-static,openssl} mingw-w64-i686-gcc
+# --deploy-only reuses a completed static build of this software version.
 set -uo pipefail
 # Store logs next to (not inside) the per-configuration build directory.
 DEPLOY="$(cd "$(dirname "$0")" && pwd)" || exit 1
@@ -18,264 +19,194 @@ printf 'Build log: %s\n' "$LOG"
     printf 'Started: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
     printf 'Arguments:'; printf ' %q' "$@"; printf '\n'
     [[ "${MSYSTEM:-}" == UCRT64 && "${MINGW_PREFIX:-}" == /ucrt64 ]] || { echo 'Run this script in MSYS2 UCRT64.' >&2; exit 1; }
-    QMAKE="$(command -v qmake6 || command -v qmake)"
-    DEPLOYQT="$(command -v windeployqt6 || command -v windeployqt)"
-    MAKE="$(command -v mingw32-make)"
-    [[ "$(g++ -dumpmachine)" == x86_64-w64-mingw32 ]] || { echo 'x64 compiler required.' >&2; exit 1; }
-    QT_VERSION="$("$QMAKE" -query QT_VERSION)"
-    [[ "$QT_VERSION" == 6.* ]] || { echo 'Qt 6 required.' >&2; exit 1; }
-    QT_PLUGINS="$(cygpath -u "$("$QMAKE" -query QT_INSTALL_PLUGINS)")"
-    # Resolve the actual DLL pair from the installed package, not a fixed ABI.
-    OPENSSL_PACKAGE=mingw-w64-ucrt-x86_64-openssl
-    OPENSSL_VERSION="$(pacman -Q "$OPENSSL_PACKAGE")"
-    OPENSSL_FILES="$(pacman -Qlq "$OPENSSL_PACKAGE")"
-    OPENSSL_DLLS=()
-    while IFS= read -r file; do
-        file="${file%$'\r'}"
-        case "$file" in
-            "$MINGW_PREFIX"/bin/libcrypto-*-x64.dll|"$MINGW_PREFIX"/bin/libssl-*-x64.dll)
-                [[ -f "$file" ]] || { echo "Missing package file: $file" >&2; exit 1; }
-                OPENSSL_DLLS+=("${file##*/}")
-                ;;
-        esac
-    done <<< "$OPENSSL_FILES"
-    [[ "${#OPENSSL_DLLS[@]}" == 2 ]] || {
-        echo "Expected one OpenSSL crypto/ssl DLL pair in $OPENSSL_PACKAGE." >&2
-        exit 1
-    }
-    crypto_dll= ssl_dll=
-    for dll in "${OPENSSL_DLLS[@]}"; do
-        case "$dll" in libcrypto-*) crypto_dll="$dll" ;; libssl-*) ssl_dll="$dll" ;; esac
-    done
-    [[ -n "$crypto_dll" && "$ssl_dll" == "libssl-${crypto_dll#libcrypto-}" ]] || {
-        echo 'OpenSSL DLL versions do not match.' >&2; exit 1;
-    }
-    echo "OpenSSL package: $OPENSSL_VERSION"
-    printf 'OpenSSL DLL: %s\n' "${OPENSSL_DLLS[@]}"
+    if (( $# > 1 )) || [[ $# == 1 && "$1" != --deploy-only ]]; then
+        echo 'Usage: build_win64_msys2.sh [--deploy-only]' >&2; exit 2
+    fi
 
-    # Reject unavailable versions in actual PE imports; never rename DLLs.
-    check_openssl_imports() {
-        local pe="$1" imports dll
-        imports="$(objdump -p "$pe" | awk '/DLL Name:/{sub(/\r$/, "", $3); print $3}')" || return 1
-        while IFS= read -r dll; do
-            case "${dll,,}" in
-                libcrypto*.dll|libssl*.dll)
-                    if [[ ! -f "$MINGW_PREFIX/bin/$dll" ]]; then
-                        echo "Missing OpenSSL import $dll required by $pe" >&2
-                        echo 'Use matching Qt/OpenSSL packages; rebuild the EXE if its ABI changed.' >&2
-                        return 1
-                    fi
-                    ;;
-            esac
-        done <<< "$imports"
-    }
-    OPENSSL_PLUGIN="$QT_PLUGINS/tls/qopensslbackend.dll"
-    [[ -f "$OPENSSL_PLUGIN" ]] || {
-        echo "Missing $OPENSSL_PLUGIN; check mingw-w64-ucrt-x86_64-qt6-base." >&2
-        exit 1
-    }
-    echo "Qt version: $QT_VERSION"
-    echo "Qt plugins: $QT_PLUGINS"
-    echo "Compiler: $(g++ -dumpmachine)"
     SRC="$(dirname "$DEPLOY")"
-    BUILD="$DEPLOY/build/win64-qt6-ucrt64-pr04-05"
-    DIST="$DEPLOY/dist/FastECU-PR04-05-win64-qt6"
+    # Same version and accepted format as deployment/release_assets.py.
+    VERSION="$(sed -nE 's/.*\bsoftware_version[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$SRC/file_actions.h")"
+    [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$ ]] || {
+        echo 'Expected one valid software_version in file_actions.h.' >&2; exit 1;
+    }
+    NAME="FastECU-$VERSION-win64-qt6"
+    BUILD="$DEPLOY/build/$NAME-ucrt64-static"
+    DIST="$DEPLOY/dist/$NAME"
     BRIDGE_SRC="$SRC/serial_port/j2534_bridge"
-    HOST="$BUILD/j2534_bridge/j2534_bridge_host.exe"
-    # R1-R5 used local profiles. Preserve them outside both cleanable
-    # directories before removing the old distribution or build tree.
-    LEGACY_RECORD="$DEPLOY/legacy-runtime-profile.txt"
-    has_legacy_data() {
-        local root="$1" dir
-        if [[ -e "$root/config/fastecu.cfg" || -L "$root/config/fastecu.cfg" ||
-              -e "$root/config/logger.cfg" || -L "$root/config/logger.cfg" ]]; then
-            return 0
-        fi
-        for dir in calibrations definitions datalogs syslogs kernels; do
-            if [[ -d "$root/$dir" || -L "$root/$dir" ]]; then
-                return 0
+    HELPER=j2534_bridge/j2534_bridge_host.exe
+    HOST="$BUILD/$HELPER"
+    echo "Target: $DIST"
+
+    if [[ "${1:-}" != --deploy-only ]]; then
+        QT_ROOT="$MINGW_PREFIX/qt6-static"
+        QMAKE="$QT_ROOT/bin/qmake6.exe"
+        QT_DATA="$QT_ROOT/share/qt6"
+        SPEC="$QT_DATA/mkspecs/win32-g++"
+        [[ -x "$QMAKE" && -f "$QT_ROOT/lib/libQt6Core.a" && -f "$MINGW_PREFIX/lib/libcrypto.a" ]] || {
+            echo 'Install static Qt and OpenSSL: pacman -S --needed mingw-w64-ucrt-x86_64-qt6-static mingw-w64-ucrt-x86_64-openssl' >&2
+            exit 1
+        }
+        QT_VERSION="$("$QMAKE" -query QT_VERSION)"
+        [[ "$QT_VERSION" == 6.* ]] || { echo 'Qt 6 required.' >&2; exit 1; }
+        echo "Static Qt: $QT_VERSION ($QMAKE)"
+        # MSYS2 keeps the static Qt mkspecs and host tools under share/qt6.
+        # Do not let a dynamic Qt installation supply specs or feature files.
+        for file in "$SPEC/qmake.conf" "$QT_DATA/mkspecs/qconfig.pri" "$QT_DATA/mkspecs/modules/qt_lib_core.pri"; do
+            [[ -f "$file" ]] || {
+                echo "Missing static Qt file: $file" >&2
+                echo 'Reinstall with: pacman -S mingw-w64-ucrt-x86_64-qt6-static' >&2
+                exit 1
+            }
+        done
+        unset QMAKESPEC QMAKEPATH QMAKEFEATURES XQMAKESPEC
+        export PATH="$QT_DATA/bin:$QT_ROOT/bin:$PATH"
+        MAKE="$(command -v mingw32-make)"
+        [[ "$(g++ -dumpmachine)" == x86_64-w64-mingw32 ]] || { echo 'x64 compiler required.' >&2; exit 1; }
+        X86_CXX=/mingw32/bin/i686-w64-mingw32-g++.exe
+        [[ -x "$X86_CXX" ]] || {
+            echo 'Install x86 helper compiler: pacman -S --needed mingw-w64-i686-gcc' >&2; exit 1;
+        }
+        [[ "$(PATH="/mingw32/bin:$PATH" "$X86_CXX" -dumpmachine)" == i686-w64-mingw32 ]] || { echo 'x86 compiler required.' >&2; exit 1; }
+
+        # Never clean the legacy runtime, or a build tree used as a portable profile.
+        for root in "$BUILD" "$BUILD/release" "$BUILD/debug"; do
+            for dir in config calibrations definitions datalogs syslogs kernels; do
+                if [[ -e "$root/$dir" || -L "$root/$dir" ]]; then
+                    echo "Move user data out of $root/$dir before rebuilding." >&2; exit 1
+                fi
+            done
+        done
+        rm -rf -- "$BUILD"
+        mkdir -p "$BUILD/j2534_bridge"
+        cd "$BUILD"
+        # Keep overrides local to this build, including when MSYS2 is relocated.
+        cat > qt.conf <<EOF
+[Paths]
+Prefix=$(cygpath -m "$QT_ROOT")
+Headers=include/qt6
+Libraries=lib
+Binaries=bin
+LibraryExecutables=share/qt6/bin
+Data=share/qt6
+ArchData=share/qt6
+Plugins=share/qt6/plugins
+HostData=share/qt6
+HostBinaries=share/qt6/bin
+HostLibraryExecutables=share/qt6/bin
+EOF
+        QT_CONF="$(cygpath -m "$BUILD/qt.conf")"
+        echo "[build] Configuring static FastECU x64 with $SPEC"
+        "$QMAKE" -query -qtconf "$QT_CONF" | grep -E '^QT_(HOST_DATA|HOST_BINS|INSTALL_(HEADERS|LIBS|ARCHDATA)):'
+        # Static qmake imports every image format by default. MSYS2 can ship
+        # the TIFF/WebP plugins without their third-party static libraries.
+        image_formats="qgif qicns qico qjpeg qsvg qtga qwbmp"
+        skipped=()
+        optional_format() {
+            local plugin="$1" lib
+            shift
+            for lib in "$@"; do
+                if [[ ! -f "$MINGW_PREFIX/lib/lib$lib.a" ]]; then
+                    echo "[build] Skipping optional $plugin (missing lib$lib.a)"
+                    skipped+=("$plugin")
+                    return
+                fi
+            done
+            image_formats+=" $plugin"
+        }
+        optional_format qtiff tiff zstd lzma Lerc jbig jpeg deflate
+        optional_format qwebp webp webpdemux webpmux sharpyuv
+        echo "[build] Static image formats: $image_formats"
+        "$QMAKE" -qtconf "$QT_CONF" -spec "$(cygpath -m "$SPEC")" "$(cygpath -m "$SRC/FastECU.pro")" CONFIG+=release CONFIG-=debug_and_release \
+            "QTPLUGIN.imageformats=$image_formats" \
+            "INCLUDEPATH+=$(cygpath -m "$MINGW_PREFIX/include")" "LIBS+=-L$(cygpath -m "$MINGW_PREFIX/lib")" \
+            -after 'QMAKE_LFLAGS+=-static -s' 'LIBS+=-lws2_32 -lcrypt32 -ladvapi32 -lbcrypt -luser32'
+        [[ -s Makefile ]] || { echo 'qmake did not generate a Makefile.' >&2; exit 1; }
+        for plugin in "${skipped[@]}"; do
+            if grep -Fq "lib$plugin.a" Makefile; then
+                echo "qmake still links disabled image plugin $plugin. Check $BUILD/Makefile." >&2
+                exit 1
             fi
         done
-        return 1
+        echo '[build] Building static x86 J2534 helper'
+        PATH="/mingw32/bin:$PATH" "$X86_CXX" -std=c++17 -O2 -s -static -static-libgcc -static-libstdc++ \
+            "$(cygpath -m "$BRIDGE_SRC/host_main.cpp")" \
+            "$(cygpath -m "$BRIDGE_SRC/j2534_bridge_protocol.cpp")" \
+            -o "$(cygpath -m "$HOST")"
+        echo '[build] Building static FastECU x64'
+        # qmake merges and reorders LIBS. In static Qt 6.12 this puts
+        # graphite2/rpcrt4 before harfbuzz, bz2 before freetype and bcrypt
+        # before crypto. Group the final list so GNU ld rescans archives.
+        cat > static-link.mk <<'EOF'
+include Makefile
+ifeq ($(strip $(LIBS)),)
+$(error Expected qmake to generate a nonempty LIBS variable)
+endif
+override LIBS := -Wl,--start-group $(LIBS) -Wl,--end-group
+EOF
+        "$MAKE" -f static-link.mk -j"${JOBS:-6}"
+        touch "$BUILD/.build-complete"
+    fi
+
+    [[ -f "$BUILD/.build-complete" && -s "$HOST" ]] || {
+        echo 'No complete static build for this version. Run without --deploy-only.' >&2; exit 1;
     }
-    preserve_legacy_profile() {
-        local tree="$1" profile="$2" prefer="$3"
-        local backup original_root record_tmp saved_root
-        if ! has_legacy_data "$tree/$profile"; then
-            return 0
-        fi
-        mkdir -p "$DEPLOY/legacy-runtime-backups"
-        backup="$(mktemp -d "$DEPLOY/legacy-runtime-backups/profile-XXXXXXXX")"
-        original_root="$(cygpath -m "$tree/$profile")"
-        mv -- "$tree" "$backup/preserved"
-        echo "Preserved legacy profile: $backup/preserved/$profile"
-        # Keep data-only backups, but do not advertise them as settings sources.
-        if [[ ! -f "$backup/preserved/$profile/config/fastecu.cfg" ]]; then
-            return 0
-        fi
-        # Prefer the actually deployed runtime over a secondary build-tree
-        # profile. Never discard an already preserved profile or its files.
-        if [[ "$prefer" != yes && -f "$LEGACY_RECORD" ]]; then
-            return 0
-        fi
-        record_tmp="$(mktemp "$DEPLOY/.legacy-profile-XXXXXXXX")"
-        saved_root="$(cygpath -m "$backup/preserved/$profile")"
-        printf '%s\n%s\n' "$saved_root" "$original_root" > "$record_tmp"
-        mv -f -- "$record_tmp" "$LEGACY_RECORD"
-    }
-    preserve_legacy_runtime() {
-        preserve_legacy_profile "$DIST" runtime yes
-    }
-    preserve_legacy_build() {
-        if [[ -e "$BUILD/config/fastecu.cfg" ]]; then
-            preserve_legacy_profile "$BUILD" . no
-        elif [[ -e "$BUILD/release/config/fastecu.cfg" ]]; then
-            preserve_legacy_profile "$BUILD" release no
-        elif [[ -e "$BUILD/debug/config/fastecu.cfg" ]]; then
-            preserve_legacy_profile "$BUILD" debug no
-        elif has_legacy_data "$BUILD"; then
-            preserve_legacy_profile "$BUILD" . no
-        elif has_legacy_data "$BUILD/release"; then
-            preserve_legacy_profile "$BUILD" release no
-        elif has_legacy_data "$BUILD/debug"; then
-            preserve_legacy_profile "$BUILD" debug no
-        fi
-    }
-    # Default: clean rebuild. --deploy-only: reuse a successfully built EXE.
-    [[ "$#" -le 1 ]] || { echo 'Usage: build_win64_msys2.sh [--deploy-only]' >&2; exit 2; }
-    case "${1:-}" in
-        '')
-            X86_CXX=/mingw32/bin/i686-w64-mingw32-g++.exe
-            [[ -x "$X86_CXX" ]] || {
-                echo 'Install x86 helper compiler: pacman -S --needed mingw-w64-i686-gcc' >&2; exit 1;
-            }
-            [[ "$(PATH="/mingw32/bin:$PATH" "$X86_CXX" -dumpmachine)" == i686-w64-mingw32 ]] || { echo 'x86 compiler required.' >&2; exit 1; }
-            preserve_legacy_runtime
-            preserve_legacy_build
-            rm -rf -- "$BUILD" "$DIST"
-            mkdir -p "$BUILD/j2534_bridge"
-            echo '[build] Building statically linked x86 J2534 helper (no Qt/OpenSSL)'
-            PATH="/mingw32/bin:$PATH" "$X86_CXX" -std=c++17 -O2 -static -static-libgcc -static-libstdc++ \
-                "$(cygpath -m "$BRIDGE_SRC/host_main.cpp")" \
-                "$(cygpath -m "$BRIDGE_SRC/j2534_bridge_protocol.cpp")" \
-                -o "$(cygpath -m "$HOST")"
-            cd "$BUILD"
-            echo '[build] Generating Makefile with qmake'
-            "$QMAKE" "$(cygpath -m "$SRC/FastECU.pro")" CONFIG+=release CONFIG-=debug_and_release CONFIG+=c++17 \
-                "INCLUDEPATH+=$(cygpath -m "$MINGW_PREFIX/include")" "LIBS+=-L$(cygpath -m "$MINGW_PREFIX/lib")"
-            [[ -f Makefile ]] || { echo 'Makefile was not generated by qmake.' >&2; exit 1; }
-            "$MAKE" -j"${JOBS:-6}"
-            ;;
-        --deploy-only)
-            [[ -d "$BUILD" ]] || { echo 'Build directory missing; run without --deploy-only.' >&2; exit 1; }
-            ;;
-        *) echo 'Usage: build_win64_msys2.sh [--deploy-only]' >&2; exit 2 ;;
-    esac
     mapfile -t EXES < <(find "$BUILD" -type f -iname FastECU.exe)
     [[ "${#EXES[@]}" == 1 ]] || { echo 'Expected exactly one FastECU.exe.' >&2; exit 1; }
-    objdump -f "${EXES[0]}" | grep -q 'file format pei-x86-64' || { echo 'Built EXE is not x64.' >&2; exit 1; }
-    [[ -f "$HOST" ]] || { echo 'Missing x86 helper; run a full build.' >&2; exit 1; }
-    objdump -f "$HOST" | grep -q 'file format pei-i386' || { echo 'J2534 helper is not x86.' >&2; exit 1; }
-    # Host is deliberately static: refuse accidental imports from either MinGW runtime.
     WIN_DIR="${WINDIR:-${windir:-${SystemRoot:-${SYSTEMROOT:-}}}}"
     [[ -n "$WIN_DIR" ]] || { echo 'Cannot resolve Windows directory.' >&2; exit 1; }
-    WOW64_DIR="$(cygpath -u "$WIN_DIR")/SysWOW64"
-    [[ -d "$WOW64_DIR" ]] || { echo 'Windows SysWOW64 directory missing.' >&2; exit 1; }
-    host_imports="$(objdump -p "$HOST" | awk '/DLL Name:/{sub(/\r$/, "", $3); print $3}')"
-    while IFS= read -r dll; do
-        [[ -n "$dll" ]] || continue
-        case "${dll,,}" in
-            api-ms-win-*|ext-ms-win-*) continue ;;
-        esac
-        if [[ ! -f "$WOW64_DIR/$dll" ]]; then
-            echo "Unexpected non-system x86 helper import: $dll" >&2; exit 1
+    WIN_DIR="$(cygpath -u "$WIN_DIR")"
+    check_binary() {
+        local exe="$1" format="$2" system="$3" imports dll
+        [[ -d "$system" ]] || { echo "Missing Windows system directory: $system" >&2; return 1; }
+        objdump -f "$exe" | grep -F "file format $format" >/dev/null || {
+            echo "Expected $format executable: $exe" >&2; return 1;
+        }
+        imports="$(objdump -p "$exe" | awk '/DLL Name:/{sub(/\r$/, "", $3); print $3}')"
+        [[ -n "$imports" ]] || { echo "Cannot verify imports: $exe" >&2; return 1; }
+        while IFS= read -r dll; do
+            case "${dll,,}" in
+                api-ms-win-*|ext-ms-win-*) continue ;;
+                qt6*|libcrypto*|libssl*|libgcc*|libstdc++*|libwinpthread*) ;;
+                *) [[ ! -f "$system/$dll" ]] || continue ;;
+            esac
+            echo "Non-system dependency in $exe: $dll. A static build is required." >&2
+            return 1
+        done <<< "$imports"
+    }
+    check_binary "${EXES[0]}" pei-x86-64 "$WIN_DIR/System32"
+    check_binary "$HOST" pei-i386 "$WIN_DIR/SysWOW64"
+
+    # Stage first. Keep an existing distribution intact on build or copy failure.
+    mkdir -p "$DEPLOY/dist"
+    WORK="$(mktemp -d "$DEPLOY/dist/.$NAME-XXXXXXXX")"
+    STAGE="$WORK/new"
+    cleanup() {
+        local rc=$?
+        if [[ -d "$WORK/old" && ! -e "$DIST" ]]; then
+            mv -T -- "$WORK/old" "$DIST" || echo "Previous distribution retained at $WORK/old" >&2
         fi
-    done <<< "$host_imports"
-    echo '[deploy] Checking OpenSSL imports before staging'
-    check_openssl_imports "${EXES[0]}"
-    check_openssl_imports "$OPENSSL_PLUGIN"
-    check_openssl_imports "$MINGW_PREFIX/bin/Qt6Network.dll"
-    preserve_legacy_runtime
-    rm -rf -- "$DIST"
-    RUNTIME="$DIST/runtime"
-    mkdir -p "$RUNTIME"
-    cp "${EXES[0]}" "$RUNTIME/FastECU.exe"
-    # The runtime DLLs are collected below; avoid windeployqt's duplicate runtime step.
-    echo "[deploy] Starting windeployqt (timeout: ${DEPLOY_TIMEOUT:-180s})"
-    if timeout --kill-after=10s "${DEPLOY_TIMEOUT:-180s}" "$DEPLOYQT" \
-        --release --no-compiler-runtime --no-translations --force-openssl --no-system-dxc-compiler \
-        "$(cygpath -m "$RUNTIME/FastECU.exe")"; then
-        echo '[deploy] windeployqt completed successfully'
-    else
-        rc=$?
-        echo "[deploy] windeployqt failed (exit=$rc); distribution is incomplete." >&2
-        if [[ "$rc" == 124 || "$rc" == 137 ]]; then
-            echo '[deploy] windeployqt exceeded its timeout or was killed.' >&2
-        fi
+        if [[ ! -d "$WORK/old" ]]; then rm -rf -- "$WORK"; fi
+        echo "Finished: exit=$rc, elapsed=${SECONDS}s"
         exit "$rc"
+    }
+    trap cleanup EXIT
+    mkdir -p "$STAGE/j2534_bridge"
+    cp -- "${EXES[0]}" "$STAGE/FastECU.exe"
+    cp -- "$HOST" "$STAGE/$HELPER"
+    cp -- "$SRC/LICENSE" "$STAGE/LICENSE"
+    (cd "$STAGE" && sha256sum FastECU.exe "$HELPER")
+
+    # Only replace a previous release layout. Leave user data in place.
+    if [[ -e "$DIST" || -L "$DIST" ]]; then
+        [[ -d "$DIST" && ! -L "$DIST" ]] || { echo "Unexpected output path: $DIST" >&2; exit 1; }
+        extra="$(cd "$DIST" && find . -mindepth 1 \
+            ! \( -type f \( -path ./FastECU.exe -o -path ./LICENSE -o -path "./$HELPER" \) \) \
+            ! \( -type d -path ./j2534_bridge \) -print -quit)"
+        [[ -z "$extra" ]] || { echo "Preserving unexpected file: $DIST/$extra. Move the old folder before deploying." >&2; exit 1; }
+        mv -T -- "$DIST" "$WORK/old"
     fi
-    echo '[deploy] Copying OpenSSL DLLs and TLS plugin'
-    # Qt may load OpenSSL at runtime, so PE import traversal alone is insufficient.
-    for dll in "${OPENSSL_DLLS[@]}"; do
-        cp -v -- "$MINGW_PREFIX/bin/$dll" "$RUNTIME/$dll"
-    done
-    mkdir -p "$RUNTIME/tls"
-    cp -v -- "$OPENSSL_PLUGIN" "$RUNTIME/tls/qopensslbackend.dll"
-    # Copy runtime DLLs from the same toolchain recursively, including OpenSSL.
-    # Windows-provided DLLs are deliberately not copied from the system directory.
-    echo '[deploy] Resolving runtime DLL imports'
-    pass=0
-    while :; do
-        pass=$((pass + 1))
-        echo "[deploy] Runtime DLL scan: pass $pass"
-        added=0
-        while IFS= read -r -d '' pe; do
-            imports="$(objdump -p "$pe" | awk '/DLL Name:/{sub(/\r$/, "", $3); print $3}')"
-            while IFS= read -r dll; do
-                [[ -n "$dll" ]] || continue
-                [[ ! -f "$RUNTIME/$dll" ]] || continue
-                if [[ -f "$MINGW_PREFIX/bin/$dll" ]]; then
-                    cp -v -- "$MINGW_PREFIX/bin/$dll" "$RUNTIME/$dll"
-                    added=1
-                fi
-            done <<< "$imports"
-        done < <(find "$RUNTIME" -type f \( -iname '*.exe' -o -iname '*.dll' \) -print0)
-        [[ "$added" == 1 ]] || break
-    done
-    echo '[deploy] Checking PE architecture'
-    while IFS= read -r -d '' pe; do
-        check_openssl_imports "$pe"
-        objdump -f "$pe" | grep -q 'file format pei-x86-64' || { echo "Not x64: $pe" >&2; exit 1; }
-    done < <(find "$RUNTIME" -type f \( -iname '*.exe' -o -iname '*.dll' \) -print0)
-    # Stage the x86 helper only AFTER the x64 DLL scan and PE checks. Keep its
-    # directory separate so Windows cannot resolve an x86 DLL in the x64 app.
-    mkdir -p "$RUNTIME/j2534_bridge"
-    cp -v "$HOST" "$RUNTIME/j2534_bridge/j2534_bridge_host.exe"
-    # Build the small native launcher even in --deploy-only mode. The actual
-    # Qt executable and all of its DLLs/plugins remain together in runtime/.
-    echo '[deploy] Building native x64 launcher'
-    (cd "$SRC" && windres -i fastecu.rc -o "$(cygpath -m "$BUILD/fastecu_launcher_res.o")" --include-dir=.)
-    g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -static-libgcc -static-libstdc++ -municode -mwindows \
-        "$(cygpath -m "$DEPLOY/fastecu_launcher.cpp")" "$(cygpath -m "$BUILD/fastecu_launcher_res.o")" \
-        -o "$(cygpath -m "$DIST/FastECU.exe")" -luser32
-    objdump -f "$DIST/FastECU.exe" | grep -q 'file format pei-x86-64' || { echo 'Launcher is not x64.' >&2; exit 1; }
-    SYSTEM64_DIR="$(cygpath -u "$WIN_DIR")/System32"
-    launcher_imports="$(objdump -p "$DIST/FastECU.exe" | awk '/DLL Name:/{sub(/\r$/, "", $3); print $3}')"
-    while IFS= read -r dll; do
-        [[ -n "$dll" ]] || continue
-        case "${dll,,}" in
-            api-ms-win-*|ext-ms-win-*) continue ;;
-        esac
-        [[ -f "$SYSTEM64_DIR/$dll" ]] || { echo "Unexpected non-system launcher import: $dll" >&2; exit 1; }
-    done <<< "$launcher_imports"
-    # User settings live in Documents/FastECU, independently of this build.
-    # Stock config/kernel resources are embedded in FastECU.exe. Only a pointer
-    # to an old, preserved profile is staged for first-launch migration.
-    if [[ -f "$LEGACY_RECORD" ]]; then
-        cp -- "$LEGACY_RECORD" "$RUNTIME/legacy-profile.txt"
-    fi
-    cp "$SRC/LICENSE" "$DIST/LICENSE"
-    sha256sum "$DIST/FastECU.exe" "$RUNTIME/FastECU.exe" "$RUNTIME/j2534_bridge/j2534_bridge_host.exe"
+    mv -T -- "$STAGE" "$DIST"
+    rm -rf -- "$WORK/old"
     echo "Built and staged: $DIST"
     echo 'Windows launch and actual ECU connection must still be tested.'
 

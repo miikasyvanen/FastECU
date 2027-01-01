@@ -40,7 +40,7 @@ struct OVERLAPPED { HANDLE hEvent=nullptr; HANDLE pipe=nullptr; void *buffer=nul
 #define PIPE_REJECT_REMOTE_CLIENTS 8
 #define WAIT_FAILED 0xffffffffu
 extern unsigned cancels,drains,liveEvents;
-extern bool failWait;
+extern bool failWait, failProcessWait, refuseTermination;
 inline DWORD GetCurrentProcessId(){return 123;}
 
 #define INVALID_HANDLE_VALUE reinterpret_cast<HANDLE>(-1)
@@ -114,6 +114,7 @@ inline BOOL CloseHandle(HANDLE h){
     if(h&&h!=INVALID_HANDLE_VALUE){if(h->event){assert(!h->pending);--liveEvents;delete h;}else h->closed=true;}return 1;
 }
 inline DWORD WaitForSingleObject(HANDLE h,DWORD ms){
+    if(h&&h->process&&failProcessWait)return WAIT_FAILED;
     if(!h||!h->event)return h&&h->process&&!h->closed?WAIT_TIMEOUT:WAIT_OBJECT_0;
     if(failWait)return WAIT_FAILED;
     if(h->signaled)return WAIT_OBJECT_0;
@@ -125,7 +126,7 @@ inline DWORD WaitForSingleObject(HANDLE h,DWORD ms){
     }
     ticks+=ms;return WAIT_TIMEOUT;
 }
-inline BOOL TerminateProcess(HANDLE h,unsigned){if(h)h->process=false;return 1;}
+inline BOOL TerminateProcess(HANDLE h,unsigned){if(refuseTermination)return 0;if(h)h->process=false;return 1;}
 inline DWORD GetLastError(){return lastError;}
 inline void SetLastError(DWORD e){lastError=e;}
 inline BOOL CreatePipe(HANDLE*,HANDLE*,SECURITY_ATTRIBUTES*,DWORD){return 0;}
@@ -178,7 +179,7 @@ TEST = r'''
 #undef main
 uint64_t ticks=0;DWORD lastError=0;HANDLE inputPipe=nullptr,outputPipe=nullptr;
 unsigned cancels=0,drains=0,liveEvents=0;
-bool failWait=false;
+bool failWait=false, failProcessWait=false, refuseTermination=false;
 FakeHandle namedServer,namedClient;
 bool namedOpen=false,wrongPeer=false,failClient=false;
 using namespace j2534_bridge;
@@ -261,7 +262,18 @@ int main(){
     PassThruReadMsgsRequest req{};check(ReadFrame(&reqPipe,header,&req,sizeof(req))&&req.channel_id==7&&req.timeout==50);
     n=2;check(client.PassThruReadMsgs(7,&msg,&n,50)!=STATUS_NOERROR&&n==0);
     n=1;check(client.PassThruReadMsgs(7,&msg,&n,50)==ERR_FAILED&&!client.IsRunning()&&n==0);
+    check(client.StopAndConfirm());
     check(!client.Start());
+    check(!client.StopAndConfirm()); // no stale success from the previous host
+    for(bool waitError:{false,true}){
+        FakeHandle host;host.process=true;
+        J2534BridgeClient blocked("helper","driver");
+        blocked.process_info_.hProcess=&host;blocked.running_=true;
+        failProcessWait=waitError;refuseTermination=!waitError;
+        check(!blocked.StopAndConfirm()&&host.process&&host.closed);
+        check(!blocked.StopAndConfirm()); // losing a handle is not proof of exit
+        failProcessWait=refuseTermination=false;
+    }
     std::cout<<count<<" offline bridge/PE/IPC assertions PASS (WinAPI doubles; not Windows ABI validation)\n";
 }
 '''

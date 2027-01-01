@@ -233,12 +233,8 @@ void MainWindow::ssm_can_init()
 {
     QByteArray output;
     QByteArray received;
-    uint32_t control_unit_addr = 0;
-
-    if (ecu_radio_button->isChecked())
-        control_unit_addr = 0x7E0;
-    else if (tcu_radio_button->isChecked())
-        control_unit_addr = 0x7E1;
+    // Legacy main-window SSM operations retain their default engine target.
+    const uint32_t control_unit_addr = 0x7E0;
 
     const uint8_t cu_addr_b3 = (uint8_t)((control_unit_addr >> 24) & 0xFF);
     const uint8_t cu_addr_b2 = (uint8_t)((control_unit_addr >> 16) & 0xFF);
@@ -598,16 +594,7 @@ QByteArray MainWindow::add_ssm_header(QByteArray output, bool dec_0x100)
     uint8_t length = output.length();
 
     output.insert(0, (uint8_t)0x80);
-    if (ecu_radio_button->isChecked())
-    {
-        emit LOG_D("Set target ID to ECU ", true, true);
-        output.insert(1, (uint8_t)0x10);
-    }
-    else
-    {
-        emit LOG_D("Set target ID to TCU", true, true);
-        output.insert(1, (uint8_t)0x18);
-    }
+    output.insert(1, (uint8_t)0x10);
     output.insert(2, (uint8_t)0xF0);
     output.insert(3, length);
     output.append(calculate_checksum(output, dec_0x100));

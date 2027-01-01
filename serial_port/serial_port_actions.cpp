@@ -1184,12 +1184,9 @@ void SerialPortActions::set_read_vbatt(bool value)
 
 bool SerialPortActions::reset_connection()
 {
-    bool r = true;
     if (isDirectConnection())
-        serial_direct->reset_connection();
-    else
-        r = remote_rpc([&] { return serial_remote->reset_connection(); });
-    return r;
+        return release_serial_port_checked();
+    return remote_rpc([&] { return serial_remote->reset_connection(); });
 }
 
 QByteArray SerialPortActions::read_serial_obd_data(uint16_t timeout)
@@ -1298,6 +1295,17 @@ bool SerialPortActions::release_serial_port_checked()
     const bool ok = serial_direct->release_serial_port_checked();
     set_comm_busy(false);
     return ok;
+}
+
+// Add a reply route without releasing the local channel or changing its main pair.
+bool SerialPortActions::add_iso15765_filter_checked(uint32_t tx, uint32_t rx)
+{
+    if (checked_operation_active || !isDirectConnection() || !is_serial_port_open()) return false;
+    QScopedValueRollback<bool> operating(checked_operation_active, true);
+    set_comm_busy(true);
+    const bool ok = serial_direct->add_iso15765_filter_checked(tx, rx);
+    set_comm_busy(false);
+    return ok && is_serial_port_open();
 }
 
 // Terminal uses its own full-frame log and no implicit battery poll.

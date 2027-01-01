@@ -1,0 +1,9 @@
+QT += core xml widgets
+CONFIG += console c++17
+CONFIG -= app_bundle
+TEMPLATE = app
+TARGET = settings_test
+INCLUDEPATH += fake ../..
+FORMS += ../../settings.ui
+HEADERS += ../../settings.h
+SOURCES += settings_test.cpp ../../settings.cpp

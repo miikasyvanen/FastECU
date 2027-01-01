@@ -84,8 +84,8 @@
          <property name="currentIndex">
           <number>0</number>
          </property>
-         <widget class="QWidget" name="ui_page"/>
-         <widget class="QWidget" name="dir_page">
+         <widget class="QWidget" name="appearance_page"/>
+         <widget class="QWidget" name="logger_page">
           <property name="enabled">
            <bool>true</bool>
           </property>
