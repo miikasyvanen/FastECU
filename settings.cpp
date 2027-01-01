@@ -506,6 +506,10 @@ QVBoxLayout *Settings::create_folders_page()
     connect(romraider_defs_enabled, SIGNAL(stateChanged(int)), this, SLOT(romraider_defs_enabled_checkbox(int)));
 
     romraider_definition_files_list = new QListWidget;
+    romraider_definition_files_list->setObjectName("romRaiderDefinitionFiles");
+    romraider_definition_files_list->setMaximumHeight(
+        3 * (romraider_definition_files_list->fontMetrics().height() + 4)
+        + 2 * romraider_definition_files_list->frameWidth());
 
     for (int i = 0; i < configValues->romraider_definition_files.length(); i++)
     {

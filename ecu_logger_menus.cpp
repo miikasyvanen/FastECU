@@ -56,7 +56,7 @@ void EcuLoggerWindow::createMenus()
         if(preferences_)preferences_->setValue("batchPolling",on);
     });
     connection->addSeparator();
-    connection->addAction(tr("Options..."),this,[this]{if(settingsOpener_)settingsOpener_();});
+    connection->addAction(tr("Settings"),this,[this]{if(settingsOpener_)settingsOpener_();});
     exitAction_=connection->addAction(tr("Exit"),this,&QWidget::close);
 
     auto *diagnostics=bar->addMenu(tr("Diagnostics"));

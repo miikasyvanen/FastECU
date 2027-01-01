@@ -3,6 +3,7 @@
 #include "ecu_logger_csv.h"
 #include <QDialog>
 #include <QFile>
+#include <functional>
 
 class EcuLogGrid;
 class LoggerGraph;
@@ -17,12 +18,14 @@ public:
     EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir,
                  const QString &tablesFile);
     static void openFile(const QString &directory,QWidget *parent,const QString &configDir,
-                         const QString &tablesFile);
+                         const QString &tablesFile,std::function<void()> openSettings);
     void browse();
     void load(const QString &path);
     // Re-read permanent graph options from the shared storage after the
     // central Settings dialog saved; per-window state is preserved.
     void reloadSettings();
+signals:
+    void settingsRequested();
 protected:
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;

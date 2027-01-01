@@ -527,11 +527,11 @@ int main(int argc,char **argv){
                 recent->actions().first()->trigger();
                 wait([&]{return table->item(map,0)->checkState()==Qt::Checked;});
                 assert(qobject_cast<QComboBox*>(table->cellWidget(map,2))->currentText()=="psi");
-                // "Options..." now opens the central Settings dialog; the logger
+                // "Settings" now opens the central Settings dialog; the logger
                 // window only receives the opener callback.
                 int openerCalls=0;
                 w.setSettingsOpener([&openerCalls]{++openerCalls;});
-                action(w,"Options...")->trigger();
+                action(w,"Settings")->trigger();
                 assert(openerCalls==1);
                 {
                     // The Settings dialog persists to the shared ecu_logger.ini;
@@ -677,7 +677,7 @@ int main(int argc,char **argv){
         graph.refreshSettings();
         assert(graph.findChild<QSpinBox*>("tracesPerPlot")->value()==2);
         assert(graph.findChild<QComboBox*>("channelSort")->currentIndex()==1);
-        assert(graph.findChild<QSpinBox*>("graphLabelSize")->value()==12);
+        assert(graph.findChild<QListWidget*>("graphChannels")->font().pointSize()==12);
         {
             QSettings editor(iniPath,QSettings::IniFormat);
             editor.setValue("graph/traces",4);
@@ -687,7 +687,7 @@ int main(int argc,char **argv){
         graph.refreshSettings();
         assert(graph.findChild<QSpinBox*>("tracesPerPlot")->value()==4);
         assert(graph.findChild<QComboBox*>("channelSort")->currentIndex()==2);
-        assert(graph.findChild<QSpinBox*>("graphLabelSize")->value()==20);
+        assert(graph.findChild<QListWidget*>("graphChannels")->font().pointSize()==20);
         const auto csv=cfgdir.filePath("viewer.csv");
         {QFile f(csv);assert(f.open(QIODevice::WriteOnly));
          f.write("Time (s),rpm\n0,100\n0.1,200\n");}
@@ -700,7 +700,24 @@ int main(int argc,char **argv){
             QSettings editor(iniPath,QSettings::IniFormat);
             editor.setValue("graph/traces",1);editor.sync();
         }
-        viewer.reloadSettings();
+        assert(!viewer.findChild<QSpinBox*>("graphLabelSize"));
+        bool requested=false;
+        QObject::connect(&viewer,&EcuLogViewer::settingsRequested,[&]{requested=true;viewer.reloadSettings();});
+        action(viewer,"Settings")->trigger();
+        assert(requested);
+        auto *samples=viewer.findChild<QTableView*>("logSamples");
+        assert(samples->model()->rowCount()==2);
+        action(viewer,"Open new log file")->trigger();
+        auto *chooser=viewer.findChild<QFileDialog*>();
+        assert(chooser);chooser->reject();
+        assert(samples->model()->rowCount()==2);
+        const auto second=cfgdir.filePath("second.csv");
+        {QFile f(second);assert(f.open(QIODevice::WriteOnly));f.write("Time (s),speed\n0,10\n1,20\n2,30\n");}
+        action(viewer,"Open new log file")->trigger();
+        auto *next=viewer.findChildren<QFileDialog*>().last();
+        next->fileSelected(second);next->reject();
+        wait([&]{return samples->model()->rowCount()==3;});
+        assert(samples->model()->headerData(1,Qt::Horizontal).toString()=="speed");
         assert(viewer.findChild<QSpinBox*>("tracesPerPlot")->value()==1);
         std::cout<<"PASS shared log_viewer.ini reload in open graphs and viewers\n";
     }

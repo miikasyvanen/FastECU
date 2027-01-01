@@ -56,8 +56,8 @@ check(re.search(r'if \(action == "open_logger"\)\s*\{\s*show_ecu_logger\(\);\s*r
 route = 'if (action == "open_log_file" || action == "ecu_open_log_file")'
 check(dispatch.index('if (terminal_active || terminal_requested)') < dispatch.index(route),
       'log file action respects main window guards')
-check(dispatch.split(route, 1)[1].split('}', 1)[0].split() ==
-      '{ EcuLogViewer::openFile(configValues->datalog_files_directory, this, configValues->config_files_directory, configValues->log_custom_tables_file); return;'.split(),
+check(dispatch.split(route, 1)[1].split('return;', 1)[0].split() ==
+      '{ EcuLogViewer::openFile(configValues->datalog_files_directory, this, configValues->config_files_directory, configValues->log_custom_tables_file, [this] { show_preferences_window(SettingsPageLogViewer); });'.split(),
       'direct offline route without logger startup')
 open_log = method(read('ecu_log_viewer.cpp'), 'void EcuLogViewer::openFile(')
 check(open_log.index('&QFileDialog::fileSelected') < open_log.index('new EcuLogViewer(') <
@@ -144,9 +144,9 @@ check('settings.setCurrentPage(page);' in prefs and 'void show_preferences_windo
 check('ecuLoggerWindow->applyStoredPreferences();' in prefs and
       'reloadSettings()' in prefs, 'open logger and viewers re-read the stores after saving')
 check('setSettingsOpener([this] { show_preferences_window(SettingsPageLogger); })' in show,
-      'logger Options route opens the central Settings on its Logger page')
+      'logger Settings route opens the central Settings on its Logger page')
 check('settingsOpener_' in method(read('ecu_logger_menus.cpp'), 'void EcuLoggerWindow::createMenus(') and
-      'tr("Options...")' in read('ecu_logger_menus.cpp'), 'Options item opens the opener without a private dialog')
+      'tr("Settings")' in read('ecu_logger_menus.cpp'), 'Settings item opens the opener without a private dialog')
 check('stream.writeAttribute("name", "log_custom_tables_file")' in actions and
       'reader.attributes().value("name").toUtf8() == "log_custom_tables_file"' in actions, 'template XML configuration round trip wiring')
 check('setLogTablesFile(configValues->log_custom_tables_file)' in method(main, 'void MainWindow::refresh_logger_source('),

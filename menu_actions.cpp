@@ -24,7 +24,7 @@ void MainWindow::menu_action_triggered(QString action)
     if (action == "open_log_file" || action == "ecu_open_log_file")
     {
         EcuLogViewer::openFile(configValues->datalog_files_directory, this, configValues->config_files_directory,
-                               configValues->log_custom_tables_file);
+                               configValues->log_custom_tables_file, [this] { show_preferences_window(SettingsPageLogViewer); });
         return;
     }
     if (action == "save_calibration")

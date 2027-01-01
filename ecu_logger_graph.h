@@ -37,7 +37,8 @@ private:
     QLineEdit *search_=nullptr;
     QLabel *summary_=nullptr;
     QComboBox *sort_=nullptr;
-    QSpinBox *groupSize_=nullptr,*labelSize_=nullptr;
+    QSpinBox *groupSize_=nullptr;
+    void applyLabelSize();
     QCheckBox *pause_=nullptr;
     QStringList names_,keys_;
     QVector<int> selected_,bandOffsets_;

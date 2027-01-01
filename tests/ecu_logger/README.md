@@ -141,7 +141,7 @@ polling speed. Batching is a FastECU request-batching option only: RomRaider's
 gate it, so definitions are read exactly as the toggle says. The option was
 renamed from "fastPoll" to "batchPolling"; a choice saved under the old key
 keeps working. SUBUDS keeps its batched 22 request by protocol design.
-Exit drains pending reads and releases the adapter. Connect > Options opens the
+Exit drains pending reads and releases the adapter. Connect > Settings opens the
 central Settings dialog on its Logger page (there is no separate Logger Options
 dialog); the page covers the logger font and point size, console size, gauge
 size and columns, minimum/maximum visibility, CSV name and time format, and the
@@ -152,12 +152,12 @@ ID) so a recording can be matched to the car. Open full size
 logger defaults to maximized. Disable it for the saved normal size, bounded by
 the current screen work area. Reset Data is on Dash.
 The bottom-right status area shows the rate of the data requests actually
-sent in Hz, alongside ms/cycle, the error count and the slow-cycle count.
+sent in Hz, alongside ms/cycle, the error count.
 Graph remembers checked IDs per logger profile across reconnects and
 restarts. If saved IDs no longer overlap, up to two channels appear by
 default. A deliberately empty selection stays empty. An explicitly opened scheme can override that choice. In the log
-viewer, use Label size (8–28 pt) to resize the parameter list, plot labels and readings; the same control is
-in Settings > Log Viewer. Label size, traces per plot and sorting are stored
+viewer, choose File > Settings to open Settings > Log Viewer. Label size
+(8–28 pt) controls the parameter list, plot labels and readings. Label size, traces per plot and sorting are stored
 in log_viewer.ini and apply to every open viewer after Settings saves.
 
 The Hz rate counts the data requests actually sent: one polling cycle may
@@ -265,7 +265,7 @@ The live Hz rate counts the data requests sent; the cycle duration measures
 complete polling cycles.
 
 The logger shares adapter selection with the main window. The Logger page of
-Settings (also via Connect > Options) controls the CSV filename ({time},
+Settings (also via Connect > Settings) controls the CSV filename ({time},
 {protocol}, {ecu}, {cal}) and optional local time of day with milliseconds.
 Session export is separate.
 
@@ -314,7 +314,8 @@ Choose File > Open Log File, Ecu > Open Log File, or the folder with a graph
 between Open logger and Read from ecu on the toolbar. All three open a CSV
 picker in the configured datalog directory without starting the ECU Logger
 or acquiring the adapter. Cancel leaves the workspace unchanged.
-F3 > Open log... also remains available. Pick a CSV or drop a
+In the viewer, choose File > Open new log file (Ctrl+O) to replace the log
+in the same window. Cancelling keeps the current log. You can also drop a
 local file into the viewer. Graph and Samples use the same parsed rows.
 subaruEdit SSM CSV files with a trailing comma on every line and a numeric
 `Time` column are read as elapsed milliseconds. The final separator does
@@ -420,7 +421,7 @@ ECU compatibility are not confirmed in this environment.
 ## Settings pages
 
 Settings is the single dialog for application, logger and viewer options.
-The Logger window has no private options dialog; Connect > Options opens this
+The Logger window has no private options dialog; Connect > Settings opens this
 dialog on the Logger page. Everything saves when the dialog closes.
 
 - Appearance: first/default page, with existing theme, table palette and toolbar settings.
@@ -489,7 +490,7 @@ For the native logger window test, build `tests/ecu_logger/live_test.pro`
 with Qt 5 and run `ecu_logger_live_test`. It substitutes an in-process adapter
 and uses private temporary profiles. It covers filtering, sorting, units,
 SUBUDS endpoint selection, retry, automatic recording and a 20,000-cycle
-snapshot with 98 channels, the Options route into the central Settings opener,
+snapshot with 98 channels, the Settings route into the central Settings opener,
 applying the shared `ecu_logger.ini` to an open window, the Debug log quick
 switch and reloading `log_viewer.ini` in open graphs and viewers.
 For the Settings dialog itself, build `tests/ecu_logger/settings_test.pro`

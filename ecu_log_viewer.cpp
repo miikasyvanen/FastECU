@@ -11,10 +11,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
-#include <QHBoxLayout>
+#include <QMenuBar>
 #include <QLabel>
 #include <QMimeData>
-#include <QPushButton>
 #include <QTableView>
 #include <QTabWidget>
 #include <QTimer>
@@ -61,14 +60,15 @@ EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QStrin
     setAttribute(Qt::WA_DeleteOnClose);
     setAcceptDrops(true);resize(1160,720);
     auto *layout=new QVBoxLayout(this);
-    auto *open=new QPushButton(tr("Open CSV..."),this);
-    connect(open,&QPushButton::clicked,this,&EcuLogViewer::browse);
-    auto *bar=new QHBoxLayout;
-    bar->addWidget(open);
+    auto *bar=new QMenuBar(this);
+    layout->setMenuBar(bar);
+    auto *file=bar->addMenu(tr("File"));
+    auto *open=file->addAction(tr("Open new log file"),this,&EcuLogViewer::browse);
+    open->setShortcut(QKeySequence::Open);
+    file->addAction(tr("Settings"),this,&EcuLogViewer::settingsRequested);
     status_=new QLabel(tr("Choose or drop a FastECU, RomRaider or subaruEdit SSM CSV file."),this);
     status_->setTextFormat(Qt::PlainText);status_->setWordWrap(true);
-    bar->addWidget(status_,1);
-    layout->addLayout(bar);
+    layout->addWidget(status_);
     auto *tabs=new QTabWidget(this);
     auto *profile=app_settings::logViewerSettings(this,configDir);
     graph_=new LoggerGraph(false,tabs,profile);
@@ -104,11 +104,12 @@ static QFileDialog *logFileDialog(const QString &directory,QWidget *parent)
     return dialog;
 }
 
-void EcuLogViewer::openFile(const QString &directory,QWidget *parent,const QString &configDir,const QString &tablesFile)
+void EcuLogViewer::openFile(const QString &directory,QWidget *parent,const QString &configDir,const QString &tablesFile,std::function<void()> openSettings)
 {
     auto *dialog=logFileDialog(directory,parent);
-    connect(dialog,&QFileDialog::fileSelected,parent,[parent,configDir,tablesFile](const QString &path){
+    connect(dialog,&QFileDialog::fileSelected,parent,[parent,configDir,tablesFile,openSettings](const QString &path){
         auto *viewer=new EcuLogViewer(QFileInfo(path).absolutePath(),parent,configDir,tablesFile);
+        connect(viewer,&EcuLogViewer::settingsRequested,parent,openSettings);
         viewer->show();
         viewer->load(path);
     });

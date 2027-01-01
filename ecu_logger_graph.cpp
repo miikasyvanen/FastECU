@@ -229,30 +229,7 @@ LoggerGraph::LoggerGraph(bool live,QWidget *parent,QSettings *profile):QWidget(p
     channels_->setObjectName("graphChannels");
     canvas_=new Canvas(this);
     canvas_->setObjectName("plotArea");
-    if(!live){
-        labelSize_=new QSpinBox(this);
-        labelSize_->setObjectName("graphLabelSize");
-        labelSize_->setRange(8,28);
-        labelSize_->setSuffix(tr(" pt"));
-        auto *label=new QLabel(tr("Label size"),this);
-        label->setBuddy(labelSize_);
-        tools->insertWidget(2,label);
-        tools->insertWidget(3,labelSize_);
-        const int standard=qMax(10,font().pointSize());
-        labelSize_->setValue(profile_?profile_->value("graph/labelSize",standard).toInt():standard);
-        const auto apply=[this](int points){
-            auto face=canvas_->font();
-            face.setPointSize(points);
-            canvas_->setFont(face);
-            channels_->setFont(face);
-            canvas_->relayout();
-        };
-        apply(labelSize_->value());
-        connect(labelSize_,QOverload<int>::of(&QSpinBox::valueChanged),this,[this,apply](int points){
-            apply(points);
-            if(profile_)profile_->setValue("graph/labelSize",points);
-        });
-    }
+    if(!live)applyLabelSize();
     if(live){
         layout->addWidget(canvas_,1);
         channels_->setMaximumHeight(96);
@@ -303,6 +280,17 @@ LoggerGraph::LoggerGraph(bool live,QWidget *parent,QSettings *profile):QWidget(p
 
 int LoggerGraph::groupSize() const {return groupSize_?groupSize_->value():1;}
 
+void LoggerGraph::applyLabelSize()
+{
+    const int standard=qMax(10,font().pointSize());
+    const int points=profile_?profile_->value("graph/labelSize",standard).toInt():standard;
+    auto face=canvas_->font();
+    face.setPointSize(qBound(8,points,28));
+    canvas_->setFont(face);
+    channels_->setFont(face);
+    canvas_->relayout();
+}
+
 void LoggerGraph::refreshSettings()
 {
     if(!profile_||!groupSize_)return;
@@ -311,7 +299,7 @@ void LoggerGraph::refreshSettings()
     if(traces!=groupSize_->value())groupSize_->setValue(traces);
     const int order=qBound(0,profile_->value("graph/sort",sort_->currentIndex()).toInt(),2);
     if(order!=sort_->currentIndex())sort_->setCurrentIndex(order);
-    if(labelSize_)labelSize_->setValue(profile_->value("graph/labelSize",labelSize_->value()).toInt());
+    applyLabelSize();
 }
 
 void LoggerGraph::filter()

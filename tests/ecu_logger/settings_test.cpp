@@ -39,9 +39,9 @@ static FileActions::ConfigValuesStructure makeConfig(const QString &root)
     cv.logger_file = root + "logger/test.xml";
     cv.ecuflash_definition_files_directory = "EF/";
     cv.romraider_logger_definition_file = "A1.xml";
-    cv.additional_logger_definition_files = {"A2.xml", "A3.xml"};
-    cv.subuds_logger_definition_files = {"S1.xml"};
-    cv.romraider_definition_files = {"R1.xml", "R2.xml"};
+    cv.additional_logger_definition_files = QStringList{"A2.xml", "A3.xml"};
+    cv.subuds_logger_definition_files = QStringList{"S1.xml"};
+    cv.romraider_definition_files = QStringList{"R1.xml", "R2.xml"};
     cv.use_romraider_definitions = "enabled";
     cv.use_ecuflash_definitions = "enabled";
     cv.primary_definition_base = "romraider";
@@ -114,6 +114,8 @@ int main(int argc, char **argv)
         viewer.sync();
     }
     Settings dlg(&cv1);
+    auto *defs=dlg.findChild<QListWidget *>("romRaiderDefinitionFiles");
+    assert(defs&&defs->count()==2&&defs->maximumHeight()<5*defs->fontMetrics().height());
     dlg.resize(960, 680);
     dlg.show();
     app.processEvents();
