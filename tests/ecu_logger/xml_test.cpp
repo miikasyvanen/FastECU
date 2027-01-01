@@ -165,12 +165,24 @@ int main(int argc,char **argv) {
               "</parameter></parameters></protocol></protocols></logger>");
         return loadDefinitions(fileName,"iso15765",definitions,error,unsupported,tcu);
     };
-    assert(acceptsRoute("<module id='tcu' tester='7A3' address='7AB'/>",true));
+    assert(!acceptsRoute("<module id='tcu' tester='7A3' address='7AB'/>",true));
+    assert(acceptsRoute("<module id='tcu' tester='7E1' address='7E9'/>",true));
     assert(definitions.first().tester==0x7e1&&definitions.first().ecu==0x7e9);
     assert(!acceptsRoute("<module id='tcu' tester='7A3' address='7E9'/>",true));
     assert(!acceptsRoute("<module id='tcu' tester='7E0' address='7E8'/>",true));
     assert(!acceptsRoute("<module id='ecu' tester='7E1' address='7E9'/>",false));
     assert(!acceptsRoute("<module id='ecu' tester='7DF' address='7E8'/>",false));
+    // A withdrawn static DID profile must never fall back to SSM memory reads.
+    write(R"xml(<logger><protocols><protocol id="SSM4" baud="500000">
+    <transports><transport id="iso15765"><module id="ecu" tester="7E0" address="7E8"/>
+    <module id="tcu" tester="7E1" address="7E9" romids="1122334455"/></transport></transports>
+    <parameters><parameter id="DF40C" target="3" name="RPM"><address length="2">0xF40C</address>
+    <conversions><conversion expr="x/4" storagetype="uint16"/></conversions></parameter>
+    </parameters></protocol></protocols></logger>)xml");
+    for(bool tcu:{false,true}){
+        assert(!loadDefinitions(fileName,"iso15765",definitions,error,unsupported,tcu));
+        assert(definitions.isEmpty()&&unsupported.contains("SSM4"));
+    }
     write("<logger><protocols>");assert(!loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
     write(R"xml(<config><logger><ecu id="92045C7007"><protocol id="SSM"><parameters><gauges><parameter id="J01"/></gauges><lower_panel><parameter id="E2"/></lower_panel></parameters><switches><switch id="S01"/></switches></protocol></ecu><ecu id="C000A04007"><protocol id="SSM"><parameters><gauges><parameter id="E99"/></gauges></parameters></protocol></ecu></logger></config>)xml");
     const auto ids=savedLoggerSelection(fileName,"92045C7007","SSM");

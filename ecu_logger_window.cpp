@@ -320,7 +320,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     for(const auto &file:additionalFiles)
         if(!file.isEmpty()&&!standard.contains(file,user_paths::pathCase()))standard.append(file);
     QStringList files=standard;
-    if(isCanTransport(transport))files.append(subudsFiles);
+    if(targets==1&&isCanTransport(transport))files.append(subudsFiles);
     files.removeDuplicates();
     QVector<QDateTime> modified;
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
@@ -376,7 +376,6 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
                 if(match==transmissions.end())continue;
                 collapse(*match);
                 d.dual=true;
-                d.tcuIds=match->tcuIds;
                 d.secondaryTester=match->tester;d.secondaryModule=match->ecu;
                 const int offset=d.parameters.size();
                 for(auto &p:d.parameters){p.id.prepend("ECU:");p.name.prepend("ECU: ");}
@@ -387,7 +386,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
                     d.parameters.append(p);
                 }
             }
-            if(d.id=="SSM4"||file==xml||(d.subuds?subudsFiles.contains(file):regular))definitions_.append(d);
+            if(file==xml||(d.subuds?subudsFiles.contains(file):regular))definitions_.append(d);
         }
         if(before==definitions_.size()&&error.isEmpty())
             errors.append(QFileInfo(file).fileName()+(regular?tr(": no OBD / SSM channels."):tr(": no SUBUDS channels.")));
@@ -399,8 +398,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         const auto last=preferences_->value("last/"+keyPart(transport_)).toString();
         for(const auto &d:definitions_){
             QString name=d.id;
-            if(d.id=="SSM4")name=tr("SSM4 / UDS 22 / %1").arg(QFileInfo(d.source).fileName());
-            else if(d.subuds)name=tr("SUBUDS / %1 / %2 / %3").arg(d.id,QString::number(d.tester,16).toUpper(),QFileInfo(d.source).fileName());
+            if(d.subuds)name=tr("SUBUDS / %1 / %2 / %3").arg(d.id,QString::number(d.tester,16).toUpper(),QFileInfo(d.source).fileName());
             else if(standard.size()>1){
                 const auto shortName=QFileInfo(d.source).fileName();
                 const bool duplicate=std::count_if(standard.cbegin(),standard.cend(),[&](const QString &file){
@@ -422,7 +420,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     populateParameters();
     if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
     if(targets!=1&&definitions_.isEmpty())
-        errors=QStringList{tr("No compatible TCU channels. Select an SSM, SSM4 or OBD XML with a TCU module in Settings > Logger.")};
+        errors=QStringList{tr("No compatible TCU channels. Select an SSM or OBD XML with a TCU module in Settings > Logger.")};
     else if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Logger. SUBUDS requires ISO15765 CAN."));
     setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters, then Connect to ECU."):errors.join(" | "));
 }
@@ -801,10 +799,10 @@ bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected,
        !loggerEndpoint(d->can,tcu,tx,requestRx_)){
         error=tr("Invalid logger target or address pair. Request blocked.");return false;
     }
-    expectedDidLow_=request.size()>=3&&request[0]==0x22&&(d->id=="SSM4"||(request.size()==3&&request[1]==0xf1))?request[2]:-1;
+    expectedDidLow_=request.size()==3&&request[0]==0x22&&request[1]==0xf1?request[2]:-1;
     const auto frame=d->can?canFrame(tx,request):ssmFrame(static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(tx),request);
     if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error. Use Connect to ECU to retry or Disconnect from ECU to release.");return false;}
-    rx_.clear();pending_=false;receivedPayload_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
+    rx_.clear();pending_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
     requestClock_.start();awaiting_=true;
     return true;
 }
@@ -842,7 +840,6 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
         if(rx_.size()>8192){awaiting_=false;error=tr("Invalid SSM frame stream.");return Reply::Fault;}
         ssmPayload(rx_,static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(d->tester),payload);
     }
-    if(!payload.empty())receivedPayload_=true;
     if(payload.size()>=3&&payload[0]==0x7f&&payload[1]==requestSid_){
         if(payload[2]==0x78){pending_=true;return Reply::Waiting;}
         if((requestSid_==9&&expectedPid_==2)||expectedDidLow_==0x90)response=payload;
@@ -875,7 +872,6 @@ Bytes EcuLoggerWindow::valueRequest(int row) const
     const auto *d=definition();
     if(!d||row<0||row>=d->parameters.size()||!available_[row])return {};
     const auto &p=d->parameters[row];
-    if(d->id=="SSM4")return {0x22,static_cast<uint8_t>(p.pid>>8),static_cast<uint8_t>(p.pid)};
     if(d->id=="OBD")return {1,static_cast<uint8_t>(p.pid)};
     if(p.byEcu.empty()&&p.masked.empty())return ssmRequest(p.addresses);
     const auto *found=addressFor(p,(d->dual&&p.tcu?tcuId_:ecuId_).toStdString());
@@ -904,13 +900,7 @@ int EcuLoggerWindow::convertValueAt(int row,int unit,const Bytes &response,doubl
     if(unit<0||unit>=p.conversions.size())return 0;
     const auto &c=p.conversions[unit];
     Bytes data;double raw=0;
-    if(d->id=="SSM4"){
-        if(response.size()!=std::size_t(3+c.type.width)||response[0]!=0x62||
-           response[1]!=(p.pid>>8)||response[2]!=(p.pid&255)){
-            error=tr("Invalid SSM4 DID or length.");return 0;
-        }
-        data.assign(response.begin()+3,response.end());
-    }else if(d->subuds)data=response;
+    if(d->subuds)data=response;
     else if(!valueBytes(response,d->id=="OBD",unsigned(qMax(0,p.pid)),c.type.width,data)){
         error=tr("Invalid length for %1.").arg(p.name);return 0;
     }
@@ -951,12 +941,11 @@ void EcuLoggerWindow::updateAvailability()
     rebuilding_=true;
     for(int i=0;i<available_.size();++i){
         const auto &p=d->parameters[i];
-        if(!available_[i]&&!(d->id=="SSM4"&&tcuAbsent_&&p.tcu))selected_[i]=0;
+        if(!available_[i])selected_[i]=0;
         parameters_->item(i,0)->setCheckState(selected_[i]?Qt::Checked:Qt::Unchecked);
         if(available_[i])parameters_->item(i,0)->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);
         else parameters_->item(i,0)->setFlags(Qt::NoItemFlags);
         const QString qualification=!available_[i]?tr("Not applicable to this ECU."):
-            d->id=="SSM4"?tr("SSM4 DID candidate. Support is checked by reading the DID."):
             (!p.masked.empty()||d->subuds)?tr("ROM ID mapping in XML."):
             (d->id=="SSM"&&p.ecuByte<0?(p.ecuIds.empty()?tr("XML candidate: no ECU-specific capability bit; verify the definition against the ECU."):tr("Exact ECU ID mapping in XML.")):tr("ECU reports support."));
         parameters_->item(i,1)->setToolTip(p.id+"\n"+p.description+"\n"+qualification);
@@ -984,7 +973,7 @@ bool EcuLoggerWindow::readVehicleInfo(QString &error)
 {
     const auto *d=definition();
     if(!d||!d->can)return true;
-    const bool engine=d->subuds||d->id=="SSM"||d->id=="SSM4";
+    const bool engine=d->subuds||d->id=="SSM";
     const bool alternate=engine&&!d->tcu&&(d->tester!=0x7e0||d->ecu!=0x7e8);
     if(alternate){
         if(!serial_->add_iso15765_filter_checked(0x7e0,0x7e8)){
@@ -1069,29 +1058,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
             const bool secondary=pass!=0;
             const bool tcu=d->tcu||secondary;
             const auto route=tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
-            if(d->id=="SSM4"){
-                // Only silence on the initial secondary probe permits ECU-only
-                // operation. A pending response, refusal or driver error is not silence.
-                if(secondary&&tcuAbsent_)continue;
-                Bytes reply;
-                const auto result=exchange({0x22,0xf1,0x82},0x62,0xf1,reply,error,route);
-                if(secondary&&result==Reply::Fault&&timedOut_&&!pending_&&!receivedPayload_&&autoReconnectAttempts_==0){
-                    tcuAbsent_=true;error.clear();
-                    logEvent(tr("TCU did not respond to F182. Continuing with ECU only."));
-                    continue;
-                }
-                if(result!=Reply::Positive)return false;
-                const auto id=subudsEcuId(reply);
-                if(id.empty()||reply.size()!=8){error=tr("Invalid SSM4 F182 response.");return false;}
-                if(secondary)tcuId_=QString::fromStdString(id);
-                else ecuId_=QString::fromStdString(id);
-                if(!tcu&&!readVehicleInfo(error))return false;
-                if(tcu&&std::find(d->tcuIds.begin(),d->tcuIds.end(),id)==d->tcuIds.end()){
-                    error=tr("No SSM4 definition for TCU ID %1.").arg(QString::fromStdString(id));return false;
-                }
-                for(int i=0;i<d->parameters.size();++i)
-                    if(d->parameters[i].tcu==tcu)available_[i]=true;
-            }else if(d->id=="OBD"){
+            if(d->id=="OBD"){
                 int maxPid=0;
                 for(const auto &p:d->parameters)if(p.tcu==tcu)maxPid=qMax(maxPid,p.pid);
                 for(int base=0;base<maxPid&&base<=224;base+=32){
@@ -1130,7 +1097,6 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         }
         if(d->dual){
             for(bool tcu:{false,true}){
-                if(tcu&&tcuAbsent_)continue;
                 int first=-1;bool selected=false;
                 for(int i=0;i<d->parameters.size();++i)if(available_[i]&&d->parameters[i].tcu==tcu){
                     if(first<0)first=i;
@@ -1254,7 +1220,6 @@ bool EcuLoggerWindow::connectEcu(){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
     beginConsoleSession();
-    tcuAbsent_=false;
     logEvent(tr("Connecting: %1").arg(d->id));
     autoReconnectAttempts_=0;reconnectPending_=false;reconnectTimer_.stop();reconnectStabilizing_=false;recordingBeforeFault_=false;
     reconnectEcuId_.clear();reconnectCalId_.clear();reconnectCvn_.clear();reconnectVin_.clear();
@@ -1263,7 +1228,7 @@ bool EcuLoggerWindow::connectEcu(){
     openAndInitialize(error);
     busy_=false;
     if(connected_){
-        int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&(d->id=="SSM"||d->id=="SSM4")&&d->parameters[i].ecuIds.empty()&&d->parameters[i].masked.empty()&&d->parameters[i].ecuByte<0)++candidates;
+        int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].masked.empty()&&d->parameters[i].ecuByte<0)++candidates;
         if(candidates)emit LOG_W(tr("ECU Logger: %1 generic XML candidates without an ECU capability bit; check definition compatibility.").arg(candidates),true,true);
         const QString info=tr("Connected | %1 | %2 applicable parameters (%3 XML-only) | %4 skipped definitions").arg(d->id).arg(available_.count(true)).arg(candidates).arg(d->skipped);
         identityLabel_->setText(identityText());
@@ -1548,7 +1513,7 @@ void EcuLoggerWindow::startPolling()
     singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=reqs_=0;statsCycleNs_=0;cycleStartErrors_=0;statsClock_.start();updateStats(false);
     logStart();
     startGraph();
-    cursor_=0;polling_=true;setStatus(tcuAbsent_?tr("Reading ECU only (TCU did not respond)"):tr("Reading data"));updateControls();
+    cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
     debugCycles_=0;debugStatsClock_.invalidate();
     debugLog("poll",tr("start: %1 channel(s) | batch polling: %2").arg(cycle_.size()).arg(batchPolling_?tr("on"):tr("off")));
     startAutoRecording();
@@ -1587,9 +1552,8 @@ void EcuLoggerWindow::pollOne()
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
-            const bool did=d->id=="SSM4";
-            // SSM4 appends two-byte DIDs after 22. SSM appends three-byte
-            // addresses after A8 00. Neither request may span controllers.
+            // Batch several SSM addresses into one A8 request only when the
+            // user enabled Batch Polling; otherwise read one address at a time.
             // This is request batching, not RomRaider's K-Line "fastpoll"
             // streaming mechanism, so the definition's fastpoll attribute does
             // not gate it.
@@ -1597,16 +1561,11 @@ void EcuLoggerWindow::pollOne()
                 for(int i=cursor_+1;i<wire_.size();++i){
                     if(d->parameters[wire_[i]].tcu!=d->parameters[row].tcu)break;
                     const auto next=valueRequest(wire_[i]);
-                    if(did){
-                        if(groupCount_>=6||next.size()!=3)break;
-                        request.insert(request.end(),next.begin()+1,next.end());++groupCount_;continue;
-                    }
                     if(next.size()<5||request.size()+next.size()-2>50)break;
                     request.insert(request.end(),next.begin()+2,next.end());++groupCount_;
                 }
             }
-            const int echo=did?request[1]:(obd?d->parameters[row].pid:-1);
-            if(beginExchange(request,did?0x62:(obd?0x41:0xe8),echo,error,route))++reqs_;else result=Reply::Fault;
+            if(beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error,route))++reqs_;else result=Reply::Fault;
         }
         waitStartNs_=cycleClock_.nsecsElapsed();
         txNs_+=waitStartNs_-requestStart;
@@ -1639,28 +1598,21 @@ void EcuLoggerWindow::pollOne()
     if(!d->subuds&&count>1&&result==Reply::Positive){
         std::size_t offset=1;
         for(int i=0;i<count;++i){
-            const auto &p=d->parameters[wire_[cursor_+i]];
-            if(d->id=="SSM4"){
-                const auto end=offset+2+p.conversions[0].type.width;
-                if(end>response.size()||response[offset]!=(p.pid>>8)||response[offset+1]!=(p.pid&255))break;
-                Bytes part{0x62};part.insert(part.end(),response.begin()+offset,response.begin()+end);
-                batch.push_back(part);offset=end;continue;
-            }
-            const auto width=p.addresses.size();
+            const auto width=d->parameters[wire_[cursor_+i]].addresses.size();
             if(offset+width>response.size())break;
             Bytes part{0xe8};
             part.insert(part.end(),response.begin()+offset,response.begin()+offset+width);
             batch.push_back(part);offset+=width;
         }
         if(batch.size()!=std::size_t(count)||offset!=response.size()){
-            error=tr("Invalid group length or DID order.");logCanProblem(error,response);
+            error=tr("Invalid SSM group length.");logCanProblem(error,response);
             result=Reply::Negative;
         }
     }
     if(!d->subuds&&count>1&&result==Reply::Negative&&polling_&&!stopRequested_){
         // Discard the whole batch. Retry at the same cursor exactly once in single mode.
         singleSsm_=true;busy_=false;++errors_;updateStats(false);
-        logEvent(tr("Grouped read failed. Retrying individual channels."));
+        logEvent(tr("Grouped SSM read failed. Retrying individual channels."));
         updateControls();pollTimer_->start(10);return;
     }
     // Only a matched, individual reply can identify a bad channel safely.
@@ -1781,7 +1733,7 @@ void EcuLoggerWindow::pollOne()
         return;
     }
     if(!polling_)setStatus(tr("Polling stopped."));
-    updateControls();if(polling_)pollTimer_->start((d->subuds||d->id=="SSM4")?subudsInterval_:10);
+    updateControls();if(polling_)pollTimer_->start(d->subuds?subudsInterval_:10);
 }
 void EcuLoggerWindow::toggleRecording()
 {

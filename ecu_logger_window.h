@@ -173,7 +173,6 @@ private:
     QCheckBox *autoRecord_,*ecuTarget_,*tcuTarget_;
     QHBoxLayout *targets_;
     QStringList subudsFiles_,additionalFiles_;
-    bool tcuAbsent_=false,receivedPayload_=false;
     QString preferred_,tcuId_,reconnectTcuId_;
     int loadedTargets_=0;
     QSettings *preferences_=nullptr;

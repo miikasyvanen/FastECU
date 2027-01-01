@@ -164,7 +164,7 @@ QVBoxLayout *Settings::create_logger_page(FileActions::ConfigValuesStructure *co
     logger_auto_write_check->setChecked(prefs.value("autoRecord", false).toBool());
     logger_batch_check = new QCheckBox(tr("Batch Polling"));
     logger_batch_check->setObjectName("loggerBatchPolling");
-    logger_batch_check->setToolTip(tr("Batch SSM addresses or up to six SSM4 DIDs per controller (default). "
+    logger_batch_check->setToolTip(tr("Batch several SSM addresses into one request (default). "
         "Disable to read one address per request, for example to compare SSM polling speed. "
         "SUBUDS reads its batched 22 request by protocol design and is not affected."));
     logger_batch_check->setChecked(app_settings::batchPolling(prefs));
@@ -216,7 +216,7 @@ QVBoxLayout *Settings::create_logger_page(FileActions::ConfigValuesStructure *co
     logger_definitions_layout->addLayout(loggerActions);
     logger_definitions_group->setLayout(logger_definitions_layout);
 
-    auto *subuds = new QGroupBox(tr("SUBUDS logger definitions / SSM4"));
+    auto *subuds = new QGroupBox(tr("SUBUDS logger definitions"));
     auto *layout = new QVBoxLayout(subuds);
     subuds_files = new QListWidget;
     subuds_files->setObjectName("subudsFiles");
