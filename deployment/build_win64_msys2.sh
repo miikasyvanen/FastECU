@@ -133,7 +133,17 @@ EOF
             "$(cygpath -m "$BRIDGE_SRC/j2534_bridge_protocol.cpp")" \
             -o "$(cygpath -m "$HOST")"
         echo '[build] Building static FastECU x64'
-        "$MAKE" -j"${JOBS:-6}"
+        # qmake merges and reorders LIBS. In static Qt 6.12 this puts
+        # graphite2/rpcrt4 before harfbuzz, bz2 before freetype and bcrypt
+        # before crypto. Group the final list so GNU ld rescans archives.
+        cat > static-link.mk <<'EOF'
+include Makefile
+ifeq ($(strip $(LIBS)),)
+$(error Expected qmake to generate a nonempty LIBS variable)
+endif
+override LIBS := -Wl,--start-group $(LIBS) -Wl,--end-group
+EOF
+        "$MAKE" -f static-link.mk -j"${JOBS:-6}"
         touch "$BUILD/.build-complete"
     fi
 
