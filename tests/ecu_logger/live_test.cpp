@@ -20,6 +20,7 @@
 #include <QDir>
 #include <QLineEdit>
 #include <QLabel>
+#include <QGridLayout>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
@@ -103,7 +104,25 @@ int main(int argc,char **argv){
         sort->setCurrentIndex(2);assert(table->visualRow(1)==1);
         button(w,"Select All")->click();
         assert(table->item(0,0)->checkState()&&table->item(1,0)->checkState());
+        assert(!table->cellWidget(0,2)&&table->item(0,2)->text()=="rpm");
+        assert(!(table->item(0,2)->flags()&Qt::ItemIsEditable));
+        auto *choices=qobject_cast<QComboBox*>(table->cellWidget(1,2));
+        assert(choices&&choices->count()==2);
+        auto firstGauge=[&]{
+            const auto cards=w.findChildren<QFrame*>("loggerGauge");
+            assert(cards.size()==2);
+            auto *grid=qobject_cast<QGridLayout*>(cards.first()->parentWidget()->layout());
+            assert(grid&&grid->itemAtPosition(0,0));
+            return grid->itemAtPosition(0,0)->widget()->findChild<QLabel*>()->text();
+        };
+        assert(firstGauge()=="Speed (rpm)");
+        sort->setCurrentIndex(1);assert(firstGauge()=="Pressure (kPa)");
+        choices->setCurrentText("psi");assert(firstGauge()=="Pressure (psi)");
+        sort->setCurrentIndex(0);assert(firstGauge()=="Speed (rpm)");
+        sort->setCurrentIndex(2);
         auto *filter=w.findChild<QLineEdit*>("parameterFilter");filter->setText("Spe");
+        sort->setCurrentIndex(1);assert(firstGauge()=="Pressure (psi)");
+        sort->setCurrentIndex(2);assert(firstGauge()=="Speed (rpm)");
         button(w,"Unselect All")->click();
         assert(!table->item(0,0)->checkState()&&table->item(1,0)->checkState());
         qobject_cast<QComboBox*>(table->cellWidget(1,2))->setCurrentText("psi");
@@ -596,7 +615,11 @@ int main(int argc,char **argv){
             }else{
                 assert(w.width()<800);
                 assert(recording->text()!=recording->toolTip()&&recording->text().endsWith(".csv"));
-                assert(recording->y()>ids->y()&&metrics->y()>recording->y());
+                // The wrap threshold depends on the platform font and style.
+                const bool stacked=recording->y()>ids->y()&&metrics->y()>recording->y();
+                const bool inlineRow=ids->geometry().right()<recording->x()
+                    &&recording->geometry().right()<metrics->x();
+                assert(stacked||inlineRow);
             }
         }
         const int before=adapter.reads;wait([&]{return adapter.reads>=before+4;});

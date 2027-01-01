@@ -50,8 +50,10 @@ algorithms, or vehicle protocol catalog have been changed by this update.
 ### Parameter selection and recording
 
 Select All and Unselect All affect only visible parameters matching the filter.
-Use XML order, Name A–Z or Name Z–A to sort the list without changing the
-request order. An explicitly empty selection stays empty. The logger saves
+Use XML order, Name A–Z or Name Z–A to sort the list and Dash cards together
+without changing the polling or CSV column order. Single units appear as
+plain text. A dropdown is available when there are multiple conversions.
+An explicitly empty selection stays empty. The logger saves
 parameter IDs and unit names by XML path, transport, protocol and endpoint
 in `ecu_logger.ini` next to `logger.cfg`. Changing the order of parameters
 or conversions in the same XML does not change the selection. Missing units

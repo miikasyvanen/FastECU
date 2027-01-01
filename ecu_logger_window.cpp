@@ -220,6 +220,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     connect(sort_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
         if(preferences_)preferences_->setValue("sort",index);
         sortParameters();
+        rebuildGauges();
     });
     parameters_=new QTableWidget(left);parameters_->setObjectName("loggerParameters");parameters_->setColumnCount(3);parameters_->setHorizontalHeaderLabels({tr("Select"),tr("Parameter"),tr("Units")});parameters_->verticalHeader()->hide();parameters_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);parameters_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);parameters_->horizontalHeader()->setSectionResizeMode(2,QHeaderView::ResizeToContents);parameters_->setEditTriggers(QAbstractItemView::NoEditTriggers);parameters_->setSelectionBehavior(QAbstractItemView::SelectRows);leftLayout->addWidget(parameters_);
     auto *tabs=new QTabWidget(split);tabs_=tabs;
@@ -618,6 +619,12 @@ void EcuLoggerWindow::populateParameters() {
             else check->setFlags(Qt::NoItemFlags);
             parameters_->setItem(i,0,check);
             auto *name=new QTableWidgetItem(p.name);name->setToolTip(p.id+"\n"+p.description);parameters_->setItem(i,1,name);
+            if(p.conversions.size()==1){
+                auto *unit=new QTableWidgetItem(p.conversions.front().units);
+                unit->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);
+                parameters_->setItem(i,2,unit);
+                continue;
+            }
             auto *unit=new QComboBox(parameters_);for(const auto &v:p.conversions)unit->addItem(v.units);parameters_->setCellWidget(i,2,unit);
             const auto unitKey=prefix+"units/"+keyPart(p.id);
             if(preferences_->contains(unitKey)){
@@ -640,7 +647,10 @@ void EcuLoggerWindow::rebuildGauges() {
     while(auto *item=gauges_->takeAt(0)){delete item->widget();delete item;}
     for(auto &s:samples_)s.current=s.minLabel=s.maxLabel=nullptr;
     const auto *d=definition();if(!d)return;int n=0;
-    for(int i=0;i<selected_.size();++i){
+    // Mirror visual order without changing polling indices or CSV columns.
+    // The search filter hides table rows only, not selected gauges.
+    for(int visual=0;visual<parameters_->rowCount();++visual){
+        const int i=parameters_->verticalHeader()->logicalIndex(visual);
         if(!selected_[i]||!available_[i])continue;
         auto *card=new QFrame;
         card->setObjectName("loggerGauge");
