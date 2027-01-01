@@ -789,12 +789,13 @@ void MainWindow::show_hex_editor(bool compare, bool rawCopy)
     if(compare)editor->openComparison();
 }
 
-void MainWindow::show_preferences_window()
+void MainWindow::show_preferences_window(int page)
 {
     const QString oldPalette=appearance::tablePaletteName(configValues->table_palette);
     const auto oldEcuFlashDir = configValues->ecuflash_definition_files_directory;
     const auto oldRomRaiderFiles = configValues->romraider_definition_files;
     Settings settings(configValues);
+    settings.setCurrentPage(page);
     settings.exec();
     refresh_logger_source();
     if (oldEcuFlashDir != configValues->ecuflash_definition_files_directory)
@@ -813,7 +814,10 @@ void MainWindow::show_preferences_window()
         }
         for(auto *editor:findChildren<HexEdit *>())editor->refreshTablePalette();
     }
-
+    // Logger and Log Viewer settings live in their own INI files; already
+    // open windows re-read them here (per-window state is preserved).
+    if (ecuLoggerWindow) ecuLoggerWindow->applyStoredPreferences();
+    for (auto *viewer : findChildren<EcuLogViewer *>()) viewer->reloadSettings();
 }
 
 void MainWindow::show_subaru_biu_window()

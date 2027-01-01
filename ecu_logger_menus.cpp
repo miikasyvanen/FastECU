@@ -1,4 +1,5 @@
 #include "ecu_logger_window.h"
+#include "app_settings.h"
 #include "ecu_logger_graph.h"
 #include "ecu_logger_partfiles.h"
 #include <QAction>
@@ -11,9 +12,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFontComboBox>
 #include <QFontDatabase>
-#include <QFormLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -57,7 +56,7 @@ void EcuLoggerWindow::createMenus()
         if(preferences_)preferences_->setValue("batchPolling",on);
     });
     connection->addSeparator();
-    connection->addAction(tr("Options..."),this,&EcuLoggerWindow::editOptions);
+    connection->addAction(tr("Options..."),this,[this]{if(settingsOpener_)settingsOpener_();});
     exitAction_=connection->addAction(tr("Exit"),this,&QWidget::close);
 
     auto *diagnostics=bar->addMenu(tr("Diagnostics"));
@@ -75,6 +74,17 @@ void EcuLoggerWindow::createMenus()
     autoWrite_->setCheckable(true);
     connect(autoWrite_,&QAction::toggled,autoRecord_,&QCheckBox::setChecked);
     connect(autoRecord_,&QCheckBox::toggled,autoWrite_,&QAction::setChecked);
+    // Quick switch sharing the central Debug Log setting (Settings → Logger).
+    debugLogAction_=logging->addAction(tr("Debug log"));
+    debugLogAction_->setCheckable(true);
+    debugLogAction_->setToolTip(tr("Write timing and events to fastecu_debug_*.log and full VIN replies "
+        "and recorded RAW samples to .log.trace in the datalog folder. The trace grows "
+        "until logging ends. Check free disk space and review identifiers before sharing."));
+    connect(debugLogAction_,&QAction::toggled,this,[this](bool on){
+        if(!preferences_)return;
+        preferences_->setValue("debugLog",on);
+        applyStoredPreferences();
+    });
 }
 
 void EcuLoggerWindow::updateMenus()
@@ -366,13 +376,14 @@ void EcuLoggerWindow::restoreOptions()
         const QSignalBlocker blockBatch(batchPollingAction_);
         // The option was renamed from "fastPoll" to "batchPolling"; honour an
         // existing saved choice under the old key so an update never resets it.
-        const bool batch=preferences_->contains("batchPolling")
-            ?preferences_->value("batchPolling").toBool()
-            :preferences_->value("fastPoll",true).toBool();
-        batchPollingAction_->setChecked(batch);
+        batchPollingAction_->setChecked(app_settings::batchPolling(*preferences_));
     }
     batchPolling_=batchPollingAction_->isChecked();
     debugLogEnabled_=preferences_->value("debugLog",false).toBool();
+    {
+        const QSignalBlocker blockDebug(debugLogAction_);
+        debugLogAction_->setChecked(debugLogEnabled_);
+    }
     auto font=QApplication::font();
     font.setFamily(preferences_->value("display/font",font.family()).toString());
     font.setPointSize(qBound(8,preferences_->value("display/size",font.pointSize()).toInt(),28));
@@ -386,55 +397,18 @@ void EcuLoggerWindow::restoreOptions()
     parameters_->verticalHeader()->setDefaultSectionSize(qMax(30,parameters_->fontMetrics().height()+12));
 }
 
-void EcuLoggerWindow::editOptions()
+// Apply settings written by the central Settings dialog or the quick switches
+// above. Values that need a safe moment (CSV time format, polling start) are
+// honoured by their users at that moment; the debug capture is the only part
+// that changes live, and an in-session start is reported explicitly.
+void EcuLoggerWindow::applyStoredPreferences()
 {
     if(!preferences_)return;
-    QDialog dialog(this);dialog.setWindowTitle(tr("Logger Options"));
-    auto *form=new QFormLayout(&dialog);
-    auto *full=new QCheckBox(tr("Open full size logger"),&dialog);
-    full->setChecked(preferences_->value("openFullSize",true).toBool());form->addRow(full);
-    auto *pattern=new QLineEdit(preferences_->value("csvPattern","fastecu_logger_{time}").toString(),&dialog);
-    pattern->setMaxLength(90);
-    form->addRow(tr("CSV name"),pattern);
-    form->addRow(new QLabel(tr("Tokens: {time}, {ecu}, {cal}, {protocol}. Timestamp is always included.")));
-    auto *absolute=new QCheckBox(tr("Absolute CSV time (HH:mm:ss.zzz)"),&dialog);
-    absolute->setChecked(absoluteTime_);absolute->setEnabled(!recording());form->addRow(absolute);
-    auto *debug=new QCheckBox(tr("Debug log"),&dialog);
-    debug->setChecked(debugLogEnabled_);
-    debug->setToolTip(tr("Write timing and events to fastecu_debug_*.log and full VIN replies "
-        "and recorded RAW samples to .log.trace in the datalog folder. The trace grows "
-        "until logging ends. Check free disk space and review identifiers before sharing."));
-    form->addRow(debug);
-    auto *family=new QFontComboBox(&dialog);family->setCurrentFont(font());
-    form->addRow(tr("Logger font"),family);
-    const auto spin=[&](const QString &label,const char *name,int low,int high,int current){
-        auto *field=new QSpinBox(&dialog);field->setObjectName(name);
-        field->setRange(low,high);field->setValue(current);form->addRow(label,field);return field;
-    };
-    auto *size=spin(tr("Font size (pt)"),"loggerSize",8,28,font().pointSize());
-    auto *value=spin(tr("Gauge value size (pt)"),"gaugeSize",10,72,gaugeSize_);
-    auto *columns=spin(tr("Gauge columns"),"gaugeColumns",1,8,gaugeColumns_);
-    auto *console=spin(tr("Console size (pt)"),"consoleSize",8,32,console_->font().pointSize());
-    auto *extrema=new QCheckBox(tr("Show minimum and maximum on gauges"),&dialog);
-    extrema->setChecked(showExtrema_);form->addRow(extrema);
-    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel|QDialogButtonBox::RestoreDefaults,&dialog);
-    form->addRow(buttons);
-    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
-    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    connect(buttons->button(QDialogButtonBox::RestoreDefaults),&QPushButton::clicked,&dialog,[=]{
-        full->setChecked(true);
-        pattern->setText("fastecu_logger_{time}");if(absolute->isEnabled())absolute->setChecked(false);
-        debug->setChecked(false);
-        family->setCurrentFont(QApplication::font());size->setValue(QApplication::font().pointSize());
-        value->setValue(24);columns->setValue(3);extrema->setChecked(true);
-        console->setValue(QFontDatabase::systemFont(QFontDatabase::FixedFont).pointSize());
-    });
-    if(dialog.exec()!=QDialog::Accepted)return;
-    preferences_->setValue("csvPattern",pattern->text());
-    preferences_->setValue("openFullSize",full->isChecked());
-    preferences_->setValue("absoluteTime",absolute->isChecked());
-    preferences_->setValue("debugLog",debug->isChecked());
-    debugLogEnabled_=debug->isChecked();
+    {
+        const QSignalBlocker block(autoRecord_);
+        autoRecord_->setChecked(preferences_->value("autoRecord",false).toBool());
+    }
+    restoreOptions();
     if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen())){
         openDebugLog();
         // Review R09: RAW capture starts now; an active session would only be
@@ -446,11 +420,5 @@ void EcuLoggerWindow::editOptions()
     // Review S03: unchecking must close a trace-only capture too (a failed
     // ring log closes itself and must not strand the trace).
     else if(!debugLogEnabled_&&(debugLog_.isOpen()||trace_.isOpen()))closeDebugLog();
-    preferences_->setValue("display/font",family->currentFont().family());
-    preferences_->setValue("display/size",size->value());
-    preferences_->setValue("display/value",value->value());
-    preferences_->setValue("display/console",console->value());
-    preferences_->setValue("display/columns",columns->value());
-    preferences_->setValue("display/extrema",extrema->isChecked());
-    restoreOptions();rebuildGauges();
+    rebuildGauges();
 }

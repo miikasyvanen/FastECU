@@ -12,6 +12,7 @@ class QTableView;
 class LogTable;
 
 class EcuLogViewer : public QDialog {
+    Q_OBJECT
 public:
     EcuLogViewer(const QString &directory,QWidget *parent,const QString &configDir,
                  const QString &tablesFile);
@@ -19,6 +20,9 @@ public:
                          const QString &tablesFile);
     void browse();
     void load(const QString &path);
+    // Re-read permanent graph options from the shared storage after the
+    // central Settings dialog saved; per-window state is preserved.
+    void reloadSettings();
 protected:
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;

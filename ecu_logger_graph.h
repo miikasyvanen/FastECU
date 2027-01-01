@@ -26,6 +26,9 @@ public:
                        const QMap<int,QPair<double,double>> &limits);
     const QVector<int> &checkedChannels() const { return selected_; }
     const ecu_logger::History &points() const { return data_; }
+    // Re-read the permanent graph options (label size, traces per plot,
+    // sorting) from the shared log_viewer.ini after the Settings dialog saved.
+    void refreshSettings();
 private:
     class Canvas;
     Canvas *canvas_;
@@ -34,7 +37,7 @@ private:
     QLineEdit *search_=nullptr;
     QLabel *summary_=nullptr;
     QComboBox *sort_=nullptr;
-    QSpinBox *groupSize_=nullptr;
+    QSpinBox *groupSize_=nullptr,*labelSize_=nullptr;
     QCheckBox *pause_=nullptr;
     QStringList names_,keys_;
     QVector<int> selected_,bandOffsets_;

@@ -76,21 +76,28 @@ check('if (warn_logger_busy()) return;' in method(actions, 'void MainWindow::sho
 
 settings = read('settings.cpp')
 constructor = method(settings, 'Settings::Settings(')
-files = method(settings, 'QVBoxLayout *Settings::create_files_config_page(')
+logger = method(settings, 'QVBoxLayout *Settings::create_logger_page(')
+viewer = method(settings, 'QVBoxLayout *Settings::create_log_viewer_page(')
 folders = method(settings, 'QVBoxLayout *Settings::create_folders_page(')
 nav = method(settings, 'void Settings::create_list_icons(')
 stack = ET.parse(root/'settings.ui').find(".//widget[@name='pages_widget']")
-check([p.get('name') for p in stack.findall('widget')] == ['ui_page', 'dir_page'], 'UI is first stacked page')
-check(stack.find("property[@name='currentIndex']/number").text == '0', 'designer default UI')
-check(re.findall(r'->setText\(tr\("(UI|Files|Folders)"\)\);', nav) == ['UI', 'Files', 'Folders'], 'sidebar order matches stack')
-check('ui->list_widget->setCurrentRow(0);' in constructor and constructor.index('create_list_icons();') < constructor.index('setCurrentRow(0);'), 'select UI on open')
-check('ui->pages_widget->addWidget(foldersPage)' in constructor, 'folders appended third')
-check('ui->dir_page->setLayout(create_files_config_page(configValues))' in constructor and 'ui->ui_page->setLayout(create_ui_config_page(configValues))' in constructor, 'correct page layouts')
+check([p.get('name') for p in stack.findall('widget')] == ['appearance_page', 'logger_page'], 'appearance is first stacked page')
+check(stack.find("property[@name='currentIndex']/number").text == '0', 'designer default page')
+check(re.findall(r'->setText\(tr\("([^"]+)"\)\);', nav) == ['Appearance', 'Logger', 'Log Viewer', 'Folders'], 'sidebar order matches stack')
+check(re.findall(r'SettingsPage(\w+) = (\d)', read('settings.h')) ==
+      [('Appearance', '0'), ('Logger', '1'), ('LogViewer', '2'), ('Folders', '3')], 'page enum matches sidebar')
+check('ui->list_widget->setCurrentRow(0);' in constructor and constructor.index('create_list_icons();') < constructor.index('setCurrentRow(0);'), 'select first page on open')
+check('ui->pages_widget->addWidget(logViewerPage)' in constructor and 'ui->pages_widget->addWidget(foldersPage)' in constructor, 'viewer and folders appended after the designed pages')
+check('ui->logger_page->setLayout(create_logger_page(configValues))' in constructor and 'ui->appearance_page->setLayout(create_appearance_page(configValues))' in constructor, 'correct page layouts')
 check('setCurrentIndex(ui->list_widget->row(current))' in method(settings, 'void Settings::change_page('), 'page selection wiring')
-for field in ('romraider_definitions_group', 'romraider_logger_file_group', 'ecuflash_def_dir_group'):
-    check('directory_layout->addWidget('+field+');' in files, 'external definition group '+field)
-check(not any(x in files for x in ['ecu_cal_dir_lineedit', 'log_files_dir_lineedit', 'calibration_files_directory', 'datalog_files_directory']), 'no internal path edits on Files')
-check(not any(x in folders for x in ['ecuflash_def_dir_lineedit', 'romraider_logger_file_lineedit', 'ecuflash_definition_files_directory', 'romraider_logger_definition_file']), 'no external definitions on Folders')
+check('setCurrentPage(int page)' in read('settings.h') and 'ui->list_widget->setCurrentRow(page);' in method(settings, 'void Settings::setCurrentPage('), 'direct page open for the logger route')
+check(not any(x in settings for x in ['create_files_config_page', '"Files"']), 'Files section removed')
+for field in ('logger_definitions_group', 'subuds', 'recording_group', 'display_group'):
+    check(field in logger, 'logger page group '+field)
+check(not any(x in logger for x in ['ecu_cal_dir_lineedit', 'log_files_dir_lineedit', 'calibration_files_directory', 'datalog_files_directory']), 'no internal path edits on Logger')
+check('romraider_definitions_group' in folders and 'ecuflash_def_dir_group' in folders, 'RomRaider and EcuFlash definitions moved to Folders')
+check(not any(x in folders for x in ['subuds_files', 'log_tables_path']), 'no logger or viewer settings on Folders')
+check(not any(x in viewer for x in ['ecu_cal_dir_lineedit', 'romraider_definition_files_list']), 'no folder or firmware definition edits on Log Viewer')
 check(re.findall(r'addFolder\(tr\("([^"]+)"\)', folders) == ['Profile root', 'Calibrations', 'Config', 'Definitions', 'Kernels', 'Datalogs', 'System logs', 'Portable settings'], 'one row per active internal location')
 check('if (configValues->portable_profile)\n        addFolder(tr("Portable settings")' in folders, 'portable settings conditional')
 check('value->setReadOnly(browse == nullptr);' in folders, 'only configured data directories editable')
@@ -114,13 +121,32 @@ check('configValues->ecuflash_definition_files_directory = ecuflash_def_dir_line
 check('configValues->romraider_logger_definition_file = logger_files->count() ? logger_files->item(0)->text()' in save,
       'first OBD / SSM XML retained for legacy users')
 check('QFileDialog::getOpenFileNames' in method(settings, 'void Settings::set_romraider_logger_file(') and
-      'logger_files->selectedItems()' in files, 'multiple OBD / SSM files can be added and removed')
+      'logger_files->selectedItems()' in logger, 'multiple OBD / SSM files can be added and removed')
 check('connect(this, &QDialog::finished, this, &Settings::save_config_file)' in constructor, 'save when settings closes')
 window = read('ecu_logger_window.cpp')
 cfg = ET.parse(root / 'config/fastecu.cfg')
 actions = read('file_actions.cpp')
 check(cfg.find(".//setting[@name='log_custom_tables_file']/value").get("data") == "", 'use Documents by default')
-check('configValues->log_custom_tables_file =' in save and 'log_tables_path' in files, 'template chooser and persistence')
+check('configValues->log_custom_tables_file =' in save and 'log_tables_path' in viewer, 'template chooser and persistence')
+check('save_logger_settings();' in save and 'save_log_viewer_settings();' in save,
+      'logger and viewer stores are saved with the dialog')
+logger_save = method(settings, 'void Settings::save_logger_settings(')
+check('app_settings::loggerIniFile(configValues->logger_file)' in logger_save and
+      all(f'setValue("{k}"' in logger_save for k in
+          ('openFullSize', 'autoConnect', 'autoRecord', 'batchPolling', 'csvPattern', 'absoluteTime', 'debugLog')),
+      'logger page writes the shared ecu_logger.ini')
+viewer_save = method(settings, 'void Settings::save_log_viewer_settings(')
+check('app_settings::logViewerSettings' in viewer_save and 'graph/labelSize' in viewer_save and
+      'graph/traces' in viewer_save and 'graph/sort' in viewer_save, 'viewer page writes the shared log_viewer.ini')
+prefs = method(read('menu_actions.cpp'), 'void MainWindow::show_preferences_window(')
+check('settings.setCurrentPage(page);' in prefs and 'void show_preferences_window(int page = 0)' in header,
+      'settings page parameter with the Edit menu default')
+check('ecuLoggerWindow->applyStoredPreferences();' in prefs and
+      'reloadSettings()' in prefs, 'open logger and viewers re-read the stores after saving')
+check('setSettingsOpener([this] { show_preferences_window(SettingsPageLogger); })' in show,
+      'logger Options route opens the central Settings on its Logger page')
+check('settingsOpener_' in method(read('ecu_logger_menus.cpp'), 'void EcuLoggerWindow::createMenus(') and
+      'tr("Options...")' in read('ecu_logger_menus.cpp'), 'Options item opens the opener without a private dialog')
 check('stream.writeAttribute("name", "log_custom_tables_file")' in actions and
       'reader.attributes().value("name").toUtf8() == "log_custom_tables_file"' in actions, 'template XML configuration round trip wiring')
 check('setLogTablesFile(configValues->log_custom_tables_file)' in method(main, 'void MainWindow::refresh_logger_source('),

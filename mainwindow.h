@@ -397,7 +397,7 @@ private:
     QString map_value_to_rom_value(const MapEditTarget &t, double map_value, bool *clamped = nullptr);
     QString get_rom_data_value(uint8_t map_rom_number, uint32_t map_data_address, uint16_t map_value_index, QString map_value_storagetype, QString map_value_endian, uint32_t interval = 1, uint32_t start_pos = 1);
     void set_rom_data_value(uint8_t map_rom_number, uint32_t map_data_address, uint16_t map_value_index, QString map_value_storagetype, QString map_value_endian, QString rom_value, uint32_t interval = 1, uint32_t start_pos = 1);
-    void show_preferences_window();
+    void show_preferences_window(int page = 0);
 
     void toggle_haltech_ic7_display();
     int test_haltech_ic7_display();

@@ -1,4 +1,7 @@
 #include "ecu_logger_window.h"
+#include "app_settings.h"
+#include "ecu_logger_graph.h"
+#include "ecu_log_viewer.h"
 #include "fake/serial_port_actions.h"
 #include "ecu_logger_csv.h"
 #include <QApplication>
@@ -505,12 +508,28 @@ int main(int argc,char **argv){
                 recent->actions().first()->trigger();
                 wait([&]{return table->item(map,0)->checkState()==Qt::Checked;});
                 assert(qobject_cast<QComboBox*>(table->cellWidget(map,2))->currentText()=="psi");
-                QTimer::singleShot(40,[]{
-                    auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(d);
-                    d->findChild<QSpinBox*>("consoleSize")->setValue(17);
-                    d->findChild<QSpinBox*>("gaugeColumns")->setValue(2);d->accept();
-                });
+                // "Options..." now opens the central Settings dialog; the logger
+                // window only receives the opener callback.
+                int openerCalls=0;
+                w.setSettingsOpener([&openerCalls]{++openerCalls;});
                 action(w,"Options...")->trigger();
+                assert(openerCalls==1);
+                {
+                    // The Settings dialog persists to the shared ecu_logger.ini;
+                    // applyStoredPreferences applies it to the open window.
+                    QSettings prefs(profile.filePath("ecu_logger.ini"),QSettings::IniFormat);
+                    prefs.setValue("display/console",17);
+                    prefs.setValue("display/columns",2);prefs.sync();
+                    w.applyStoredPreferences();
+                }
+                assert(w.findChild<QPlainTextEdit*>("loggerConsole")->font().pointSize()==17);
+                // Quick Debug log switch opens and closes the ring log in the
+                // datalog folder without leaving a stale capture behind.
+                action(w,"Debug log")->trigger();
+                assert(action(w,"Debug log")->isChecked());
+                assert(QDir(profile.path()).entryList({"fastecu_debug_*.log"}).size()==1);
+                action(w,"Debug log")->trigger();
+                assert(!action(w,"Debug log")->isChecked());
                 write->trigger();assert(w.findChild<QCheckBox*>("autoRecord")->isChecked());
                 autoconnect->trigger();
             }else{
@@ -618,6 +637,49 @@ int main(int argc,char **argv){
         csv=fresh.readAll();assert(csv.count('\n')==2&&csv.endsWith(",10\n"));
         std::cout<<"PASS logger console, calibration IDs, CVN, VIN, CAN warnings and CSV paths\n";
         std::cout<<"PASS isolated SUBUDS endpoints, 20000 x 98 snapshot, continued polling and session reset\n";
+    }
+    {
+        // Shared log_viewer.ini: the central Settings dialog writes it and open
+        // graphs apply the permanent options immediately; per-window state stays.
+        QTemporaryDir cfgdir;assert(cfgdir.isValid());
+        const auto iniPath=cfgdir.filePath("log_viewer.ini");
+        {
+            QSettings profile(iniPath,QSettings::IniFormat);
+            profile.setValue("graph/traces",2);
+            profile.setValue("graph/sort",1);
+            profile.setValue("graph/labelSize",12);profile.sync();
+        }
+        QSettings profile(iniPath,QSettings::IniFormat);
+        LoggerGraph graph(false,nullptr,&profile);
+        graph.refreshSettings();
+        assert(graph.findChild<QSpinBox*>("tracesPerPlot")->value()==2);
+        assert(graph.findChild<QComboBox*>("channelSort")->currentIndex()==1);
+        assert(graph.findChild<QSpinBox*>("graphLabelSize")->value()==12);
+        {
+            QSettings editor(iniPath,QSettings::IniFormat);
+            editor.setValue("graph/traces",4);
+            editor.setValue("graph/sort",2);
+            editor.setValue("graph/labelSize",20);editor.sync();
+        }
+        graph.refreshSettings();
+        assert(graph.findChild<QSpinBox*>("tracesPerPlot")->value()==4);
+        assert(graph.findChild<QComboBox*>("channelSort")->currentIndex()==2);
+        assert(graph.findChild<QSpinBox*>("graphLabelSize")->value()==20);
+        const auto csv=cfgdir.filePath("viewer.csv");
+        {QFile f(csv);assert(f.open(QIODevice::WriteOnly));
+         f.write("Time (s),rpm\n0,100\n0.1,200\n");}
+        EcuLogViewer viewer(cfgdir.path(),nullptr,cfgdir.path(),QString());
+        viewer.load(csv);
+        wait([&]{return viewer.findChild<QListWidget*>("graphChannels")->count()==1||
+                        viewer.findChild<QLabel*>()->text().startsWith("Invalid");});
+        assert(viewer.findChild<QListWidget*>("graphChannels")->count()==1);
+        {
+            QSettings editor(iniPath,QSettings::IniFormat);
+            editor.setValue("graph/traces",1);editor.sync();
+        }
+        viewer.reloadSettings();
+        assert(viewer.findChild<QSpinBox*>("tracesPerPlot")->value()==1);
+        std::cout<<"PASS shared log_viewer.ini reload in open graphs and viewers\n";
     }
     std::cout<<"PASS native logger UI, settings, auto recording, retry and full session CSV (mock adapter)\n";
 }

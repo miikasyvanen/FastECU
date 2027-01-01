@@ -6,9 +6,9 @@ algorithms, or vehicle protocol catalog have been changed by this update.
 
 ## Use
 
-1. In Settings > Files > OBD / SSM Logger Files, use Add XML to select one or
-   more RomRaider XML files. Remove unlinks the selected files. Make first
-   selects the legacy file stored in `logger_definition_file`. The remaining
+1. In Settings > Logger > OBD / SSM logger definitions, use Add XML to select
+   one or more RomRaider XML files. Remove unlinks the selected files. Make
+   first selects the legacy file stored in `logger_definition_file`. The remaining
    paths are stored in `additional_logger_definition_files`. Existing single-file
    configurations work unchanged.
 2. Select the local adapter, ECU target and logging transport in the main window.
@@ -139,9 +139,11 @@ polling speed. Batching is a FastECU request-batching option only: RomRaider's
 gate it, so definitions are read exactly as the toggle says. The option was
 renamed from "fastPoll" to "batchPolling"; a choice saved under the old key
 keeps working. SUBUDS keeps its batched 22 request by protocol design.
-Exit drains pending reads and releases the adapter. Options controls the logger
-font and point size, console size, gauge size and columns, and minimum/maximum
-visibility. Debug log is off by default; when enabled it writes events, CSV
+Exit drains pending reads and releases the adapter. Connect > Options opens the
+central Settings dialog on its Logger page (there is no separate Logger Options
+dialog); the page covers the logger font and point size, console size, gauge
+size and columns, minimum/maximum visibility, CSV name and time format, and the
+debug log. Debug log is off by default; when enabled it writes events, CSV
 operations and 10-second cycle statistics to fastecu_debug_*.log in the datalog
 folder for later analysis. The debug log keeps the vehicle identity (VIN, ECU/CAL
 ID) so a recording can be matched to the car. Open full size
@@ -152,8 +154,9 @@ sent in Hz, alongside ms/cycle, the error count and the slow-cycle count.
 Graph remembers checked IDs per logger profile across reconnects and
 restarts. If saved IDs no longer overlap, up to two channels appear by
 default. A deliberately empty selection stays empty. An explicitly opened scheme can override that choice. In the log
-viewer, use Label size (8–28 pt) to resize the parameter list, plot labels and readings. The
-setting is stored in log_viewer.ini.
+viewer, use Label size (8–28 pt) to resize the parameter list, plot labels and readings; the same control is
+in Settings > Log Viewer. Label size, traces per plot and sorting are stored
+in log_viewer.ini and apply to every open viewer after Settings saves.
 
 The Hz rate counts the data requests actually sent: one polling cycle may
 issue several, or batch several addresses into one. The ms/cycle field is the
@@ -233,8 +236,9 @@ The logger uses its own gauges, conversion definitions and polling interval.
 
 ## SUBUDS telemetry (experimental)
 
-In Settings > Files > SUBUDS Logger, use Add XML to register one or more
-RomRaider definitions. Remove only unlinks the selected path. Keep the primary
+In Settings > Logger > SUBUDS logger definitions, use Add XML to register one
+or more RomRaider definitions. Remove only unlinks the selected path. Keep the
+primary
 logger file for SSM/OBD. FastECU saves the additional paths as repeated
 `value` elements in `subuds_logger_definition_files`. The delay after a batch
 reply is `subuds_poll_interval_ms` (10–1000 ms, default 10). Actual sample
@@ -258,9 +262,10 @@ still requires Retry. SSM groups up to 16 addresses per A8 request.
 The live Hz rate counts the data requests sent; the cycle duration measures
 complete polling cycles.
 
-The logger shares adapter selection with the main window. Connect > Options
-controls the CSV filename ({time}, {protocol}, {ecu}, {cal}) and optional
-local time of day with milliseconds. Session export is separate.
+The logger shares adapter selection with the main window. The Logger page of
+Settings (also via Connect > Options) controls the CSV filename ({time},
+{protocol}, {ecu}, {cal}) and optional local time of day with milliseconds.
+Session export is separate.
 
 Diagnostics runs between cycles. Learning reads use exact SUBUDS learning
 mappings or available SSM parameters. Only enter SSM FLKC dimensions
@@ -362,7 +367,7 @@ The grid does not interpolate, modify ROMs or use the graph zoom interval.
 
 ### Grid template file
 
-Open **Settings > Files > Log viewer grid templates (XML)**. **Browse…**
+Open **Settings > Log Viewer > Log viewer grid templates (XML)**. **Browse…**
 validates an existing file, **New…** creates a separate XML file with
 the default template and **Default** returns to the system Documents
 folder. Open a new log viewer to use the changed location.
@@ -410,18 +415,38 @@ are not fabricated as zero. SSM1, remote interfaces, TCU, 29-bit CAN,
 and external sensors are not included. Native Qt XML parsing and live
 ECU compatibility are not confirmed in this environment.
 
-## Settings pages (Fix3)
+## Settings pages
 
-- UI: first/default page, with existing theme, table palette and toolbar settings.
-- Files: RomRaider definition files, RomRaider logger XML file, SUBUDS files and polling delay, grid template XML, and EcuFlash
-  definition directory. The existing controls and configuration keys are unchanged.
+Settings is the single dialog for application, logger and viewer options.
+The Logger window has no private options dialog; Connect > Options opens this
+dialog on the Logger page. Everything saves when the dialog closes.
+
+- Appearance: first/default page, with existing theme, table palette and toolbar settings.
+- Logger: General (open full size, auto connect, auto write, Batch Polling,
+  SUBUDS reply delay), the OBD / SSM and SUBUDS definition lists moved from the
+  former Files page, Recording (CSV name pattern, absolute time, debug log with
+  its active-session note) and Appearance (logger font and size, gauge value
+  size, columns, console size, extrema). The page reads and writes the same
+  `ecu_logger.ini` the logger window uses; the SUBUDS delay stays in
+  `fastecu.cfg`. Restore Defaults resets only these option widgets;
+  definitions, profiles and selections are never touched.
+- Log Viewer: the permanent graph options (label size, traces per plot,
+  parameter sorting) sharing `log_viewer.ini` with the viewers, plus the grid
+  template XML group moved from the former Files page. Restore Defaults covers
+  only the three graph options.
 - Folders: current FastECU profile root, calibrations, config, definitions,
   kernels, datalogs, syslogs, plus portable settings when applicable. Calibrations
   and Datalogs retain editable paths and Browse; the other paths are read-only.
   Every row has Open, which opens the displayed location without changing it or
-  creating missing folders. Custom data paths and the active portable root are
-  honored. There are no separate external-definition links or duplicate editable
-  path controls on Files.
+  creating missing folders. The RomRaider definition file list and the EcuFlash
+  definition directory moved here from the former Files page.
+
+Applying saved values: fonts, gauge layout, label size, traces, sorting and
+the debug log take effect immediately; auto connect, open-full-size apply on
+the next logger opening; auto write, batch polling, the SUBUDS delay, the CSV
+pattern and absolute time apply on the next start; definition lists reload
+after the adapter is released; graph options apply to every open viewer.
+An active CSV file never changes its format.
 
 The main menu and toolbar have one non-checkable Open logger action. F3 only
 opens the window. Start, Stop, Start file log / End file log and Reset Data are
@@ -462,13 +487,23 @@ For the native logger window test, build `tests/ecu_logger/live_test.pro`
 with Qt 5 and run `ecu_logger_live_test`. It substitutes an in-process adapter
 and uses private temporary profiles. It covers filtering, sorting, units,
 SUBUDS endpoint selection, retry, automatic recording and a 20,000-cycle
-snapshot with 98 channels. Run `tests/test_terminal_acquisition.py`,
+snapshot with 98 channels, the Options route into the central Settings opener,
+applying the shared `ecu_logger.ini` to an open window, the Debug log quick
+switch and reloading `log_viewer.ini` in open graphs and viewers.
+For the Settings dialog itself, build `tests/ecu_logger/settings_test.pro`
+and run `settings_test [screenshot-dir]`. It drives the real dialog (real
+settings.ui) against private stores with a file-actions marker and checks
+loading, saving, the legacy fastPoll key, both Restore Defaults buttons and
+page screenshots.
+Run `tests/test_terminal_acquisition.py`,
 `tests/test_checked_serial_facade.py` and `tests/test_j2534_bridge_offline.py`
 with Python 3 for the adapter and bridge doubles.
 
-For Windows acceptance verify Settings initially opens UI and Files contains the
-original XML picker, SUBUDS file list and reply delay. Confirm both SUBUDS
-settings persist after a restart. Folders contains the active
+For Windows acceptance verify Settings initially opens Appearance and the
+Logger page contains the OBD / SSM XML picker, SUBUDS file list and reply
+delay. Confirm both SUBUDS settings persist after a restart and that the
+logger window reflects Logger-page changes without a restart where the apply
+table says so. Folders contains the active
 FastECU directories with working Browse/Open and persisted custom paths.
 Verify F3 and the toolbar icon only open or raise one logger window;
 load a compatible logger XML and choose units; verify a real ECU value against

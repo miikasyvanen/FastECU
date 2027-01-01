@@ -2338,6 +2338,8 @@ EcuLoggerWindow *MainWindow::show_ecu_logger()
         ecuLoggerWindow = new EcuLoggerWindow(serial, this);
         ecuLoggerWindow->bindAdapters(serial_port_list, refresh_serial_port_list);
         ecuLoggerWindow->setAcquireGuard([this] { return logger_acquire_blocker(); });
+        // "Connect → Options..." opens the central Settings on the Logger page.
+        ecuLoggerWindow->setSettingsOpener([this] { show_preferences_window(SettingsPageLogger); });
         connect(ecuLoggerWindow, &EcuLoggerWindow::stateChanged, this, &MainWindow::sync_logger_state);
         connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_I, syslogger, &SystemLogger::log_messages);
         connect(ecuLoggerWindow, &EcuLoggerWindow::LOG_W, syslogger, &SystemLogger::log_messages);

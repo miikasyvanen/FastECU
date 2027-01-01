@@ -229,6 +229,7 @@ SOURCES += \
 
 HEADERS += \
     appearance.h \
+    app_settings.h \
     user_paths.h \
     window_geometry_core.h \
     window_fit.h \

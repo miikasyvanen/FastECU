@@ -46,6 +46,12 @@ public:
     void bindAdapters(QComboBox *ports,QPushButton *refresh);
     void setLogTablesFile(const QString &path) { logTablesFile_=path; }
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
+    // The central Settings dialog opened on the Logger page (installed by the
+    // main window); the Logger window itself no longer owns an options dialog.
+    void setSettingsOpener(std::function<void()> opener) { settingsOpener_=std::move(opener); }
+    // Re-read the stored preferences (written by Settings or the quick
+    // switches) and apply them to this window at the safe moment.
+    void applyStoredPreferences();
     bool ownsTransport() const { return owned_||busy_; }
     bool connected() const { return connected_; }
     bool polling() const { return polling_; }
@@ -63,6 +69,7 @@ private:
     enum class Reply { Waiting, Positive, Negative, Fault };
     SerialPortActions *serial_;
     std::function<QString()> acquireGuard_;
+    std::function<void()> settingsOpener_;
     QString xml_, transport_, port_, datalogDirectory_, profileFile_, statusText_, ecuId_, calId_;
     QString logTablesFile_,cvn_,vin_,lastCanReason_;
     QTabWidget *tabs_;
@@ -163,11 +170,11 @@ private:
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
     QCheckBox *autoRecord_;
     QSettings *preferences_=nullptr;
-    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_;
+    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_,*debugLogAction_;
     QMenu *recent_;
     // Batch Polling: combine several SSM addresses into one A8 request. The
     // persisted option key is "batchPolling"; a legacy "fastPoll" value from
-    // earlier builds is honoured as a fallback (see restoreOptions).
+    // earlier builds is honoured as a fallback (see app_settings::batchPolling).
     bool batchPolling_=true;
     ecu_logger::DebugLog debugLog_;
     bool debugLogEnabled_=false;
@@ -186,7 +193,6 @@ private:
     void createMenus();
     void updateMenus();
     void restoreOptions();
-    void editOptions();
     void refreshRecent(const QString &path=QString());
     void chooseScheme(bool save);
     void openScheme(const QString &path);

@@ -1,4 +1,5 @@
 #include "ecu_log_viewer.h"
+#include "app_settings.h"
 #include "ecu_logger_graph.h"
 #include "ecu_log_grid.h"
 #include <QDir>
@@ -69,9 +70,7 @@ EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QStrin
     bar->addWidget(status_,1);
     layout->addLayout(bar);
     auto *tabs=new QTabWidget(this);
-    auto *profile=configDir.isEmpty()
-        ?new QSettings(QSettings::IniFormat,QSettings::UserScope,"FastECU","LogViewer",this)
-        :new QSettings(QDir(configDir).filePath("log_viewer.ini"),QSettings::IniFormat,this);
+    auto *profile=app_settings::logViewerSettings(this,configDir);
     graph_=new LoggerGraph(false,tabs,profile);
     tabs->addTab(graph_,tr("Graph"));
     auto *table=new QTableView(tabs);
@@ -85,6 +84,14 @@ EcuLogViewer::EcuLogViewer(const QString &directory,QWidget *parent,const QStrin
     layout->addWidget(tabs);
     timer_=new QTimer(this);
     connect(timer_,&QTimer::timeout,this,&EcuLogViewer::readChunk);
+}
+
+// Permanent graph options were changed in the central Settings dialog;
+// individual state (loaded file, selection, zoom, per-parameter scales)
+// stays untouched.
+void EcuLogViewer::reloadSettings()
+{
+    graph_->refreshSettings();
 }
 
 static QFileDialog *logFileDialog(const QString &directory,QWidget *parent)

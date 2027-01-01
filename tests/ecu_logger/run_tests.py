@@ -55,11 +55,20 @@ assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::closeEvent(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::reject()')
 assert 'openDebugLog();' in extract(window,'void EcuLoggerWindow::setSource(')
 assert 'Batch Polling' in menusrc and 'setValue("batchPolling",on)' in menusrc
-assert 'Debug log' in menusrc and 'setValue("debugLog",debug->isChecked())' in menusrc
+assert 'Debug log' in menusrc and 'setValue("debugLog",on)' in menusrc
 ro=extract(menusrc,'void EcuLoggerWindow::restoreOptions(')
-assert 'contains("batchPolling")' in ro and 'value("fastPoll",true)' in ro
-assert 'value("debugLog",false)' in extract(menusrc,'void EcuLoggerWindow::restoreOptions(')
-assert 'debugLog_.isOpen()' in extract(menusrc,'void EcuLoggerWindow::editOptions()')
+# Centralized settings: the fastPoll->batchPolling fallback is shared via
+# app_settings.h; the Logger window applies what Settings or the switches wrote.
+app=(root/'app_settings.h').read_text()
+assert 'contains("batchPolling")' in app and 'value("fastPoll", true)' in app
+assert '"ecu_logger.ini"' in app and '"log_viewer.ini"' in app
+assert 'app_settings::batchPolling' in ro and 'app_settings::loggerSettings' in window
+assert 'debugLogAction_->setChecked(debugLogEnabled_)' in ro
+assert 'value("debugLog",false)' in ro
+assert 'editOptions' not in menusrc+window+(root/'ecu_logger_window.h').read_text()
+asp=extract(menusrc,'void EcuLoggerWindow::applyStoredPreferences(')
+assert 'openDebugLog();' in asp and 'Restart polling (Stop/Start)' in asp
+assert 'settingsOpener_' in extract(menusrc,'void EcuLoggerWindow::createMenus(')
 # P0: partial (.csv.part) recovery wiring.
 assert 'Recover partial logs...' in menusrc and 'recoverPartialLogs();' in menusrc
 assert 'QFile::rename' in extract(menusrc,'void EcuLoggerWindow::recoverPartialLogs(')
@@ -209,6 +218,39 @@ for fn in ('void EcuLoggerWindow::closeEvent(','void EcuLoggerWindow::reject()')
 assert 'reconnectTimer_.stop();' in acq and 'reconnectEcuId_.clear();' in acq
 assert 'autoReconnectAttempts_=0;' in acq
 print('PASS: source guards, explicit release, XML routing and profile links (static)')
+
+# Settings centralization: Files page replaced by Logger / Log Viewer pages
+# that write the shared stores directly.
+logger_page=extract(settings,'QVBoxLayout *Settings::create_logger_page(')
+viewer_page=extract(settings,'QVBoxLayout *Settings::create_log_viewer_page(')
+assert 'create_files_config_page' not in settings and 'create_ui_config_page' not in settings
+for key in ('openFullSize','autoConnect','autoRecord','batchPolling','csvPattern','absoluteTime',
+            'debugLog','display/font','display/size','display/value','display/console',
+            'display/columns','display/extrema','app_settings::loggerIniFile','Restore Defaults'):
+    assert key in logger_page,key
+assert 'OBD / SSM logger definitions' in logger_page and 'SUBUDS logger definitions' in logger_page
+assert 'restart polling (Stop/Start)' in logger_page and 'logger_files' in logger_page and 'subuds_files' in logger_page
+assert 'romraider_logger_definition_file' in logger_page and 'subuds_logger_definition_files' in logger_page
+for key in ('graph/labelSize','graph/traces','graph/sort','log_custom_tables_file','log_tables_path',
+            'log_templates::Catalog','Restore Defaults','config_files_directory'):
+    assert key in viewer_page,key
+assert 'logger_files' not in extract(settings,'QVBoxLayout *Settings::create_folders_page(')
+assert 'subuds_files' not in extract(settings,'QVBoxLayout *Settings::create_folders_page(')
+sv=extract(settings,'void Settings::save_logger_settings(')
+for key in ('openFullSize','autoConnect','autoRecord','batchPolling','csvPattern','absoluteTime',
+            'debugLog','display/font','display/size','display/value','display/console',
+            'display/columns','display/extrema'):
+    assert f'setValue("{key}"' in sv,key
+svv=extract(settings,'void Settings::save_log_viewer_settings(')
+assert 'app_settings::logViewerSettings' in svv and 'graph/labelSize' in svv and 'graph/traces' in svv and 'graph/sort' in svv
+save_cfg=extract(settings,'int Settings::save_config_file(')
+assert 'save_logger_settings();' in save_cfg and 'save_log_viewer_settings();' in save_cfg
+assert 'void EcuLogViewer::reloadSettings()' in (root/'ecu_log_viewer.cpp').read_text()
+assert 'void LoggerGraph::refreshSettings()' in (root/'ecu_logger_graph.cpp').read_text()
+assert 'applyStoredPreferences()' in extract(menu,'void MainWindow::show_preferences_window(')
+assert 'reloadSettings()' in extract(menu,'void MainWindow::show_preferences_window(')
+assert 'setSettingsOpener([this] { show_preferences_window(SettingsPageLogger); })' in main
+print('PASS: settings centralization source guards (Files removed, shared stores, apply wiring)')
 
 subprocess.run([sys.executable,str(base/'ui_routing_test.py')],check=True)
 

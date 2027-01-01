@@ -1,4 +1,5 @@
 #include "ecu_logger_window.h"
+#include "app_settings.h"
 #include "ecu_logger_graph.h"
 #include <QScreen>
 #include <QStorageInfo>
@@ -273,8 +274,7 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     const bool newProfile=!preferences_||profileFile_!=profileFile;
     if(newProfile){
         delete preferences_;
-        const QString dir=profileFile.isEmpty()?user_paths::defaultRoot():QFileInfo(profileFile).absolutePath();
-        preferences_=new QSettings(QDir(dir).filePath("ecu_logger.ini"),QSettings::IniFormat,this);
+        preferences_=app_settings::loggerSettings(this,profileFile);
         const QSignalBlocker block(autoRecord_),order(sort_);
         autoRecord_->setChecked(preferences_->value("autoRecord",false).toBool());
         sort_->setCurrentIndex(qBound(0,preferences_->value("sort",0).toInt(),2));
