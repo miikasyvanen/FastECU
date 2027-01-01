@@ -1055,19 +1055,13 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         if(id.empty()){error=tr("Invalid SUBUDS ECU ID reply.");logCanProblem(error,response);return false;}
         ecuId_=QString::fromStdString(id);
         identityLabel_->setText(tr("ECU ID: %1").arg(ecuId_));
-        bool unavailable=false;
-        for(int i=0;i<available_.size();++i){
+        // Select All can include channels for other ROMs before identification.
+        // The common availability pass unchecks them before building the DID plan.
+        for(int i=0;i<available_.size();++i)
             available_[i]=addressFor(d->parameters[i],id)!=nullptr;
-            if(!available_[i]&&selected_[i])unavailable=true;
-        }
         if(diagnosticsOnly_)return true;
         if(available_.indexOf(true)<0){
             error=tr("No SUBUDS definitions for ECU ID %1.").arg(ecuId_);
-            return false;
-        }
-        if(selectionEdited_&&unavailable){
-            updateAvailability();
-            error=tr("Selected channels unavailable for this ECU. Stop and review selection.");
             return false;
         }
     }else{

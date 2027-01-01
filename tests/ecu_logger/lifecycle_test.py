@@ -694,9 +694,16 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     w.disconnectEcu();assert(!w.owned_&&w.available_[0]&&w.selected_[0]);
     w.subudsOk();w.disconnectEcu();
  });
+ test("Mixed SUBUDS selection polls only mapped channels without warning",[]{
+    EcuLoggerWindow w;w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;
+    w.subudsOk();
+    assert(!QMessageBox::warnings&&w.selected_[0]&&!w.selected_[1]&&w.cycle_==Vec<int>({0}));
+    w.disconnectEcu();
+ });
  test("Unavailable explicit channel never substituted",[]{
     EcuLoggerWindow w;w.subuds();w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;
-    assert(!w.connectEcu()&&w.adapter.sent.size()==5&&!w.selected_[1]&&w.selected_[0]);
+    w.selected_[0]=0;
+    assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==5&&!w.selected_[1]&&!w.selected_[0]);
  });
  test("Wrong DID acknowledgement stops setup",[]{
     EcuLoggerWindow w;w.subuds();w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,1});

@@ -139,6 +139,9 @@ polling to avoid misalignment.
 ## Parameter selection and recording
 
 Select All and Unselect All affect only visible parameters matching the filter.
+After ECU identification, Logger silently unchecks unsupported channels
+and starts polling the remaining selection. If none of the selected channels
+apply, polling stays off until you choose compatible parameters.
 Use XML order, Name A–Z or Name Z–A to sort the list and Dash cards together
 without changing the polling or CSV column order. Single units appear as
 plain text. A dropdown is available when there are multiple conversions.

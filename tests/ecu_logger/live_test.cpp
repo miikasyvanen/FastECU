@@ -368,7 +368,9 @@ int main(int argc,char **argv){
           <module id="ecu" tester="7A2" address="7AA"/></transport></transports>
           <ecuparams><ecuparam id="map" name="Pressure"><ecu id="9200000007" mask="FF000000FF"><address>0x1234</address></ecu>
           <conversions><conversion units="kPa"/><conversion units="psi" expr="x*0.145"/></conversions>
-          </ecuparam></ecuparams>
+          </ecuparam>
+          <ecuparam id="other" name="Other ROM"><ecu id="92045C7008"><address>0x5678</address></ecu>
+          <conversions><conversion units="kPa"/></conversions></ecuparam></ecuparams>
           <learning damtype="uint8" damexpr="x/16"><learningecu ids="92045C7007" dam="0xf81100"/></learning>
           <dtcodes><dtcode name="P0335" tmpaddr="0x000335"/></dtcodes></protocol></protocols></logger>)xml");
         sub.close();
@@ -415,10 +417,13 @@ int main(int argc,char **argv){
                 const int before=adapter.batches;
                 protocol->setCurrentIndex(2);
                 button(w,"Select All")->click();
+                assert(table->rowCount()==2&&table->item(1,0)->checkState()==Qt::Checked);
                 console->clear();
                 adapter.badVin=true;
                 button(w,"Start")->click();
                 adapter.badVin=false;
+                assert(table->item(0,0)->checkState()==Qt::Checked);
+                assert(table->item(1,0)->checkState()==Qt::Unchecked&&table->isRowHidden(1));
                 assert(w.polling()&&adapter.extraFilters==1);
                 const auto alternate=console->toPlainText();
                 assert(alternate.contains("CAL ID: LF9B200U")&&alternate.contains("ECU ID: 92045C7007"));
