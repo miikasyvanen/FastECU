@@ -181,16 +181,28 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     record_->setFixedWidth(qMax(endWidth,record_->sizeHint().width()));
     tools->addWidget(record_);
     layout->addLayout(tools);
-    targets_=new QHBoxLayout;
+    auto *targets=new QHBoxLayout;
+    targets->addWidget(new QLabel(tr("Transport"),this));
+    transportSelector_=new QComboBox(this);
+    transportSelector_->setObjectName("loggerTransport");
+    transportSelector_->addItem(tr("ISO15765 CAN"),"iso15765");
+    transportSelector_->addItem(tr("K-Line"),"K-Line");
+    transportSelector_->setCurrentIndex(-1);
+    targets->addWidget(transportSelector_);
+    connect(transportSelector_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
+        if(index<0||ownsTransport()||reconnectPending_||!preferences_)return;
+        setSource(xml_,transportSelector_->itemData(index).toString(),preferred_,port_,
+                  datalogDirectory_,profileFile_,subudsFiles_,subudsInterval_,additionalFiles_);
+    });
     ecuTarget_=new QCheckBox(tr("ECU"),this);
     tcuTarget_=new QCheckBox(tr("TCU"),this);
     ecuTarget_->setObjectName("loggerEcuTarget");
     tcuTarget_->setObjectName("loggerTcuTarget");
     ecuTarget_->setChecked(true);
-    targets_->addWidget(ecuTarget_);
-    targets_->addWidget(tcuTarget_);
-    targets_->addStretch();
-    layout->addLayout(targets_);
+    targets->addWidget(ecuTarget_);
+    targets->addWidget(tcuTarget_);
+    targets->addStretch();
+    layout->addLayout(targets);
     for(auto *box:{ecuTarget_,tcuTarget_}){
         connect(box,&QCheckBox::clicked,this,[this,box]{
             if(!ecuTarget_->isChecked()&&!tcuTarget_->isChecked()){
@@ -294,6 +306,10 @@ const Definition *EcuLoggerWindow::definition() const {const int i=protocol_->cu
 void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,const QString &preferred,const QString &port,const QString &directory,const QString &profileFile,
                                 const QStringList &subudsFiles,int subudsInterval,const QStringList &additionalFiles) {
     if(ownsTransport())return;
+    {
+        const QSignalBlocker block(transportSelector_);
+        transportSelector_->setCurrentIndex(transportSelector_->findData(transport,Qt::UserRole,Qt::MatchFixedString));
+    }
     const bool newProfile=!preferences_||profileFile_!=profileFile;
     if(newProfile){
         delete preferences_;
@@ -770,6 +786,7 @@ void EcuLoggerWindow::clearSamples()
 }
 void EcuLoggerWindow::updateControls(){
     protocol_->setEnabled(!owned_&&!busy_);
+    transportSelector_->setEnabled(!ownsTransport()&&!reconnectPending_);
     ecuTarget_->setEnabled(!ownsTransport()&&!reconnectPending_);
     tcuTarget_->setEnabled(!ownsTransport()&&!reconnectPending_);
     // Start includes ECU identification; Stop owns the explicit release path.
@@ -2140,11 +2157,13 @@ bool EcuLoggerWindow::recoverSession(QString &error)
     return true;
 }
 
-void EcuLoggerWindow::bindTransport(QComboBox *transport)
+QString EcuLoggerWindow::transportForVehicle(const QString &vehicleId,const QString &configured)
 {
-    targets_->insertWidget(0,new QLabel(tr("Transport"),this));
-    targets_->insertWidget(1,transport);
-    transport->show();
+    // Refreshing adapters, settings or the acquisition guard must keep a manual choice.
+    const bool reset=!isVisible()||vehicleId_!=vehicleId;
+    vehicleId_=vehicleId;
+    if(!reset&&!transport_.isEmpty())return transport_;
+    return configured.trimmed();
 }
 
 void EcuLoggerWindow::bindAdapters(QComboBox *ports,QPushButton *refresh)

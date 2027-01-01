@@ -2302,7 +2302,8 @@ void MainWindow::refresh_logger_source()
     const int index = serial_port_list->currentIndex();
     const QString port = serial_ports.value(index);
     ecuLoggerWindow->setSource(configValues->romraider_logger_definition_file,
-        configValues->flash_protocol_selected_log_transport,
+        ecuLoggerWindow->transportForVehicle(configValues->flash_protocol_selected_id,
+                                             configValues->flash_protocol_selected_log_transport),
         configValues->flash_protocol_selected_log_protocol, port,
         configValues->datalog_files_directory, configValues->logger_file,
         configValues->subuds_logger_definition_files, configValues->subuds_poll_interval_ms,
@@ -2315,7 +2316,6 @@ EcuLoggerWindow *MainWindow::show_ecu_logger()
     if (!ecuLoggerWindow)
     {
         ecuLoggerWindow = new EcuLoggerWindow(serial, this);
-        ecuLoggerWindow->bindTransport(log_transport_list);
         ecuLoggerWindow->bindAdapters(serial_port_list, refresh_serial_port_list);
         ecuLoggerWindow->setAcquireGuard([this] { return logger_acquire_blocker(); });
         // "Connect → Settings" opens the central Settings on the Logger page.

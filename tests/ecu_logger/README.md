@@ -23,8 +23,13 @@ For troubleshooting and verification, see [Testing](TESTING.md).
 
 ## Controllers and definitions
 
-Select ECU, TCU or both before connecting. The Logger transport selector
-is independent of the flashing transport. SSM and OBD use the XML module
+Select ECU, TCU or both before connecting. The **Transport** selector
+defaults to the vehicle's logging transport when you open Logger or change
+vehicles. Choose **K-Line** (SSM2) or **ISO15765 CAN** independently of
+the vehicle's list and ROM programming settings. The choice survives adapter
+and settings refreshes while Logger is open. Disconnect before switching.
+Only compatible XML definitions appear. If the list is empty for K-Line,
+add an SSM definition with K-Line support in **Settings > Logger**. SSM and OBD use the XML module
 and parameter target mask (1 ECU, 2 TCU, 3 both). Dual polling reads
 the controllers sequentially in one cycle and labels CSV channels by module.
 Dual CAN requires two adapter filters (7E0/7E8 and 7E1/7E9). SSM K-Line

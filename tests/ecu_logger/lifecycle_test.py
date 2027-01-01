@@ -107,8 +107,8 @@ struct EcuLoggerWindow:QDialog{
     enum class Reply{Waiting,Positive,Negative,Fault};
     struct Sample{bool seen=false,valid=false;double value=0,minimum=0,maximum=0;QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr;};
     SerialPortActions adapter;SerialPortActions*serial_=&adapter;Table table;Table*parameters_=&table;QTimer timer;QTimer*pollTimer_=&timer;
-    Button startButton,stopButton,recordButton,resetButton,protocolButton,ecuBox,tcuBox;
-    Button *ecuTarget_=&ecuBox,*tcuTarget_=&tcuBox;
+    Button startButton,stopButton,recordButton,resetButton,protocolButton,ecuBox,tcuBox,transportBox;
+    Button *transportSelector_=&transportBox,*ecuTarget_=&ecuBox,*tcuTarget_=&tcuBox;
     Button *start_=&startButton,*stop_=&stopButton,*record_=&recordButton,*reset_=&resetButton,*protocol_=&protocolButton;
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};

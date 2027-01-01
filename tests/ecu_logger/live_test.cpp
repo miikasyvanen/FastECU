@@ -140,7 +140,28 @@ int main(int argc,char **argv){
         SerialPortActions bus;EcuLoggerWindow w(&bus);
         auto *params=setup(w);
         const auto initial=params->item(0,0)->checkState();
+        auto *transport=w.findChild<QComboBox*>("loggerTransport");
+        auto *protocol=w.findChild<QComboBox*>("loggerProtocol");
+        assert(transport&&protocol&&transport->count()==2);
+        auto refresh=[&](QString vehicle,QString configured){
+            w.setSource(xml,w.transportForVehicle(vehicle,configured),"OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        };
+        refresh("1","iso15765");
+        assert(transport->currentData()=="iso15765"&&protocol->count()==1);
+        transport->setCurrentIndex(transport->findData("K-Line"));
+        refresh("1","iso15765");
+        assert(transport->currentData()=="K-Line"&&protocol->count()==0);
+        refresh("2","iso15765");
+        assert(transport->currentData()=="iso15765"&&protocol->count()==1);
+        refresh("3","K-Line");
+        assert(transport->currentData()=="K-Line");
+        transport->setCurrentIndex(transport->findData("iso15765"));
+        refresh("3","K-Line");
+        assert(transport->currentData()=="iso15765"&&protocol->count()==1);
+        w.hide();refresh("3","K-Line");assert(transport->currentData()=="K-Line");
+        refresh("1","iso15765");w.show();app.processEvents();
         action(w,"Connect for diagnostics only")->trigger();
+        assert(!transport->isEnabled());
         assert(w.connected()&&!w.polling()&&!w.recording());
         auto *out=w.findChild<QPlainTextEdit*>("diagnosticResults");
         auto *table=w.findChild<QTableWidget*>("dtcTable");
@@ -174,6 +195,8 @@ int main(int argc,char **argv){
         assert(out->toPlainText().contains("verification incomplete")&&!w.connected());
         assert(params->item(0,0)->checkState()==initial&&table->item(0,3)->text().contains("Stale"));
         button(w,"Stop")->click();assert(!w.ownsTransport());
+        assert(transport->isEnabled());
+        std::cout<<"PASS vehicle defaults and independent logger transport selection\n";
         std::cout<<"PASS diagnostics-only, foreign reply, pending, clear confirmation, timeout and failed verification\n";
     }
 
@@ -435,7 +458,8 @@ int main(int argc,char **argv){
         }
         QFile ssm(tmp.filePath("ssm.xml"));assert(ssm.open(QIODevice::WriteOnly));
         ssm.write(R"xml(<logger><protocols><protocol id="SSM">
-          <transports><transport id="iso15765"><module id="ecu"/></transport></transports>
+          <transports><transport id="iso15765"><module id="ecu"/></transport>
+          <transport id="K-Line"><module id="ecu" tester="F0" address="10"/></transport></transports>
           <dtcodes><dtcode id="D001" name="P0335" desc="Crank sensor" tmpaddr="0x8e" memaddr="0xae" bit="0"/>
           <dtcode id="D002" name="(end of list, not a trouble code)" tmpaddr="0x34F" memaddr="0x34F" bit="0"/></dtcodes>
           <parameters><parameter id="P8" name="Learning"><address length="2">0x0E</address>
@@ -449,6 +473,12 @@ int main(int argc,char **argv){
         ssm.close();
         EcuLoggerWindow w(&adapter);w.setAcquireGuard([]{return QString();});
         w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        auto *busChoice=w.findChild<QComboBox*>("loggerTransport");
+        auto *protocolChoice=w.findChild<QComboBox*>("loggerProtocol");
+        busChoice->setCurrentIndex(busChoice->findData("K-Line"));
+        assert(protocolChoice->count()==1&&protocolChoice->currentText()=="SSM");
+        assert(action(w,"Connect for diagnostics only")->isEnabled());
+        busChoice->setCurrentIndex(busChoice->findData("iso15765"));
         auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
         for(bool bad:{false,true}){
             adapter.badVin=bad;console->clear();const int before=adapter.reads;
