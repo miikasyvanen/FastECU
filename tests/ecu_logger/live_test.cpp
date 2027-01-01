@@ -465,6 +465,8 @@ int main(int argc,char **argv){
                 assert(alternate.contains("CVN: 0123ABCD")&&alternate.contains("VIN: TESTABC1234567890"));
                 wait([&]{return adapter.batches>before;});
                 button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+                assert(!table->isRowHidden(1)&&table->item(1,0)->checkState()==Qt::Checked);
+                assert(table->item(1,1)->toolTip().contains("XML candidate"));
                 w.close();
                 bool verified=false;
                 for(const auto &name:QDir(tmp.path()).entryList({"*.log.trace"})){

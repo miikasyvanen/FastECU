@@ -70,7 +70,7 @@ struct QCloseEvent{bool ignored=false;void ignore(){ignored=true;}};
 struct QDialog{int closed=0;void reject(){++closed;}void closeEvent(QCloseEvent*){++closed;}};
 namespace Qt{enum{Unchecked,Checked,NoItemFlags=0,ItemIsEnabled=1,ItemIsUserCheckable=2,ItemIsSelectable=4};}
 struct Item{int checked=0,flags=7;void setCheckState(int v){checked=v;}void setFlags(int v){flags=v;}void setToolTip(const QString&){};};
-struct Table{Item items[16][2];bool enabled=true;Item*item(int row,int col){return &items[row][col];}void setEnabled(bool v){enabled=v;}};
+struct Table{Item items[256][2];bool enabled=true;Item*item(int row,int col){return &items[row][col];}void setEnabled(bool v){enabled=v;}};
 struct SerialPortActions{
     struct RawIso15765Replies{SerialPortActions&s;bool old;RawIso15765Replies(SerialPortActions&v):s(v),old(v.raw){s.raw=true;}~RawIso15765Replies(){s.raw=old;}};
     struct Input{bool ok;Bytes data;};
@@ -118,6 +118,8 @@ struct EcuLoggerWindow:QDialog{
     bool diagnosticsOnly_=false;
     bool noApplicableSelection_=false;
     bool temporarilyExcluded_=false;
+    bool tcuOffline_=false;
+    Vec<int> beforeConnect_;
     int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0,reqs_=0;
     QElapsedTimer statsClock_;QElapsedTimer debugStatsClock_;bool recovered_=false,singleSsm_=false;
     bool recoverSession(QString&);qint64 publishedNs=0;
@@ -148,7 +150,7 @@ struct EcuLoggerWindow:QDialog{
     void logCanProblem(const QString &reason,const Bytes &){events+=reason;}
     bool readVehicleInfo(QString&);
     int graphs=0;void startGraph(){graphs=0;}void appendGraph(){++graphs;}
-    SubudsPlan subudsPlan_;int subudsInterval_=33;unsigned revision_=0;
+    SubudsPages pages_;int subudsInterval_=33;unsigned revision_=0;
     Definition def;bool hasDefinition=true,owned_=false,busy_=false,connected_=false,polling_=false,fault_=false,rebuilding_=false,awaiting_=false,pending_=false,skipCsvCycle_=false,selectionEdited_=false,stopRequested_=false;
     int requestSid_=0,expected_=0,expectedPid_=-1,cursor_=0;QElapsedTimer requestClock_;Bytes rx_;
     Vec<int> wire_;Vec<Bytes> replies_;Vec<Bytes> verifyRaw_;bool closing_=false;
@@ -682,6 +684,94 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     assert(w.adapter.sent.back()==canFrame(0x7e0,{0xa8,0,0,0,14,0,0,15,0,0,8,0,0,9}));
     w.adapter.reply({0xe8,0x1f,0x40,0,8});w.tick();
     assert(w.samples_[0].value==2000&&w.samples_[1].value==2&&w.graphs==1);w.stopPolling();
+ });
+ test("L02 page limits preserve channel order, offsets and DID boundaries",[]{
+    for(bool mpc:{false,true}){
+        SubudsPages pages;std::vector<std::vector<uint32_t>> addresses;
+        const unsigned limit=mpc?110:200;
+        for(unsigned i=0;i<limit;++i)addresses.push_back({i*4});
+        assert(pages.build(addresses,mpc)&&pages.size()==1);
+        addresses.push_back({limit*4});
+        assert(pages.build(addresses,mpc)&&pages.size()==2);
+        unsigned index=0;
+        for(int p=0;p<2;++p){
+            const auto &plan=pages.plan();assert(plan.definitions.size()<=limit/10);
+            Bytes reply{0x62};
+            for(const auto &frame:plan.definitions){
+                reply.insert(reply.end(),{0xf3,frame[3]});
+                for(unsigned j=5;j<frame.size();j+=5)reply.push_back(uint8_t(index++));
+            }
+            std::vector<Bytes> values;
+            assert(plan.unpack(reply,values)&&int(values.size())==pages.count());
+            for(unsigned j=0;j<values.size();++j)assert(values[j]==Bytes{uint8_t(index-values.size()+j)});
+            pages.advance();
+        }
+        assert(index==limit+1&&!pages.build({{}},mpc));
+    }
+ });
+ test("L02 two SUBUDS pages emit one CSV row only after both responses",[]{
+    EcuLoggerWindow w;w.subuds();w.def.id="MPC574XR";
+    for(unsigned i=1;i<=110;++i){
+        auto p=w.def.parameters[0];unsigned a=0xfff8ab2a+i*4;
+        p.byEcu["92045C7007"]={a,a+1};w.addParameter(p);w.selected_[i]=1;
+    }
+    auto install=[&]{w.adapter.reply({0x6c,3});for(int i=0;i<6;++i)w.adapter.reply({0x6c,2,0xf3,uint8_t(i)});};
+    install();assert(w.connectEcu()&&w.pages_.size()==2);
+    w.record=true;
+    for(int page=0;page<4;++page){
+        if(page)install();
+        w.tick();assert(w.awaiting_&&w.adapter.sent.back()==canFrame(0x7e0,w.pages_.plan().request));
+        Bytes response{0x62};
+        for(int i=0;i<55+page%2;++i){
+            if(i%10==0)response.insert(response.end(),{0xf3,uint8_t(i/10)});
+            response.insert(response.end(),{0,uint8_t((i+page%2*55)*2)});
+        }
+        w.adapter.reply(response);w.tick();
+        assert(w.rows==(page+1)/2&&w.graphs==w.rows&&w.polling_);
+    }
+    assert(w.samples_[110].value==55);w.disconnectEcu();
+ });
+ test("L05 repeated read refusal isolates a single SUBUDS channel without shifting CSV",[]{
+    EcuLoggerWindow w;auto p=w.def.parameters[0];p.byEcu["92045C7007"]={0xfff8ab30,0xfff8ab31};
+    w.addParameter(p);w.selected_[1]=1;w.subudsOk();w.record=true;
+    auto install=[&]{w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,0});};
+    w.tick();w.adapter.reply({0x7f,0x22,0x31});w.adapter.reply({0x50,3});
+    w.adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,7});install();w.tick();
+    w.tick();w.adapter.reply({0x7f,0x22,0x31});w.tick();
+    assert(w.pages_.size()==2&&!w.rows&&w.polling_);
+    install();w.tick();w.adapter.reply({0x7f,0x22,0x31});w.tick();
+    assert(w.wire_==Vec<int>({1})&&!w.rows&&w.cycle_.size()==2);
+    install();w.tick();w.adapter.reply({0x62,0xf3,0,0,8});w.tick();
+    assert(w.polling_&&w.record&&w.rows==1&&!w.samples_[0].valid&&w.samples_[1].value==2);
+    w.tick();w.adapter.reply({0x62,0xf3,0,0,12});w.tick();
+    assert(w.rows==2&&w.samples_[1].value==3);w.disconnectEcu();
+ });
+ test("L03 absent secondary controller and missing TCU channels leave ECU polling",[]{
+    for(int mode=0;mode<5;++mode){
+        EcuLoggerWindow w;w.def.id="SSM";w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e9;
+        auto p=w.def.parameters[0];p.tcu=true;if(mode==1)p.ecuIds={"1234567890"};
+        w.addParameter(p);w.selected_[1]=1;w.selectionEdited_=true;w.ssmIdentity();
+        if(mode==1)w.adapter.reply({0xea,0xa3,0x10,0xf,0x92,4,0x5c,0x70,8},0x7e9);
+        if(mode==2)w.adapter.reply({0x7f,0xaa,0x11},0x7e9);
+        if(mode==3)w.adapter.fail();
+        if(mode==4)w.adapter.reply({0x7f,0xaa,0x78},0x7e9);
+        if(mode>=3){assert(!w.connectEcu()&&!w.polling_&&!w.tcuOffline_);w.disconnectEcu();continue;}
+        assert(w.connectEcu()&&w.polling_&&w.wire_==Vec<int>({0})&&!w.selected_[1]);
+        w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,ssmRequest({14,15})));
+        w.adapter.reply({0xe8,0,8});w.tick();w.disconnectEcu();
+        assert(w.available_[1]&&w.selected_[1]&&!w.tcuOffline_);
+    }
+ });
+ test("L03 OBD TCU timeout during recording preserves engine data and schema",[]{
+    EcuLoggerWindow w;w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e9;
+    auto p=w.def.parameters[0];p.tcu=true;w.addParameter(p);w.selected_[1]=1;
+    w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();w.adapter.reply({0x41,0,0,0x10,0,0},0x7e9);
+    assert(w.connectEcu());w.record=true;
+    w.tick();w.adapter.reply({0x41,12,0,8});w.tick();w.tick();
+    for(int i=0;i<150&&w.awaiting_;++i)w.tick();
+    assert(w.polling_&&w.record&&w.rows==1&&w.tcuOffline_&&w.wire_==Vec<int>({0})&&w.cycle_.size()==2);
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,{1,12}));
+    w.adapter.reply({0x41,12,0,12});w.tick();w.disconnectEcu();
  });
  test("Lost SUBUDS session revalidates ID and resumes without an empty row",[]{
     EcuLoggerWindow w;w.subudsOk();w.record=true;w.tick();

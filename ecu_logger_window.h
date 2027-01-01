@@ -88,7 +88,7 @@ private:
     QVector<QDateTime> modified_;
     unsigned revision_=0;
     int subudsInterval_=10;
-    ecu_logger::SubudsPlan subudsPlan_;
+    ecu_logger::SubudsPages pages_;
     QVector<ecu_logger::Definition> definitions_;
     // Review S05: the definition XML hash is fixed when a file is loaded,
     // never re-read from disk later - the log must describe the exact
@@ -164,6 +164,8 @@ private:
     bool diagnosticsOnly_=false;
     bool noApplicableSelection_=false;
     bool temporarilyExcluded_=false;
+    bool tcuOffline_=false;
+    QVector<int> beforeConnect_;
     int requestedModules_=0;
     QComboBox *diagModule_=nullptr,*diagFilter_=nullptr;
     QLineEdit *diagSearch_=nullptr;

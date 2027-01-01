@@ -813,7 +813,7 @@ bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected,
     const bool second=tcu&&d->dual;
     const auto tx=second?d->secondaryTester:(info?0x7e0u:d->tester);
     requestRx_=second?d->secondaryModule:(info?0x7e8u:d->ecu);
-    if((!d->dual&&tcu!=d->tcu)||(tcu&&d->subuds)||
+    if((tcu&&tcuOffline_)||(!d->dual&&tcu!=d->tcu)||(tcu&&d->subuds)||
        (info&&(!d->can||d->tcu||d->dual||
                !(request==Bytes{9,2}||request==Bytes{9,4}||request==Bytes{9,6}||
                  request==Bytes{0x22,0xf1,0x90}||request==Bytes{0x22,0xf1,0x94})))||
@@ -967,7 +967,8 @@ void EcuLoggerWindow::updateAvailability()
         parameters_->item(i,0)->setCheckState(selected_[i]?Qt::Checked:Qt::Unchecked);
         if(available_[i])parameters_->item(i,0)->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);
         else parameters_->item(i,0)->setFlags(Qt::NoItemFlags);
-        const QString qualification=!available_[i]?tr("Not applicable to this ECU."):
+        const QString qualification=!owned_?tr("XML candidate. Support is checked on connection."):
+            !available_[i]?tr("Not applicable to this ECU."):
             (!p.masked.empty()||d->subuds)?tr("ROM ID mapping in XML."):
             (d->id=="SSM"&&p.ecuByte<0?(p.ecuIds.empty()?tr("XML candidate: no ECU-specific capability bit; verify the definition against the ECU."):tr("Exact ECU ID mapping in XML.")):tr("ECU reports support."));
         parameters_->item(i,1)->setToolTip(p.id+"\n"+p.description+"\n"+qualification);
@@ -1048,6 +1049,7 @@ bool EcuLoggerWindow::readVehicleInfo(QString &error)
 bool EcuLoggerWindow::initializeEcu(QString &error)
 {
     const auto *d=definition();if(!d)return false;
+    tcuOffline_=false;
     available_.fill(false,d->parameters.size());
     if(d->subuds){
         // Read legislated OBD information before entering the extended UDS session.
@@ -1076,11 +1078,22 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
             const bool secondary=pass!=0;
             const bool tcu=d->tcu||secondary;
             const auto route=tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
+            auto missingTcu=[&](Reply result){
+                // Only a missing secondary controller may degrade to ECU-only.
+                // Pending, adapter faults and corrupt handshakes remain fatal.
+                if(!secondary||stopRequested_||!((result==Reply::Fault&&timedOut_&&!pending_)||
+                   (result==Reply::Negative&&(lastNrc_==0x11||lastNrc_==0x12||lastNrc_==0x31))))return false;
+                tcuOffline_=true;
+                logEvent(tr("TCU unavailable. Continuing with ECU only. ")+error);
+                error.clear();
+                return true;
+            };
             if(d->id=="OBD"){
                 int maxPid=0;
                 for(const auto &p:d->parameters)if(p.tcu==tcu)maxPid=qMax(maxPid,p.pid);
                 for(int base=0;base<maxPid&&base<=224;base+=32){
                     Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error,route);
+                    if(base==0&&missingTcu(result))break;
                     if(result!=Reply::Positive)return false;
                     if(map.size()!=6){error=tr("Invalid OBD supported-PID response.");logCanProblem(error,map);return false;}
                     for(int i=0;i<d->parameters.size();++i){
@@ -1092,6 +1105,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 if(!secondary&&available_.indexOf(true)>=0&&!readVehicleInfo(error))return false;
             }else{
                 Bytes init;const auto result=exchange(Bytes{static_cast<uint8_t>(d->can?0xaa:0xbf)},d->can?0xea:0xff,-1,init,error,route);
+                if(missingTcu(result))break;
                 if(result!=Reply::Positive)return false;
                 const auto id=ssmEcuId(init,d->can);
                 if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
@@ -1121,6 +1135,10 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 for(int i=0;i<d->parameters.size();++i)if(available_[i]&&d->parameters[i].tcu==tcu){
                     if(first<0)first=i;
                     if(selected_[i])selected=true;
+                }
+                if(tcu&&(first<0||(!selected&&selectionEdited_))){
+                    if(!tcuOffline_)logEvent(tr("No selected TCU channels are available. Polling ECU only."));
+                    continue;
                 }
                 if(first<0||(!selected&&selectionEdited_)){
                     noApplicableSelection_=true;
@@ -1162,19 +1180,23 @@ bool EcuLoggerWindow::configureSubuds(QString &error)
         if(!addresses){error=tr("Missing SUBUDS address.");return false;}
         channels.push_back(*addresses);
     }
-    if(!subudsPlan_.build(channels,d->id=="MPC574XR")){
-        error=tr("SUBUDS request exceeds ECU limits. Select fewer channels.");return false;
+    if(!pages_.build(channels,d->id=="MPC574XR")){
+        error=tr("Invalid SUBUDS channel definition.");return false;
     }
-    return installPlan(subudsPlan_,error);
+    if(pages_.size()>1)logEvent(tr("SUBUDS: %1 sequential groups per cycle.").arg(pages_.size()));
+    pages_.installed=installPlan(pages_.plan(),error);
+    return pages_.installed;
 }
 
 bool EcuLoggerWindow::installPlan(const SubudsPlan &plan,QString &error)
 {
+    if(stopRequested_)return false;
     // Clear temporary logger definitions only after the ECU and plan match.
     Bytes response;
     if(exchange({0x2c,0x03},0x6c,0x03,response,error)!=Reply::Positive)return false;
     if(response.size()!=2){error=tr("Invalid clear-DID response.");logCanProblem(error,response);return false;}
     for(const auto &frame:plan.definitions){
+        if(stopRequested_){error=tr("Stopped during DID setup.");return false;}
         if(exchange(frame,0x6c,0x02,response,error)!=Reply::Positive)return false;
         if(response!=Bytes{0x6c,0x02,frame[2],frame[3]}){
             error=tr("Unexpected SUBUDS definition acknowledgement.");logCanProblem(error,response);return false;
@@ -1243,6 +1265,7 @@ bool EcuLoggerWindow::connectEcu(){
     if(!diagnosticsOnly_&&(d->subuds||selectionEdited_)&&selected_.indexOf(1)<0){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
+    beforeConnect_=selected_;
     beginConsoleSession();
     logEvent(tr("Connecting: %1").arg(d->id));
     autoReconnectAttempts_=0;reconnectPending_=false;reconnectTimer_.stop();reconnectStabilizing_=false;recordingBeforeFault_=false;
@@ -1279,6 +1302,18 @@ void EcuLoggerWindow::disconnectEcu()
     // when the adapter is already gone (owned_ == false after a failed reopen),
     // so a stale timer callback can never reopen it afterwards.
     reconnectPending_=false;reconnectTimer_.stop();
+    auto restoreCandidates=[this]{
+        if(!definition())return;
+        // Stopped rows are XML candidates, never a capability map for the next car.
+        // Restore only choices removed by identification, not edits to visible rows.
+        for(int i=0;i<selected_.size()&&i<beforeConnect_.size();++i)
+            if(!available_[i])selected_[i]=beforeConnect_[i];
+        beforeConnect_.clear();
+        available_.fill(true,selected_.size());
+        tcuOffline_=false;
+        updateAvailability();
+    };
+    if(!owned_&&!busy_&&beforeConnect_.size())restoreCandidates();
     if(!owned_)return;
     ++connectionEpoch_;
     if(!busy_)diagnostic_=0;
@@ -1294,9 +1329,7 @@ void EcuLoggerWindow::disconnectEcu()
     connected_=false;owned_=!released;fault_=!released;busy_=false;stopRequested_=false;
     autoReconnectAttempts_=0;
     clearIdentity();clearSamples();
-    // Keep the last ECU's available rows editable while stopped. Otherwise
-    // ECU-specific parameters could never be selected with only Start/Stop.
-    // The next Start revalidates every row against the fresh ECU response.
+    if(released)restoreCandidates();
     setStatus(released?tr("Stopped. Adapter released."):tr("Adapter release failed. Check the interface, then retry from the Connect menu."));
     updateControls();
     logEvent(statusText_);
@@ -1388,7 +1421,7 @@ void EcuLoggerWindow::attemptReconnect()
             terminalFailure(tr("Auto-reconnect stopped: the interface or definition changed."));
             return;
         }
-        if(!reconnectTcuId_.isEmpty()&&tcuId_!=reconnectTcuId_){
+        if(!tcuOffline_&&!reconnectTcuId_.isEmpty()&&tcuId_!=reconnectTcuId_){
             terminalFailure(tr("Auto-reconnect stopped: a different TCU responded."));
             return;
         }
@@ -1586,8 +1619,16 @@ void EcuLoggerWindow::pollOne()
         uiNs_+=requestStart-stageStart;
         const auto route=d->parameters[row].tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
         const bool obd=d->id=="OBD";
-        if(d->subuds){
-            if(beginExchange(subudsPlan_.request,0x62,-1,error,route))++reqs_;else result=Reply::Fault;
+        if(tcuOffline_&&d->parameters[row].tcu){
+            groupCount_=1;
+            error=tr("TCU unavailable.");
+            result=Reply::Negative;
+        }else if(d->subuds){
+            groupCount_=pages_.count();
+            if(!pages_.installed)pages_.installed=installPlan(pages_.plan(),error);
+            if(!pages_.installed||stopRequested_||!polling_)result=Reply::Fault;
+            else if(beginExchange(pages_.plan().request,0x62,-1,error,route))++reqs_;
+            else result=Reply::Fault;
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
@@ -1618,23 +1659,44 @@ void EcuLoggerWindow::pollOne()
     // Transport-level faults (bounded timeout, read/write error) are the only
     // ones eligible for the bounded auto-reconnect; data-stage failures below
     // (refusals, batch/conversion mismatches) are not.
+    // A plain secondary timeout after a successful engine read can be isolated.
+    // Keep the original CSV schema. Never infer absence on a driver or pending fault.
+    if(d->dual&&d->parameters[row].tcu&&result==Reply::Fault&&timedOut_&&!pending_&&
+       polling_&&!stopRequested_&&cursor_>0){
+        bool engineRead=false;
+        for(int i=0;i<cursor_;++i)
+            if(!d->parameters[wire_[i]].tcu&&samples_[wire_[i]].valid)engineRead=true;
+        if(engineRead){
+            tcuOffline_=true;
+            logEvent(tr("TCU timed out. Continuing with ECU only until reconnect."));
+            result=Reply::Negative;
+            groupCount_=1;
+        }
+    }
     const bool transportFault=result==Reply::Fault;
     bool diagnosticFault=false;
     if(result==Reply::Waiting){pollTimer_->start(5);return;}
     std::vector<Bytes> batch;
+    bool rejectedSingle=false;
     if(d->subuds){
         if(result==Reply::Negative&&lastNrc_==0x31&&!recovered_&&polling_&&!stopRequested_){
             recovered_=true;
             if(recoverSession(error)){
                 ++errors_;updateStats(false);busy_=false;updateControls();pollTimer_->start(0);return;
             }
+        }else if(result==Reply::Negative&&lastNrc_==0x31&&recovered_&&polling_&&!stopRequested_){
+            if(pages_.split()){
+                logEvent(tr("SUBUDS group refused after recovery. Retrying smaller groups."));
+                ++errors_;updateStats(false);busy_=false;updateControls();pollTimer_->start(subudsInterval_);return;
+            }
+            rejectedSingle=pages_.excludeSingle();
         }
-        if(result==Reply::Negative)result=Reply::Fault;
-        if(result==Reply::Positive&&(!subudsPlan_.unpack(response,batch)||batch.size()!=std::size_t(wire_.size()))){
+        if(result==Reply::Negative&&!rejectedSingle)result=Reply::Fault;
+        if(result==Reply::Positive&&(!pages_.plan().unpack(response,batch)||batch.size()!=std::size_t(groupCount_))){
             error=tr("Invalid SUBUDS batch length or DID order.");logCanProblem(error,response);result=Reply::Fault;
         }
     }
-    const int count=d->subuds?wire_.size():groupCount_;
+    const int count=groupCount_;
     if(!d->subuds&&count>1&&result==Reply::Positive){
         std::size_t offset=1;
         for(int i=0;i<count;++i){
@@ -1662,7 +1724,7 @@ void EcuLoggerWindow::pollOne()
     // forever. An excluded channel is not a transport fault: no auto-reconnect
     // is started for it.
     const bool individual=!d->subuds&&count==1;
-    bool exclude=individual&&result==Reply::Negative&&lastNrc_==0x31;
+    bool exclude=(tcuOffline_&&d->parameters[row].tcu)||rejectedSingle||(individual&&result==Reply::Negative&&lastNrc_==0x31);
     std::vector<double> values(count);
     std::vector<char> computed(count,1);
     if(result==Reply::Positive){
@@ -1735,7 +1797,10 @@ void EcuLoggerWindow::pollOne()
             rebuilding_=false;
         }
         wire_.erase(wire_.begin()+cursor_);
-    }else cursor_+=count;
+    }else{
+        if(d->subuds)pages_.advance();
+        cursor_+=count;
+    }
     if(cursor_==wire_.size()){
         cursor_=0;
         if(polling_){
@@ -2168,12 +2233,15 @@ void EcuLoggerWindow::saveSessionChunk()
 
 bool EcuLoggerWindow::recoverSession(QString &error)
 {
+    if(stopRequested_)return false;
     logEvent(tr("SUBUDS lost dynamic DIDs. Rechecking ECU identity."));
     Bytes r;
-    if(exchange({0x10,3},0x50,3,r,error)!=Reply::Positive||
+    if(exchange({0x10,3},0x50,3,r,error)!=Reply::Positive||stopRequested_||
        exchange({0x22,0xf1,0x82},0x62,0xf1,r,error)!=Reply::Positive)return false;
     if(subudsEcuId(r)!=ecuId_.toStdString()){error=tr("ECU changed during recovery.");return false;}
-    if(!configureSubuds(error))return false;
+    // A recovery in the middle of a cycle must not restart at page zero.
+    pages_.installed=installPlan(pages_.plan(),error);
+    if(!pages_.installed)return false;
     logEvent(tr("SUBUDS session restored."));
     return true;
 }

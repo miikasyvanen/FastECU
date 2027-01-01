@@ -39,8 +39,13 @@ uses 10 and 18 hex. Select one controller if the adapter cannot add a filter.
 SUBUDS and Learning Table Values remain ECU-only. DTC operations use the selected module routes.
 
 Use a single XML with compatible modules for the same protocol in dual
-mode. Select at least one available channel per controller. If the TCU
-is absent, choose ECU only. OBD checks Mode 01 support per controller.
+mode. Select at least one available channel per controller. If the secondary TCU
+does not respond during identification or has no usable selected channels,
+the logger can continue with the ECU. A TCU timeout after a valid ECU
+sample also allows ECU logging to continue. Reconnect to retry the TCU.
+Adapter failures and unresolved pending replies still require recovery.
+Disconnect restores XML candidates and choices hidden by identification.
+The next connection checks support again. OBD checks Mode 01 support per controller.
 SSM checks capability bits and ROM mappings independently. Generic
 parameters without capability metadata are candidates until verified.
 A successful XML load alone cannot establish vehicle compatibility.
@@ -92,7 +97,10 @@ After optional identification, FastECU enters the extended session
 (`10 03`) and reads the five-byte ROM ID (`22 F1 82`) on the selected
 route. Verify that every selected channel maps to this ROM. Setup changes
 temporary diagnostic state by clearing dynamic DIDs (`2C 03`) and defining
-the logging DIDs. Each cycle reads them together with service 22.
+the logging DIDs. Service 22 reads one group at a time. Large selections
+are divided into groups that fit the controller limits. Switching groups
+redefines the temporary DIDs and can reduce the sample rate. Each completed
+cycle produces one CSV row, so values in a row are sampled sequentially.
 
 ## Console and identification
 
@@ -125,7 +133,10 @@ adapter and use **Connect > Connect to ECU** to retry. Unconfirmed release
 blocks acquisition and persistent driver errors may require restarting FastECU.
 
 A SUBUDS reply of `7F 22 31` triggers one session recovery with an ID check
-and DID rebuild. This is separate from transport reconnection.
+and DID rebuild. If the read is rejected again, the logger splits the
+group and retries smaller groups (up to 32 splits). A rejected single
+channel can be excluded while other groups remain. Setup failures, loss
+of transport and a changed ROM ID do not identify an unsupported channel.
 
 A negative or incorrectly sized grouped SSM reply switches to individual
 reads at the same cursor for the rest of the connection. The discarded

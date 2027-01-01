@@ -108,7 +108,7 @@ bool EcuLoggerWindow::runDiagnostic(QString &error)
         const auto result=exchange(batch.request,0x62,-1,reply,error);
         if(result==Reply::Fault)return false;
         const auto refusal=error;
-        if(!installPlan(subudsPlan_,error))return false;
+        if(!installPlan(pages_.plan(),error))return false;
         if(result==Reply::Negative)return show(refusal);
         if(!batch.unpack(reply,data)||!plan.render(data,lines)){lines.clear();return show(tr("Invalid learning response."));}
         return show({});
@@ -239,7 +239,7 @@ void EcuLoggerWindow::updateDiagnostics()
 {
     if(!diagModule_||!diagConnect_)return;
     const auto *d=definition();
-    const int mask=!d?0:d->dual?3:d->tcu?2:1;
+    const int mask=!d?0:d->dual?(tcuOffline_?1:3):d->tcu?2:1;
     const bool changed=diagModule_->property("mask").toInt()!=mask;
     if(changed){
         QSignalBlocker lock(diagModule_);diagModule_->clear();diagModule_->setProperty("mask",mask);
@@ -299,7 +299,7 @@ bool EcuLoggerWindow::readDiagnostics(QString &error)
     if(clear&&requestedModules_==3)return true;
     bool fatal=false;
     for(int m=0;m<2&&!fatal&&!stopRequested_;++m){
-        if(!(requestedModules_&(1<<m))||(!d->dual&&bool(m)!=d->tcu))continue;
+        if((m&&tcuOffline_)||!(requestedModules_&(1<<m))||(!d->dual&&bool(m)!=d->tcu))continue;
         const auto route=m?LoggerRoute::Transmission:LoggerRoute::Engine;
         const QString module=m?"TCU":"ECU";
         QStringList notes;
