@@ -47,6 +47,7 @@ jobs:
           python3 tests/test_j2534_bridge_offline.py
           python3 tests/test_j2534_responsive_read.py
           python3 tests/test_j2534_mxe_layout.py
+          python3 tests/test_obdx_dvi.py
           python3 tests/hitachi_prewrite/run_tests.py
           python3 tests/ecu_logger/run_tests.py
           python3 tests/test_release_assets.py

@@ -1612,9 +1612,10 @@ void EcuLoggerWindow::pollOne()
     Reply result=Reply::Waiting;
     if(!cycleClock_.isValid())cycleClock_.start();
     const auto stageStart=cycleClock_.nsecsElapsed();
+    const bool fastDvi=port_.toStdString().find("[Native DVI]")!=std::string::npos;
     if(!awaiting_){
         if(!polling_)return;
-        busy_=true;updateControls();
+        busy_=true;if(!fastDvi)updateControls();
         const auto requestStart=cycleClock_.nsecsElapsed();
         uiNs_+=requestStart-stageStart;
         const auto route=d->parameters[row].tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
@@ -1649,6 +1650,15 @@ void EcuLoggerWindow::pollOne()
         }
         waitStartNs_=cycleClock_.nsecsElapsed();
         txNs_+=waitStartNs_-requestStart;
+        // Native OBDX Pro VX DVI delivers ECU replies via condition_variable as
+        // soon as frames arrive; read immediately instead of waiting a Windows
+        // QTimer tick (~15.6 ms) between transmit and receive.
+        if(fastDvi&&awaiting_&&result==Reply::Waiting){
+            const auto rxStart=cycleClock_.nsecsElapsed();
+            result=receiveStep(response,error);
+            waitStartNs_=cycleClock_.nsecsElapsed();
+            rxNs_+=waitStartNs_-rxStart;
+        }
     } else {
         waitNs_+=stageStart-waitStartNs_;
         result=receiveStep(response,error);
@@ -1675,7 +1685,7 @@ void EcuLoggerWindow::pollOne()
     }
     const bool transportFault=result==Reply::Fault;
     bool diagnosticFault=false;
-    if(result==Reply::Waiting){pollTimer_->start(5);return;}
+    if(result==Reply::Waiting){if(fastDvi)updateControls();pollTimer_->start(fastDvi?0:5);return;}
     std::vector<Bytes> batch;
     bool rejectedSingle=false;
     if(d->subuds){
@@ -1847,7 +1857,8 @@ void EcuLoggerWindow::pollOne()
         return;
     }
     if(!polling_)setStatus(tr("Polling stopped."));
-    updateControls();if(polling_)pollTimer_->start(d->subuds?subudsInterval_:10);
+    if(!fastDvi||!polling_||exclude||result!=Reply::Positive)updateControls();
+    if(polling_)pollTimer_->start(fastDvi?0:(d->subuds?subudsInterval_:10));
 }
 void EcuLoggerWindow::toggleRecording()
 {

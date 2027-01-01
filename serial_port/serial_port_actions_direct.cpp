@@ -3,7 +3,9 @@
 // PVS-Studio Static Code Analyzer for C, C++, C#, and Java: https://pvs-studio.com
 
 #include "serial_port_actions_direct.h"
+#include "obdx_dvi_core.h"
 #include <QDir>
+#include <QSet>
 #include <QThread>
 #include <QEventLoop>
 #include <QEvent>
@@ -438,6 +440,51 @@ QStringList SerialPortActionsDirect::check_serial_ports()
 #if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
     QStringList j2534_interfaces;
     installed_drivers = getAllJ2534DriversNames();
+    // Auto-detect OBDX Pro VX USB CDC ports (STM32 VID 0x0483 / PID 0x5740)
+    // and expose them directly in native DVI binary mode (no vendor DLL or bridge).
+    QSet<QString> availablePortNames;
+    QStringList obdxPorts;
+    for (const QSerialPortInfo &serialPortInfo : serialPortsInfo)
+    {
+        availablePortNames.insert(serialPortInfo.portName().toUpper());
+        if (serialPortInfo.hasVendorIdentifier() &&
+            serialPortInfo.hasProductIdentifier() &&
+            serialPortInfo.vendorIdentifier() == obdx_dvi::kUsbVendorId &&
+            serialPortInfo.productIdentifier() == obdx_dvi::kUsbProductId &&
+            !obdxPorts.contains(serialPortInfo.portName(), Qt::CaseInsensitive))
+        {
+            obdxPorts.append(serialPortInfo.portName());
+        }
+    }
+    {
+        QSettings usbReg("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Enum\\USB", QSettings::NativeFormat);
+        for (const QString &devKey : usbReg.childGroups())
+        {
+            if (!devKey.contains(QStringLiteral("VID_0483"), Qt::CaseInsensitive) ||
+                !devKey.contains(QStringLiteral("PID_5740"), Qt::CaseInsensitive))
+                continue;
+            usbReg.beginGroup(devKey);
+            for (const QString &instKey : usbReg.childGroups())
+            {
+                const QString port = usbReg.value(instKey + QStringLiteral("/Device Parameters/PortName")).toString().trimmed();
+                if (!port.isEmpty() && availablePortNames.contains(port.toUpper()) &&
+                    !obdxPorts.contains(port, Qt::CaseInsensitive))
+                {
+                    obdxPorts.append(port);
+                }
+            }
+            usbReg.endGroup();
+        }
+    }
+    for (const QString &port : obdxPorts)
+    {
+        const QString obdxName = QStringLiteral("OBDX Pro VX (%1) [Native DVI]").arg(port);
+        if (!installed_drivers.contains(obdxName))
+        {
+            installed_drivers.insert(obdxName, QStringLiteral("obdx-dvi://") + port);
+            emit LOG_D("Native OBDX DVI: " + obdxName + " -> obdx-dvi://" + port, true, true);
+        }
+    }
     for (const QString &installed_vendor : installed_drivers.keys())
     {
         j2534_interfaces.append(installed_vendor);
