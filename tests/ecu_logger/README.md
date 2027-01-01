@@ -255,7 +255,7 @@ your ECU. The adapter must be dedicated to this session. Use the correct
 endpoint from the XML (7E0/7E8 or 7A2/7AA, 500 kbit/s). No endpoint scanning.
 
 After the optional calibration lookup, Start enters the extended diagnostic session and checks the five-byte F182
-ECU ID against the selected ecuparams. Only an exact match is used. Each
+ECU ID against the selected ecuparams. Exact IDs take priority over explicit XML masks. Each
 successful setup clears all temporary dynamic DIDs (2C 03), defines logging
 DIDs and reads them in one 22 request per cycle. This changes temporary
 diagnostic state. A lost dynamic DID response (7F 22 31) triggers one
@@ -405,7 +405,7 @@ If the file is missing or invalid, automatic axes remain available.
 ## Definition scope
 
 Generic RomRaider SSM2 parameters/switches (CAN ISO15765 and K-Line),
-SSM ecuparams selected by an exact five-byte ECU ID, and OBD mode 01
+SSM ecuparams selected by five-byte ECU ID or explicit mask, and OBD mode 01
 parameters (CAN ISO15765) are supported. XML supplies addresses/PIDs,
 conversion expressions, storage and units. SSM initialization filters
 capability bits where present; generic definitions without such metadata
@@ -417,6 +417,26 @@ bit masks/shifts. Other formulas, unsupported storage and unavailable parameters
 are not fabricated as zero. SSM1, remote interfaces, 29-bit CAN,
 and external sensors are not included. Native Qt XML parsing and live
 ECU compatibility are not confirmed in this environment.
+
+## Optional ROM ID masks
+
+FastECU extends RomRaider-style SSM and SUBUDS `ecuparam` entries with
+an optional `mask` attribute. This example illustrates syntax only.
+
+```xml
+<ecu id="1200000002" mask="FF000000FF">
+    <address>0x123456</address>
+</ecu>
+```
+
+Use ten hex digits for each ID and mask. The example matches 12xxxxxx02.
+A set bit must match. Omit the mask for an exact match. An exact match
+wins, then the rule with the most set bits. Equally specific matches with
+different address lists disable that channel. Invalid or all-zero masks
+invalidate the parameter. Use the same data width for all masked variants.
+Only share a rule across verified ROMs with identical addresses and decoding.
+Reconnect still compares the full ID. Other XML readers may ignore the
+extension or reject it when validating against the original DTD.
 
 ## Logger targets
 

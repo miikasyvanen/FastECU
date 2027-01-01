@@ -130,6 +130,34 @@ int main(int argc,char **argv) {
     assert(channel.byEcu.size()==3&&channel.byEcu.at("BB2CA07207")[1]==0xfff8ab2b);
     assert(channel.byEcu.at("92045C7007")[0]==0x51802394&&channel.conversions.first().type.littleEndian);
     assert(!loadDefinitions(fileName,"K-Line",definitions,error,unsupported));
+    write(R"xml(<logger><protocols><protocol id="SH725XX">
+    <transports><transport id="iso15765"><module id="ecu" tester="7E0" address="7E8"/></transport></transports>
+    <ecuparams><ecuparam id="M" name="Masked">
+    <ecu id="1200000002" mask="FF000000FF"><address>0x123456</address></ecu>
+    <ecu id="12a0000002" mask="fff00000ff"><address>0x123457</address></ecu>
+    <ecu id="12A473B102"><address>0x123458</address></ecu>
+    <ecu id="1200700002" mask="FF00F000FF"><address>0x123459</address></ecu>
+    <ecu id="1200000002" mask="FF000000FF"><address>0x123456</address></ecu>
+    <conversions><conversion units="raw"/></conversions></ecuparam>
+    </ecuparams></protocol></protocols></logger>)xml");
+    assert(loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
+    const auto &masked=definitions.first().parameters.first();
+    auto expect=[&](const std::string &id,unsigned address){
+        const auto *match=addressFor(masked,id);
+        assert(match&&match->size()==1&&match->front()==address);
+    };
+    expect("12B433B102",0x123456);
+    expect("12A433B102",0x123457);
+    expect("12A473B102",0x123458);
+    assert(!addressFor(masked,"12A473B202")&&!addressFor(masked,"12A433B103"));
+    assert(!addressFor(masked,"13A433B102")&&!addressFor(masked,"12"));
+    for(const QByteArray &bad:QList<QByteArray>{"","FF","0000000000","FG000000FF","+F000000FF"}){
+        QDomDocument doc;
+        assert(doc.setContent(QByteArray("<ecuparam id='M' name='Invalid'><ecu id='1200000002' mask='")+bad+
+            "'><address>0x123456</address></ecu><conversions><conversion units='raw'/></conversions></ecuparam>"));
+        QVector<Parameter> rows;
+        assert(!parseEcuParameter(doc.documentElement(),rows,true));
+    }
     write("<logger><protocols>");assert(!loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
     write(R"xml(<config><logger><ecu id="92045C7007"><protocol id="SSM"><parameters><gauges><parameter id="J01"/></gauges><lower_panel><parameter id="E2"/></lower_panel></parameters><switches><switch id="S01"/></switches></protocol></ecu><ecu id="C000A04007"><protocol id="SSM"><parameters><gauges><parameter id="E99"/></gauges></parameters></protocol></ecu></logger></config>)xml");
     const auto ids=savedLoggerSelection(fileName,"92045C7007","SSM");

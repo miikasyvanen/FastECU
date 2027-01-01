@@ -262,7 +262,7 @@ int main(int argc,char **argv){
         sub.write(R"xml(<logger><protocols><protocol id="SH725XX">
           <transports><transport id="iso15765"><module id="ecu" tester="7E0" address="7E8"/>
           <module id="ecu" tester="7A2" address="7AA"/></transport></transports>
-          <ecuparams><ecuparam id="map" name="Pressure"><ecu id="92045C7007"><address>0x1234</address></ecu>
+          <ecuparams><ecuparam id="map" name="Pressure"><ecu id="9200000007" mask="FF000000FF"><address>0x1234</address></ecu>
           <conversions><conversion units="kPa"/><conversion units="psi" expr="x*0.145"/></conversions>
           </ecuparam></ecuparams>
           <learning damtype="uint8" damexpr="x/16"><learningecu ids="92045C7007" dam="0xf81100"/></learning>

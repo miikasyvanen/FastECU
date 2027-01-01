@@ -19,7 +19,7 @@ void EcuLoggerWindow::queueDiagnostic(int operation)
         QMap<QString,int> rows;
         const auto &parameters=definition()->parameters;
         for(int i=0;i<parameters.size();++i)
-            if(available_[i]&&!parameters[i].ecuIds.empty())rows.insert(parameters[i].id,i);
+            if(available_[i]&&parameters[i].byEcu.count(ecuId_.toStdString()))rows.insert(parameters[i].id,i);
         int locator=-1,offset=0;
         if(rows.contains("E173"))locator=flkcIndex_=rows["E173"];
         else if(rows.contains("E31")&&rows.contains("E41")){

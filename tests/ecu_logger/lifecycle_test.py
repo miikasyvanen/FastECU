@@ -92,7 +92,7 @@ struct SerialPortActions{
     void empty(){incoming.push_back({true,{}});}void fail(){incoming.push_back({false,{}});}
 };
 struct Conversion{Storage type;QString expression="x/4";int decimals=0;};
-struct Parameter{bool tcu=false;std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1,bit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
+struct Parameter{bool tcu=false;std::vector<MaskedAddress> masked;std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1,bit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
@@ -321,6 +321,26 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  assert(w.autoReconnectAttempts_==0&&!w.owned_&&!w.fault_&&!w.connected_&&!w.polling_&&!w.reconnectPending_);
  assert(w.statusText_.find("different ECU responded")!=QString::npos&&w.statusText_.find("92045C7007")!=QString::npos&&w.statusText_.find("released")!=QString::npos);
  assert(w.startButton.enabled&&w.startButton.text=="Start");});
+ test("SSM resolves a masked address before issuing A8",[]{
+    EcuLoggerWindow w;w.def.id="SSM";auto &p=w.def.parameters[0];
+    p.masked.push_back({0x9200000007ULL,0xff000000ffULL,{0x123456,0x123457}});
+    w.ssmIdentity();assert(w.connectEcu()&&w.available_[0]);
+    assert(w.valueRequest(0)==ssmRequest({0x123456,0x123457}));w.disconnectEcu();
+ });
+ test("Masked SUBUDS selects a family address but preserves full ROM ID",[]{
+    EcuLoggerWindow w;w.subuds();auto &p=w.def.parameters[0];p.byEcu.clear();
+    p.masked.push_back({0x9200000007ULL,0xff000000ffULL,{0xfff8ab2a,0xfff8ab2b}});
+    w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,0});
+    assert(w.connectEcu()&&w.ecuId_=="92045C7007"&&w.polling_);w.disconnectEcu();
+ });
+ test("Ambiguous family does not install SUBUDS DIDs",[]{
+    EcuLoggerWindow w;w.subuds();auto &p=w.def.parameters[0];p.byEcu.clear();
+    p.masked.push_back({0x9200000007ULL,0xff000000ffULL,{1,2}});
+    p.masked.push_back({0x9204000000ULL,0xffff000000ULL,{3,4}});
+    assert(!w.connectEcu()&&!w.polling_);
+    for(const auto &frame:w.adapter.sent)assert(frame.empty()||frame[0]!=0x2c);
+    w.disconnectEcu();
+ });
  test("SUBUDS auto-reconnect refuses a different ECU before installing temporary DIDs",[]{EcuLoggerWindow w;w.subudsOk();assert(w.ecuId_=="92045C7007");w.def.parameters[0].byEcu["92045C7008"]={0xfff8ab2a,0xfff8ab2b};w.adapter.sent.clear();w.adapter.fail();w.tick();w.tick();assert(w.fault_&&w.reconnectPending_&&w.owned_);w.calibration();w.vin();w.adapter.reply({0x50,3,0,50,1,244},w.def.ecu);w.adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,8},w.def.ecu);w.attemptReconnect();assert(w.autoReconnectAttempts_==1&&w.fault_&&w.statusText_.find("different ECU responded")!=QString::npos&&w.statusText_.find("Temporary definitions were not installed")!=QString::npos);bool didWrite=false;for(const auto &f:w.adapter.sent)if(!f.empty()&&f[0]==0x2c)didWrite=true;assert(!didWrite);w.disconnectEcu();});
  test("Auto-reconnect paused while the interface is busy",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_);w.acquireGuard_=[] {return QString("ROM write in progress");};w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();w.attemptReconnect();assert(!w.owned_&&!w.connected_&&w.statusText_.find("busy")!=QString::npos&&w.reconnectPending_&&w.reconnectTimer_.active);w.disconnectEcu();});
  test("Auto-reconnect gives up after the bounded attempts",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.fail();w.tick();assert(w.fault_);w.adapter.openOk=false;w.attemptReconnect();w.attemptReconnect();w.attemptReconnect();assert(w.autoReconnectAttempts_==3&&!w.owned_&&!w.connected_);w.attemptReconnect();assert(w.statusText_.find("Auto-reconnect failed")!=QString::npos);});

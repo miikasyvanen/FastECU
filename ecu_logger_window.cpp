@@ -354,12 +354,13 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
                 QVector<Parameter> rows;
                 QHash<QString,int> indexes;
                 for(const auto &p:d.parameters){
-                    if(p.ecuIds.empty()){rows.append(p);continue;}
+                    if(p.ecuIds.empty()&&p.masked.empty()){rows.append(p);continue;}
                     const auto key=p.id+"/"+QString::number(p.addresses.size());
                     if(!indexes.contains(key)){
-                        indexes.insert(key,rows.size());rows.append(p);rows.last().ecuIds.clear();
+                        indexes.insert(key,rows.size());rows.append(p);rows.last().ecuIds.clear();rows.last().masked.clear();
                     }
                     auto &row=rows[indexes.value(key)];
+                    row.masked.insert(row.masked.end(),p.masked.begin(),p.masked.end());
                     for(const auto &id:p.ecuIds){row.ecuIds.push_back(id);row.byEcu[id]=p.addresses;}
                 }
                 d.parameters=rows;
@@ -565,6 +566,21 @@ void EcuLoggerWindow::logStart()
     if(definition()->dual)logEvent(tr("TCU ID: %1").arg(shown(tcuId_)));
     if(!cvn_.isEmpty())logEvent(tr("CVN: %1").arg(cvn_));
     if(!vin_.isEmpty())logEvent(tr("VIN: %1").arg(vin_));
+    if(debugLogEnabled_)for(int row:cycle_){
+        const auto &p=definition()->parameters[row];
+        if(p.masked.empty())continue;
+        const auto &id=definition()->dual&&p.tcu?tcuId_:ecuId_;
+        const MaskedAddress *rule=nullptr;
+        const auto *addresses=addressFor(p,id.toStdString(),&rule);
+        if(!addresses)continue;
+        QStringList bytes;
+        for(auto address:*addresses)bytes.append(QString::number(address,16).toUpper());
+        const auto match=rule?QStringLiteral("MASKED mask=%1 pattern=%2")
+            .arg(rule->mask,10,16,QLatin1Char('0')).arg(rule->pattern,10,16,QLatin1Char('0')).toUpper()
+            :QStringLiteral("EXACT");
+        debugLog("mapping",QStringLiteral("ROM ID=%1 parameter=%2 match=%3 addresses=%4")
+            .arg(id,p.id,match,bytes.join(",")));
+    }
     consoleHeader_=console_->toPlainText().mid(sessionOffset_).trimmed();
     if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start file log or Save full session."));
 }
@@ -666,7 +682,7 @@ void EcuLoggerWindow::populateParameters() {
         for(int i=0;i<count;++i){
             const auto &p=d->parameters[i];
             auto *check=new QTableWidgetItem;
-            available_[i]=p.ecuIds.empty();
+            available_[i]=p.ecuIds.empty()&&(d->subuds||p.masked.empty());
             const bool first=i==0||(d->dual&&p.tcu&&!d->parameters[i-1].tcu);
             selected_[i]=selectionEdited_?saved.contains(p.id):(first&&available_[i]);
             check->setCheckState(selected_[i]?Qt::Checked:Qt::Unchecked);
@@ -846,9 +862,9 @@ Bytes EcuLoggerWindow::valueRequest(int row) const
     if(!d||row<0||row>=d->parameters.size()||!available_[row])return {};
     const auto &p=d->parameters[row];
     if(d->id=="OBD")return {1,static_cast<uint8_t>(p.pid)};
-    if(p.byEcu.empty())return ssmRequest(p.addresses);
-    const auto found=p.byEcu.find((d->dual&&p.tcu?tcuId_:ecuId_).toStdString());
-    return found==p.byEcu.end()?Bytes():ssmRequest(found->second);
+    if(p.byEcu.empty()&&p.masked.empty())return ssmRequest(p.addresses);
+    const auto *found=addressFor(p,(d->dual&&p.tcu?tcuId_:ecuId_).toStdString());
+    return found?ssmRequest(*found):Bytes();
 }
 
 // Returns 1 when the value was converted, 0 when the response length/structure
@@ -919,7 +935,7 @@ void EcuLoggerWindow::updateAvailability()
         if(available_[i])parameters_->item(i,0)->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);
         else parameters_->item(i,0)->setFlags(Qt::NoItemFlags);
         const QString qualification=!available_[i]?tr("Not applicable to this ECU."):
-            d->subuds?tr("Exact ECU ID mapping in XML."):
+            (!p.masked.empty()||d->subuds)?tr("ROM ID mapping in XML."):
             (d->id=="SSM"&&p.ecuByte<0?(p.ecuIds.empty()?tr("XML candidate: no ECU-specific capability bit; verify the definition against the ECU."):tr("Exact ECU ID mapping in XML.")):tr("ECU reports support."));
         parameters_->item(i,1)->setToolTip(p.id+"\n"+p.description+"\n"+qualification);
     }
@@ -1012,7 +1028,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         identityLabel_->setText(tr("ECU ID: %1").arg(ecuId_));
         bool unavailable=false;
         for(int i=0;i<available_.size();++i){
-            available_[i]=d->parameters[i].byEcu.count(id)!=0;
+            available_[i]=addressFor(d->parameters[i],id)!=nullptr;
             if(!available_[i]&&selected_[i])unavailable=true;
         }
         if(available_.indexOf(true)<0){
@@ -1054,7 +1070,9 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 if(d->can&&!secondary_&&!readVehicleInfo(error))return false;
                 for(int i=0;i<d->parameters.size();++i){
                     const auto &p=d->parameters[i];
-                    if(p.tcu==tcu)available_[i]=ssmAvailable(init,id,p.ecuIds,p.ecuByte,p.ecuBit);
+                    if(p.tcu!=tcu)continue;
+                    available_[i]=p.masked.empty()?ssmAvailable(init,id,p.ecuIds,p.ecuByte,p.ecuBit):
+                        addressFor(p,id)&&ssmAvailable(init,id,{},p.ecuByte,p.ecuBit);
                 }
             }
         }
@@ -1107,10 +1125,9 @@ bool EcuLoggerWindow::configureSubuds(QString &error)
     std::vector<std::vector<std::uint32_t>> channels;
     for(int i=0;i<selected_.size();++i){
         if(!selected_[i]||!available_[i])continue;
-        const auto &mapping=d->parameters[i].byEcu;
-        const auto it=mapping.find(id);
-        if(it==mapping.end()){error=tr("Missing SUBUDS address.");return false;}
-        channels.push_back(it->second);
+        const auto *addresses=addressFor(d->parameters[i],id);
+        if(!addresses){error=tr("Missing SUBUDS address.");return false;}
+        channels.push_back(*addresses);
     }
     if(!subudsPlan_.build(channels,d->id=="MPC574XR")){
         error=tr("SUBUDS request exceeds ECU limits. Select fewer channels.");return false;
@@ -1192,7 +1209,7 @@ bool EcuLoggerWindow::connectEcu(){
     openAndInitialize(error);
     busy_=false;
     if(connected_){
-        int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].ecuByte<0)++candidates;
+        int candidates=0;for(int i=0;i<available_.size();++i)if(available_[i]&&d->id=="SSM"&&d->parameters[i].ecuIds.empty()&&d->parameters[i].masked.empty()&&d->parameters[i].ecuByte<0)++candidates;
         if(candidates)emit LOG_W(tr("ECU Logger: %1 generic XML candidates without an ECU capability bit; check definition compatibility.").arg(candidates),true,true);
         const QString info=tr("Connected | %1 | %2 applicable parameters (%3 XML-only) | %4 skipped definitions").arg(d->id).arg(available_.count(true)).arg(candidates).arg(d->skipped);
         identityLabel_->setText(identityText());

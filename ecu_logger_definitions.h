@@ -26,6 +26,7 @@ struct Parameter {
     QString id, name, description;
     std::vector<std::uint32_t> addresses;
     std::vector<std::string> ecuIds;
+    std::vector<MaskedAddress> masked;
     std::map<std::string,std::vector<std::uint32_t>> byEcu;
     int pid=-1, ecuByte=-1, ecuBit=-1;
     // <address bit="N"> data bit (logger.dtd). When 0..31 the converted value
@@ -180,13 +181,15 @@ inline bool parseCalculated(const QDomElement &e,const QVector<Parameter> &rows,
     return !p.conversions.isEmpty();
 }
 
-// Resolve variants only by an exact five-byte ECU ID, not CAL ID prefixes or
-// a default address. Reject overlapping ECU IDs for the same parameter.
+// Exact IDs remain the default. Only explicit five-byte masks enable family matching.
 inline bool parseEcuParameter(const QDomElement &e,QVector<Parameter> &variants,bool subuds=false,bool tcu=false) {
     variants.clear();QSet<QString> seen;
     if(e.tagName()!="ecuparam")return false;
     QSet<QString> conflicts;
-    if(!subuds){
+    bool hasMasks=false;
+    for(auto m=e.firstChildElement("ecu");!m.isNull();m=m.nextSiblingElement("ecu"))
+        if(m.hasAttribute("mask"))hasMasks=true;
+    if(!subuds&&!hasMasks){
         for(auto m=e.firstChildElement("ecu");!m.isNull();m=m.nextSiblingElement("ecu"))
             for(const auto &entry:m.attribute("id").split(',')){
                 const auto id=entry.trimmed().toUpper();
@@ -198,19 +201,28 @@ inline bool parseEcuParameter(const QDomElement &e,QVector<Parameter> &variants,
     for(QDomElement m=e.firstChildElement("ecu");!m.isNull();m=m.nextSiblingElement("ecu")) {
         Parameter p;p.tcu=tcu;
         if(!parseParameter(e,false,p,m,subuds))return false;
-        if(subuds && !variants.isEmpty() && variants.first().addresses.size()!=p.addresses.size())return false;
+        if((subuds||hasMasks)&&!variants.isEmpty()&&variants.first().addresses.size()!=p.addresses.size())return false;
+        static const QRegularExpression hexId("^[0-9A-F]{10}$");
+        const auto mask=m.attribute("mask","FFFFFFFFFF").trimmed().toUpper();
+        if(!hexId.match(mask).hasMatch()||mask=="0000000000")return false;
         for(const QString &entry:m.attribute("id").split(',')) {
             const QString id=entry.trimmed().toUpper();
+            if(mask!="FFFFFFFFFF"){
+                if(!hexId.match(id).hasMatch())return false;
+                p.masked.push_back({id.toULongLong(nullptr,16),mask.toULongLong(nullptr,16),p.addresses});
+                continue;
+            }
             if(!validEcuId(id.toStdString()))return false;
             if(conflicts.contains(id))continue;
             if(seen.contains(id))return false;
             seen.insert(id);p.ecuIds.push_back(id.toStdString());
         }
-        if(p.ecuIds.empty())continue;
+        if(p.ecuIds.empty()&&p.masked.empty())continue;
         if(subuds){
-            if(variants.isEmpty())variants.append(p);
+            if(variants.isEmpty()){variants.append(p);variants.first().masked.clear();}
             auto &group=variants.first();
             for(const auto &id:p.ecuIds)group.byEcu.emplace(id,p.addresses);
+            group.masked.insert(group.masked.end(),p.masked.begin(),p.masked.end());
             group.ecuIds.clear();
         }else variants.append(p);
     }

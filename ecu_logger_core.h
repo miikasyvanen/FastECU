@@ -174,6 +174,38 @@ inline std::string ssmEcuId(const Bytes &payload,bool can) {
 inline bool validEcuId(const std::string &id) {
     return id.size()==10&&std::all_of(id.begin(),id.end(),[](char c){return (c>='0'&&c<='9')||(c>='A'&&c<='F');})&&id!="0000000000"&&id!="FFFFFFFFFF";
 }
+struct MaskedAddress {
+    std::uint64_t pattern,mask;
+    std::vector<std::uint32_t> addresses;
+};
+
+// The caller validates the five-byte hex strings. Never use a partial ID
+// for identity checks, saved profiles or reconnect.
+template<class P>
+inline const std::vector<std::uint32_t> *addressFor(const P &p,const std::string &id,
+                                                    const MaskedAddress **matched=nullptr) {
+    if(matched)*matched=nullptr;
+    if(!validEcuId(id))return nullptr;
+    const auto exact=p.byEcu.find(id);
+    if(exact!=p.byEcu.end())return &exact->second;
+    if(p.masked.empty())return nullptr;
+    const auto value=std::strtoull(id.c_str(),nullptr,16);
+    const MaskedAddress *best=nullptr;
+    unsigned specificity=0;
+    bool conflict=false;
+    for(const auto &rule:p.masked){
+        if(((value^rule.pattern)&rule.mask)!=0)continue;
+        unsigned bits=0;
+        for(auto mask=rule.mask;mask;mask&=mask-1)++bits;
+        if(bits>specificity){
+            best=&rule;specificity=bits;conflict=false;
+        }else if(bits==specificity&&best&&best->addresses!=rule.addresses)conflict=true;
+    }
+    if(conflict||!best)return nullptr;
+    if(matched)*matched=best;
+    return &best->addresses;
+}
+
 // ISO15765 supplies an assembled reply, without the four-byte CAN ID here.
 inline std::string vehicleVin(const Bytes &payload,bool uds=false) {
     if(payload.size()!=20)return {};
