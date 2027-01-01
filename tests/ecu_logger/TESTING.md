@@ -162,3 +162,27 @@ Windows/non-Windows API doubles. Native folder links are absolute existing
 paths and all rows display the same separators. End file log updates the
 status only after checked finalization. Native ShellExecuteW and QFile behavior
 still require validation on the target Windows installation.
+
+## Diagnostics regression and hardware checks
+
+The native live test uses a mock adapter. It checks UDS status masks,
+SSM flags and terminators, CAN reply routing, diagnostics-only sessions,
+dual polling with CSV, cancellation, refusal, pending, timeout and failed
+verification after acknowledgement. The lifecycle tests exercise ROM
+ownership guards with a simulated transfer. Neither test writes a ROM.
+
+For hardware validation, record the adapter, protocol, XML version and
+request/response IDs. Keep vehicle identifiers out of public test reports.
+
+1. With the vehicle stationary, read codes without polling. Compare raw
+   status bytes, MIL, readiness and frame zero against a reference scan.
+2. Repeat while recording. Check separate ECU and TCU results, CSV
+   continuity, stale labels after disconnect and saved selections on reopen.
+3. On a bench, simulate ignition loss and adapter loss separately during
+   a read. Verify recovery of SUBUDS identifiers and no duplicate requests.
+4. Disconnect, confirm adapter release, perform an authorized ROM read,
+   then reconnect for diagnostics and resume logging. Never interrupt a
+   ROM operation to test ownership.
+5. Check Cancel first. Only with separate permission on a suitable bench,
+   save a report, clear one target and verify a single clear request,
+   automatic readback and subsequent live samples. Compare remaining codes.

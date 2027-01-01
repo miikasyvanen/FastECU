@@ -67,10 +67,21 @@ int main(int argc,char **argv){
             assert(false);
         };
         request("Read DTC");
-        wait([&]{return output->toPlainText().contains("P0335");});
-        assert(output->toPlainText().contains(uds?"confirmed":"temporary"));
+        auto *codes=w.findChild<QTableWidget*>("dtcTable");
+        wait([&]{return codes->rowCount()==1;});
+        assert(codes->item(0,2)->text().contains("P0335"));
+        assert(codes->item(0,3)->text().contains(uds?"Confirmed":"Temporary"));
+        if(!uds){
+            assert(codes->item(0,1)->text()=="P0335"&&codes->item(0,2)->text().contains("Crank sensor"));
+            assert(codes->item(0,3)->text().contains("Stored"));
+            adapter.ambiguousSsm=true;
+            request("Read DTC");
+            wait([&]{return codes->item(0,3)->text().contains("Unverified");});
+            adapter.ambiguousSsm=false;
+        }
+        auto *learning=w.findChild<QPlainTextEdit*>("learningResults");
         request("Learning Table Values");
-        wait([&]{return output->toPlainText().contains(uds?"DAM":"Learning");});
+        wait([&]{return learning->toPlainText().contains(uds?"DAM":"Learning");});
         const int before=adapter.clears;
         for(auto answer:{QMessageBox::Cancel,QMessageBox::Yes}){
             QTimer::singleShot(20,[answer]{
@@ -95,7 +106,77 @@ int main(int argc,char **argv){
             for(auto *a:w.findChildren<QAction*>())if(a->text()==label)return a;
             qFatal("Missing action %s",qPrintable(label));
         };
+    {
+        using namespace ecu_dtc;
+        Records rows;
+        assert(uds({0x59,2,255},rows)&&rows.isEmpty());
+        for(unsigned mask:{0u,4u,12u,128u,255u})for(unsigned status=0;status<256;++status){
+            assert(uds({0x59,2,uint8_t(mask),0xab,0xcd,0xef,uint8_t(status)},rows));
+            const auto r=rows.value(0xabcdef);
+            assert(r.status==status&&r.mask==mask);
+            const QStringList expected={"Test failed","Test failed this operation cycle","Pending DTC",
+                "Confirmed DTC","Test not completed since last clear","Test failed since last clear",
+                "Test not completed this operation cycle","Warning indicator requested"};
+            for(int bit=0;bit<8;++bit)assert(r.states().contains(expected[bit])==bool(status&mask&(1u<<bit)));
+            assert(bool(r.state&Temporary)==bool(mask&status&4));
+            assert(bool(r.state&Stored)==bool(mask&status&8));
+        }
+        assert(uds({0x59,2,255,1,2,3,4,1,2,3,8,2,3,4,0},rows)&&rows.size()==2&&rows.value(0x10203).status==12);
+        for(const auto &bad:std::vector<Payload>{{},{0x59,2},{0x59,1,0},{0x58,2,0},{0x59,2,0,1},{0x59,2,255,1,2,3}})
+            assert(!uds(bad,rows));
+        rows.clear();
+        assert(obd({0x43,0},3,true,false,rows)&&rows.isEmpty());
+        assert(!obd({0x43,1,1},3,true,false,rows)&&!obd({0x43,0,1,2},3,true,false,rows));
+        assert(!obd({0x47,0},3,true,false,rows)&&!obd({0x43,1},3,false,false,rows));
+        assert(obd({0x43,2,1,0x71,0xff,0xff},3,true,true,rows));
+        assert(obd({0x47,1,1,0x71},7,true,true,rows)&&rows.value(0x171).state==3);
+        assert(rows.value(65535).code()=="U3FFF"&&rows.value(0x171).code()=="P0171");
+        assert(clearAck({0x54},true)&&!clearAck({0x54,0},true)&&!clearAck({0x44},true));
+        assert(!readiness({0x41,1,2}).size()&&readiness({0x41,1,128,1,0,0}).contains("MIL ON"));
+        std::cout<<"PASS DTC framing, status masks, unknown and duplicate codes\n";
+    }
     write(false);
+    {
+        SerialPortActions bus;EcuLoggerWindow w(&bus);
+        auto *params=setup(w);
+        const auto initial=params->item(0,0)->checkState();
+        action(w,"Connect for diagnostics only")->trigger();
+        assert(w.connected()&&!w.polling()&&!w.recording());
+        auto *out=w.findChild<QPlainTextEdit*>("diagnosticResults");
+        auto *table=w.findChild<QTableWidget*>("dtcTable");
+        action(w,"Read DTC")->trigger();
+        assert(table->rowCount()==1&&table->item(0,1)->text()=="P0171");
+        auto confirm=[&](QMessageBox::StandardButton answer){
+            const int sent=bus.clearWrites;
+            QTimer::singleShot(10,[answer]{
+                auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                assert(box&&box->defaultButton()==box->button(QMessageBox::Cancel));
+                box->button(answer)->click();
+            });
+            action(w,"Clear DTC...")->trigger();
+            assert(bus.clearWrites==sent+(answer==QMessageBox::Yes?1:0));
+        };
+        confirm(QMessageBox::Cancel);
+        const int before=bus.storedReads;
+        bus.scripted={QByteArray::fromHex("000007E944"),QByteArray::fromHex("000007E87F0478"),QByteArray::fromHex("000007E844")};
+        confirm(QMessageBox::Yes);
+        assert(bus.scripted.isEmpty()&&bus.storedReads==before+1&&table->rowCount()==1);
+        assert(out->toPlainText().contains("Clear acknowledged")&&table->item(0,1)->text()=="P0171");
+        bus.scripted={QByteArray::fromHex("000007E87F0422")};
+        confirm(QMessageBox::Yes);
+        assert(out->toPlainText().contains("Clear refused")&&bus.storedReads==before+1);
+        bus.scripted={QByteArray::fromHex("000007E84400")};
+        confirm(QMessageBox::Yes);assert(out->toPlainText().contains("outcome unknown"));
+        bus.scripted={"timeout"};confirm(QMessageBox::Yes);bus.scripted.clear();
+        assert(out->toPlainText().contains("outcome unknown")&&bus.storedReads==before+1);
+        bus.scripted={QByteArray::fromHex("000007E844"),"failure"};
+        confirm(QMessageBox::Yes);
+        assert(out->toPlainText().contains("verification incomplete")&&!w.connected());
+        assert(params->item(0,0)->checkState()==initial&&table->item(0,3)->text().contains("Stale"));
+        button(w,"Stop")->click();assert(!w.ownsTransport());
+        std::cout<<"PASS diagnostics-only, foreign reply, pending, clear confirmation, timeout and failed verification\n";
+    }
+
     {
         EcuLoggerWindow w(&adapter);auto *table=setup(w);
         assert(w.isMaximized()&&button(w,"Start")->isHidden()&&button(w,"Stop")->isHidden());
@@ -355,7 +436,8 @@ int main(int argc,char **argv){
         QFile ssm(tmp.filePath("ssm.xml"));assert(ssm.open(QIODevice::WriteOnly));
         ssm.write(R"xml(<logger><protocols><protocol id="SSM">
           <transports><transport id="iso15765"><module id="ecu"/></transport></transports>
-          <dtcodes><dtcode name="P0335" tmpaddr="0x8e" memaddr="0xae" bit="0"/></dtcodes>
+          <dtcodes><dtcode id="D001" name="P0335" desc="Crank sensor" tmpaddr="0x8e" memaddr="0xae" bit="0"/>
+          <dtcode id="D002" name="(end of list, not a trouble code)" tmpaddr="0x34F" memaddr="0x34F" bit="0"/></dtcodes>
           <parameters><parameter id="P8" name="Learning"><address length="2">0x0E</address>
           <conversions><conversion units="rpm" expr="x/4"/></conversions>
           </parameter>
@@ -740,6 +822,19 @@ int main(int argc,char **argv){
         button(logger,"Start")->click();assert(logger.polling()&&bus.tcuFilter&&!ecu->isEnabled());
         button(logger,"Start file log")->click();
         wait([&]{return bus.tcuReads>=3;});
+        if(protocol=="OBD"){
+            auto *modules=logger.findChild<QComboBox*>("diagnosticModule");
+            modules->setCurrentIndex(modules->findData(3));
+            assert(!action(logger,"Clear DTC...")->isEnabled());
+            action(logger,"Read DTC")->trigger();
+            auto *table=logger.findChild<QTableWidget*>("dtcTable");
+            wait([&]{return table->rowCount()==2;});
+            assert(table->item(0,0)->text()!=table->item(1,0)->text());
+            assert(logger.polling()&&button(logger,"End file log")->isEnabled());
+            modules->setCurrentIndex(modules->findData(1));
+            button(logger,"Readiness / Freeze Frame")->click();
+            wait([&]{return logger.findChild<QPlainTextEdit*>("diagnosticResults")->toPlainText().contains("P0171");});
+        }
         button(logger,"Stop")->click();wait([&]{return !logger.ownsTransport();});
         const auto files=QDir(dir.path()).entryList({"*.csv"});assert(files.size()==1);
         QFile log(dir.filePath(files.first()));assert(log.open(QIODevice::ReadOnly));

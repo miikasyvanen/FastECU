@@ -260,7 +260,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     tabs->addTab(console_,tr("Console"));
     diagnosticText_=new QPlainTextEdit(tabs);diagnosticText_->setObjectName("diagnosticResults");
     diagnosticText_->setReadOnly(true);diagnosticText_->setFont(console_->font());
-    tabs->addTab(diagnosticText_,tr("Diagnostics"));
+    buildDiagnostics();
     split->addWidget(left);split->addWidget(tabs);split->setStretchFactor(0,1);split->setStretchFactor(1,2);split->setSizes({350,690});
     // On small or high-DPI screens keep the toolbar and footer accessible
     // even when the splitter cannot shrink below its panels' minimum sizes.
@@ -841,6 +841,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
         ssmPayload(rx_,static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(d->tester),payload);
     }
     if(payload.size()>=3&&payload[0]==0x7f&&payload[1]==requestSid_){
+        if(diagnostic_&&payload.size()!=3){awaiting_=false;error=tr("Malformed negative response.");return Reply::Fault;}
         if(payload[2]==0x78){pending_=true;return Reply::Waiting;}
         if((requestSid_==9&&expectedPid_==2)||expectedDidLow_==0x90)response=payload;
         lastNrc_=payload[2];awaiting_=false;error=tr("ECU refused request (NRC 0x%1).").arg(payload[2],2,16,QLatin1Char('0'));return Reply::Negative;
@@ -1042,6 +1043,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
             available_[i]=addressFor(d->parameters[i],id)!=nullptr;
             if(!available_[i]&&selected_[i])unavailable=true;
         }
+        if(diagnosticsOnly_)return true;
         if(available_.indexOf(true)<0){
             error=tr("No SUBUDS definitions for ECU ID %1.").arg(ecuId_);
             return false;
@@ -1077,6 +1079,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 if(result!=Reply::Positive)return false;
                 const auto id=ssmEcuId(init,d->can);
                 if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
+                ssmInitLength_[tcu]=int(init.size())-1;
                 if(secondary)tcuId_=QString::fromStdString(id);
                 else ecuId_=QString::fromStdString(id);
                 if(d->can&&!secondary&&!readVehicleInfo(error))return false;
@@ -1088,6 +1091,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 }
             }
         }
+        if(diagnosticsOnly_)return true;
         if(d->id=="SSM"){
             filterCalculated();
             if(!d->dual&&!d->tcu&&!selectionEdited_){
@@ -1175,6 +1179,7 @@ bool EcuLoggerWindow::openAndInitialize(QString &error)
     // No reset or release of an existing connection, even if opening fails.
     serial_->set_serial_port_list(QStringList()<<port_);serial_->set_add_ssm_header(false);serial_->set_add_iso9141_header(false);serial_->set_add_iso14230_header(false);serial_->set_is_iso14230_connection(false);serial_->set_is_can_connection(false);serial_->set_is_iso15765_connection(d->can);serial_->set_is_29_bit_id(false);serial_->set_can_speed("500000");serial_->set_serial_port_baudrate("4800");serial_->set_serial_port_parity(QSerialPort::NoParity);serial_->set_iso15765_source_address(d->tester);serial_->set_iso15765_destination_address(d->ecu);
     error.clear();
+    ++connectionEpoch_;
     owned_=serial_->open_serial_port_checked(error);
     if(owned_){
         const auto previousAvailability=available_;
@@ -1216,7 +1221,7 @@ bool EcuLoggerWindow::connectEcu(){
     if(!serial_->isDirectConnection()){QMessageBox::warning(this,tr("ECU Logger"),tr("This logger requires a local interface. The remote transport has no exclusive ownership contract."));return false;}
     if(serial_->is_serial_port_open()||serial_->get_is_comm_busy()){QMessageBox::warning(this,tr("Adapter busy"),tr("Disconnect the current adapter owner first. No connection was changed."));return false;}
     const auto *d=definition();if(!d||port_.isEmpty()){QMessageBox::warning(this,tr("ECU Logger"),tr("Select an interface and logger XML first."));return false;}
-    if((d->subuds||selectionEdited_)&&selected_.indexOf(1)<0){
+    if(!diagnosticsOnly_&&(d->subuds||selectionEdited_)&&selected_.indexOf(1)<0){
         setStatus(tr("Select at least one parameter before starting."));return false;
     }
     beginConsoleSession();
@@ -1238,6 +1243,7 @@ bool EcuLoggerWindow::connectEcu(){
     else{if(error.isEmpty())error=tr("ECU initialization failed.");setStatus(error+(owned_?tr(" Use the Connect menu to retry or disconnect."):QString()));}
     updateControls();
     if(!connected_){debugLog("connect",tr("failed: %1").arg(statusText_));logEvent(statusText_);emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
+    else if(diagnosticsOnly_)setStatus(tr("Connected for diagnostics."));
     else startPolling();
     return connected_;
 }
@@ -1248,6 +1254,8 @@ void EcuLoggerWindow::disconnectEcu()
     // so a stale timer callback can never reopen it afterwards.
     reconnectPending_=false;reconnectTimer_.stop();
     if(!owned_)return;
+    ++connectionEpoch_;
+    if(!busy_)diagnostic_=0;
     stopRequested_=true;
     reconnectStabilizing_=false;recordingBeforeFault_=false;
     reconnectEcuId_.clear();reconnectCalId_.clear();reconnectCvn_.clear();reconnectVin_.clear();
@@ -1522,6 +1530,7 @@ void EcuLoggerWindow::startPolling()
 void EcuLoggerWindow::stopPolling()
 {
     polling_=false;
+    diagnostic_=0;
     showStoppedRate();
     debugLog("poll","stop");
     logEvent(tr("Polling stopped."));
@@ -1580,6 +1589,7 @@ void EcuLoggerWindow::pollOne()
     // ones eligible for the bounded auto-reconnect; data-stage failures below
     // (refusals, batch/conversion mismatches) are not.
     const bool transportFault=result==Reply::Fault;
+    bool diagnosticFault=false;
     if(result==Reply::Waiting){pollTimer_->start(5);return;}
     std::vector<Bytes> batch;
     if(d->subuds){
@@ -1666,7 +1676,7 @@ void EcuLoggerWindow::pollOne()
     }
     uiNs_+=cycleClock_.nsecsElapsed()-uiStart;
     if(result!=Reply::Fault&&polling_&&!stopRequested_&&diagnostic_&&cursor_+count==wire_.size()){
-        if(!runDiagnostic(error))result=Reply::Fault;
+        if(!runDiagnostic(error)){result=Reply::Fault;diagnosticFault=true;}
         diagnostic_=0;
     }
     if(result==Reply::Fault||result==Reply::Negative){++errors_;updateStats(false);}
@@ -1677,6 +1687,7 @@ void EcuLoggerWindow::pollOne()
         const bool wasRecording=recording();
         logEvent(error);stopPolling();setStatus(error);emit LOG_W(tr("ECU Logger: ")+error,true,true);
         if(stopRequested_){recordingBeforeFault_=false;disconnectEcu();if(!owned_)setStatus(tr("Stopped: %1").arg(error));}
+        else if(diagnosticFault){recordingBeforeFault_=wasRecording;scheduleReconnect();}
         else if(transportFault){recordingBeforeFault_=wasRecording;scheduleReconnect();}
         else recordingBeforeFault_=false;
         updateControls();return;

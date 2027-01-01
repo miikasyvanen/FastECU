@@ -21,7 +21,12 @@ public:
     bool get_is_comm_busy()const{return false;}
     bool open_serial_port_checked(QString &){++opens;open=true;tcuFilter=false;return true;}
     bool release_serial_port_checked(){++releases;open=false;return true;}
+    QList<QByteArray> scripted;
+    bool ambiguousSsm=false;
+    int clearWrites=0,storedReads=0;
     bool write_serial_frame_checked(const QByteArray &frame){request=frame;
+        if(frame.mid(4)==QByteArray::fromHex("04")||frame.mid(4)==QByteArray::fromHex("14ffffff"))++clearWrites;
+        if(frame.mid(4)==QByteArray::fromHex("03"))++storedReads;
         if(frame.left(4)==QByteArray::fromHex("000007E1"))return open&&(tx==0x7e1||tcuFilter);
         if(tx==0x7e1)return false;
         const bool identity=frame.mid(4,1)==QByteArray::fromHex("09")||frame.mid(4)==QByteArray::fromHex("22F190");
@@ -29,6 +34,19 @@ public:
         return open&&frame.left(4)==QByteArray::fromHex(address==0x7a2?"000007A2":"000007E0");}
     bool read_serial_frame_checked(uint16_t,QByteArray &reply){
         if(readError)return false;
+        if(!scripted.isEmpty()){
+            if(scripted.first()=="timeout"){reply.clear();return true;}
+            reply=scripted.takeFirst();return reply!="failure";
+        }
+        const auto cmd=request.mid(4);
+        const bool transmission=request.left(4)==QByteArray::fromHex("000007E1");
+        const auto prefix=QByteArray::fromHex(transmission?"000007E9":"000007E8");
+        if(cmd==QByteArray::fromHex("03")){reply=prefix+QByteArray::fromHex(transmission?"43010715":"43010171");return true;}
+        if(cmd==QByteArray::fromHex("07")){reply=prefix+QByteArray::fromHex("4700");return true;}
+        if(cmd==QByteArray::fromHex("0a")){reply=prefix+QByteArray::fromHex("4a00");return true;}
+        if(cmd==QByteArray::fromHex("0101")){reply=prefix+QByteArray::fromHex("410181010000");return true;}
+        if(cmd==QByteArray::fromHex("020000")){reply=prefix+QByteArray::fromHex("42000040000000");return true;}
+        if(cmd==QByteArray::fromHex("020200")){reply=prefix+QByteArray::fromHex("4202000171");return true;}
         if(request.left(4)==QByteArray::fromHex("000007E1")){
             const auto body=request.mid(4);
             if(body==QByteArray::fromHex("AA"))reply=QByteArray::fromHex("000007E9EAA3100F92045C7018");
@@ -59,7 +77,7 @@ public:
         if(service==QByteArray::fromHex("1902ff")){reply=header+QByteArray::fromHex("5902ff0003350c");return true;}
         if(service==QByteArray::fromHex("14ffffff")){++clears;reply=header+QByteArray::fromHex("54");return true;}
         if(service==QByteArray::fromHex("04")){++clears;reply=header+QByteArray::fromHex("44");return true;}
-        if(service==QByteArray::fromHex("a80000008e0000ae")){reply=header+QByteArray::fromHex("e80100");return true;}
+        if(service==QByteArray::fromHex("a80000008e0000ae")){reply=header+QByteArray::fromHex(ambiguousSsm?"e8ffff":"e80101");return true;}
         if(service==QByteArray::fromHex("AA")){reply=header+QByteArray::fromHex("EAA3100F92045C7007");return true;}
         if(service==QByteArray::fromHex("A80000000E00000F")){reply=header+QByteArray::fromHex("E81F40");++reads;return true;}
         if(service==QByteArray::fromHex("1003")){reply=header+QByteArray::fromHex("5003003201F4");return true;}

@@ -1,4 +1,5 @@
 //#include "file_actions.h"
+#include "ecu_dtc.h"
 #include "appearance.h"
 #include "error_codes.h"
 #include <QTemporaryFile>
@@ -3238,7 +3239,7 @@ QString FileActions::parse_kernel_reply(QByteArray received, int frame_start)
 
 QString FileActions::parse_dtc_message(uint16_t dtc)
 {
-    QString ret = QString("P%1 - Unknown error code").arg((uint16_t)dtc,4,16,QLatin1Char('0'));
+    QString ret = ecu_dtc::sae(dtc) + " - Unknown error code";
 
     int dtc_category = dtc >> 14;
     if (dtc_category == 0x00)

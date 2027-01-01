@@ -60,6 +60,12 @@ void EcuLoggerWindow::createMenus()
     exitAction_=connection->addAction(tr("Exit"),this,&QWidget::close);
 
     auto *diagnostics=bar->addMenu(tr("Diagnostics"));
+    diagConnect_=diagnostics->addAction(tr("Connect for diagnostics only"),this,[this]{
+        if(ownsTransport()||reconnectPending_)return;
+        diagnosticsOnly_=true;
+        connectEcu();
+        diagnosticsOnly_=false;
+    });
     learn_=diagnostics->addAction(tr("Learning Table Values"),this,[this]{queueDiagnostic(1);});
     readCodes_=diagnostics->addAction(tr("Read DTC"),this,[this]{queueDiagnostic(2);});
     clearCodes_=diagnostics->addAction(tr("Clear DTC..."),this,[this]{queueDiagnostic(3);});
@@ -92,8 +98,8 @@ void EcuLoggerWindow::updateMenus()
     adapter_->setEnabled(!ownsTransport());refreshAdapter_->setEnabled(!ownsTransport());
     const auto *d=definition();
     const bool diagnostic=polling_&&!stopRequested_&&!diagnostic_&&d&&!d->tcu&&!d->dual&&(d->subuds||d->id=="SSM");
-    learn_->setEnabled(diagnostic);readCodes_->setEnabled(diagnostic);
-    clearCodes_->setEnabled(diagnostic&&d->can);
+    learn_->setEnabled(diagnostic);
+    updateDiagnostics();
     connectAction_->setEnabled(start_->isEnabled());
     disconnectAction_->setEnabled(stop_->isEnabled());
     autoWrite_->setEnabled(autoRecord_->isEnabled());

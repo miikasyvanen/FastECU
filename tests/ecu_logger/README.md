@@ -29,7 +29,7 @@ and parameter target mask (1 ECU, 2 TCU, 3 both). Dual polling reads
 the controllers sequentially in one cycle and labels CSV channels by module.
 Dual CAN requires two adapter filters (7E0/7E8 and 7E1/7E9). SSM K-Line
 uses 10 and 18 hex. Select one controller if the adapter cannot add a filter.
-SUBUDS and diagnostic actions remain ECU-only.
+SUBUDS and Learning Table Values remain ECU-only. DTC operations use the selected module routes.
 
 Use a single XML with compatible modules for the same protocol in dual
 mode. Select at least one available channel per controller. If the TCU
@@ -186,15 +186,35 @@ Graph remembers checked IDs per logger profile across reconnects and
 restarts. If saved IDs no longer overlap, up to two channels appear by
 default. A deliberately empty selection stays empty. An explicitly opened scheme can override that choice.
 
-## Basic diagnostics
+## Diagnostics
 
-Diagnostics runs between cycles. Learning reads use exact SUBUDS learning
-mappings or available SSM parameters. Only enter SSM FLKC dimensions
-verified against the ROM. Leave them at zero to skip the matrix.
-DTC clearing requires explicit confirmation. SUBUDS requests all groups.
-SSM engine CAN uses OBD Mode 04 for emissions codes, which can also reset
-readiness monitors. K-Line clearing is unavailable. Verify on a bench
-before vehicle use. Automated tests use simulated responses only.
+Use **Diagnostics > Connect for diagnostics only** to read codes without
+starting a CSV or polling parameters. During logging, requests run between
+cycles on the same connection. Select the controller before connecting.
+In a dual session, **All modules** reads each controller in sequence.
+Search and filter the table, select a row for raw details or copy it.
+**Save Report** exports the full results, including stale entries. A failed
+read can leave older rows marked stale. Check each service result and time.
+
+| Protocol | Read | Clear |
+|---|---|---|
+| SUBUDS ECU | `19 02 FF` on the selected XML route, raw 24-bit codes and supported status flags | `14 FF FF FF` for all groups |
+| SSM CAN or K-Line | `A8 00` in groups of up to 16 unique addresses, temporary and stored bits from XML | Emissions only via OBD `04` on engine 7E0/7E8 |
+| OBD CAN | `03` stored, `07` pending, `0A` permanent, `01 01` readiness, `02` frame zero with raw PID values | `04` on one standard ECU or TCU route |
+
+SSM definitions without a target apply to the engine. TCU needs explicit
+target 2 or 3. Two FF bytes are shown as unverified. Missing XML labels do
+not hide OBD or UDS codes. A module may refuse individual services.
+
+Clear requires confirmation for a single controller. Save the report first.
+Freeze frames, readiness and learned data may be lost. An acknowledgement
+triggers another read. Permanent codes can remain. If the result is unknown,
+check connectivity and read codes before deciding whether to retry.
+The logger never substitutes an ECU reset or retries a clear automatically.
+
+**Learning Table Values** uses exact SUBUDS learning mappings or available
+SSM parameters during polling. Only enter SSM FLKC dimensions verified
+against the ROM. Leave them at zero to skip the matrix.
 
 ## Offline viewer
 

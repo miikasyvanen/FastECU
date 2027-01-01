@@ -6,6 +6,7 @@
 #include "ecu_logger_session.h"
 #include "ecu_logger_scheme.h"
 #include "ecu_logger_debuglog.h"
+#include "ecu_dtc.h"
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QDateTime>
@@ -159,6 +160,24 @@ private:
     int cycles_=0,errors_=0,reqs_=0,groupCount_=1,lastNrc_=0;
     qint64 statsCycleNs_=0;
     bool recovered_=false,absoluteTime_=false;
+    unsigned connectionEpoch_=0;
+    int ssmInitLength_[2]={0,0};
+    bool diagnosticsOnly_=false;
+    int requestedModules_=0;
+    QComboBox *diagModule_=nullptr,*diagFilter_=nullptr;
+    QLineEdit *diagSearch_=nullptr;
+    QTableWidget *diagTable_=nullptr;
+    QPlainTextEdit *diagDetails_=nullptr,*learningText_=nullptr;
+    QAction *diagConnect_=nullptr;
+    QPushButton *diagRead_=nullptr,*diagClear_=nullptr,*diagInfo_=nullptr;
+    QVector<ecu_dtc::Record> dtcs_[2];
+    QString diagSummary_[2],infoSummary_[2];
+    bool infoStale_[2]={true,true};
+    bool stale_[2]={true,true};
+    void buildDiagnostics();
+    void updateDiagnostics();
+    void renderDiagnostics();
+    bool readDiagnostics(QString &error);
     int diagnostic_=0,flkcRows_=0,flkcCols_=0,flkcIndex_=-1;
     uint32_t flkcBase_=0;
     bool singleSsm_=false;

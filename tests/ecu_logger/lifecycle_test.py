@@ -113,6 +113,9 @@ struct EcuLoggerWindow:QDialog{
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
     struct Session{bool saving()const{return false;}}session_;
+    unsigned connectionEpoch_=0;
+    int ssmInitLength_[2]={0,0};
+    bool diagnosticsOnly_=false;
     int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0,reqs_=0;
     QElapsedTimer statsClock_;QElapsedTimer debugStatsClock_;bool recovered_=false,singleSsm_=false;
     bool recoverSession(QString&);qint64 publishedNs=0;
@@ -274,6 +277,22 @@ for signature in ('bool FlashEcuSubaruHitachiSH72543rCan::open_connection()',
     methods += hitachi[pos:hitachi.index('\n}', pos)+2] + '\n'
 cases=r'''
 int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;QMessageBox::warnings=0;savedIds.clear();savedEcu.clear();savedProtocol.clear();f();++n;std::cout<<name<<" PASS\n";};
+ test("Diagnostics only -> ROM read -> diagnostics -> polling",[]{
+    EcuLoggerWindow w;MainWindow app(w);
+    for(int pass=0;pass<2;++pass){
+        w.diagnosticsOnly_=true;
+        w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();
+        assert(w.connectEcu()&&!w.polling_&&w.owned_);
+        w.diagnosticsOnly_=false;
+        w.adapter.reply({0x43,0});Bytes data;QString error;
+        assert(w.exchange({3},0x43,-1,data,error)==EcuLoggerWindow::Reply::Positive);
+        assert(!app.start_ecu_operations("read")&&!app.start_ecu_operations("write"));
+        w.disconnectEcu();assert(!w.ownsTransport());
+        if(!pass)assert(app.start_ecu_operations("read"));
+    }
+    w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();
+    assert(w.connectEcu()&&w.polling_);w.disconnectEcu();
+ });
  test("Logger -> Read from ECU waits for reply and release -> Logger",[]{
     EcuLoggerWindow w;MainWindow app(w);w.connectOk();w.beginPoll();
     assert(!app.start_ecu_operations("read"));

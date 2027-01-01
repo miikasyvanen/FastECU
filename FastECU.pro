@@ -338,6 +338,7 @@ HEADERS += \
     ecu_logger_graph.h \
     ecu_logger_history.h \
     ecu_logger_session.h \
+    ecu_dtc.h \
     ecu_logger_diagnostics.h \
     ecu_logger_scheme.h \
     ecu_logger_window.h \
