@@ -75,7 +75,7 @@ struct SerialPortActions{
     struct RawIso15765Replies{SerialPortActions&s;bool old;RawIso15765Replies(SerialPortActions&v):s(v),old(v.raw){s.raw=true;}~RawIso15765Replies(){s.raw=old;}};
     struct Input{bool ok;Bytes data;};
     bool filterOk=true;int extraFilters=0;
-    bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){assert(open&&tx==0x7e0&&rx==0x7e8);++extraFilters;return filterOk;}
+    bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){assert(open&&((tx==0x7e0&&rx==0x7e8)||(tx==0x7e1&&rx==0x7e9)));++extraFilters;return filterOk;}
     bool direct=true,open=false,busy=false,raw=false,openOk=true,releaseOk=true,sendOk=true;
     int opens=0,releases=0,sets=0,reads=0;std::vector<Bytes> sent;std::deque<Input> incoming;
     bool isDirectConnection(){return direct;}bool is_serial_port_open(){return open;}bool get_is_comm_busy(){return busy;}
@@ -92,16 +92,17 @@ struct SerialPortActions{
     void empty(){incoming.push_back({true,{}});}void fail(){incoming.push_back({false,{}});}
 };
 struct Conversion{Storage type;QString expression="x/4";int decimals=0;};
-struct Parameter{std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1,bit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
+struct Parameter{bool tcu=false;std::map<std::string,std::vector<uint32_t>> byEcu;int pid=0xc,ecuByte=-1,ecuBit=-1,bit=-1;QString id="P1",name="RPM",description;std::vector<uint32_t> addresses={0xe,0xf};std::vector<std::string> ecuIds;Vec<Conversion> conversions;};
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
-struct Definition{bool subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0;int skipped=0;Vec<Parameter> parameters;};
+struct Definition{bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0;int skipped=0;Vec<Parameter> parameters;};
 struct EcuLoggerWindow:QDialog{
     enum class Reply{Waiting,Positive,Negative,Fault};
     struct Sample{bool seen=false,valid=false;double value=0,minimum=0,maximum=0;QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr;};
     SerialPortActions adapter;SerialPortActions*serial_=&adapter;Table table;Table*parameters_=&table;QTimer timer;QTimer*pollTimer_=&timer;
-    Button startButton,stopButton,recordButton,resetButton,protocolButton;
+    Button startButton,stopButton,recordButton,resetButton,protocolButton,ecuBox,tcuBox;
+    Button *ecuTarget_=&ecuBox,*tcuTarget_=&tcuBox;
     Button *start_=&startButton,*stop_=&stopButton,*record_=&recordButton,*reset_=&resetButton,*protocol_=&protocolButton;
     QLabel currentLabel,minLabel,maxLabel,identityLabel;QLabel *identityLabel_=&identityLabel;
     QString port_="OpenPort",statusText_,profileFile_,ecuId_,calId_;std::function<QString()> acquireGuard_=[] {return QString();};
@@ -120,7 +121,7 @@ struct EcuLoggerWindow:QDialog{
     void updateSessionControls(){}
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
-    QString cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
+    bool secondary_=false;QString tcuId_,reconnectTcuId_,cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
     QString identityText()const;
     void beginConsoleSession(){}
     void traceVin(const Bytes&,const Bytes&,const QString&){}
@@ -327,6 +328,22 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  // Review S01: the SSM terminal "different ECU" outcome releases the adapter.
  assert(w.statusText_.find("different ECU")!=QString::npos&&!w.polling_&&!w.owned_&&!w.fault_&&!w.connected_);
  assert(w.adapter.releases>=1&&w.startButton.enabled&&w.startButton.text=="Start");});
+ test("Dual K-Line verifies both module addresses and does not batch across targets",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.dual=true;w.def.tester=0xf0;w.def.ecu=0x10;
+    auto p=w.def.parameters[0];p.tcu=true;w.addParameter(p);w.selected_[1]=1;w.batchPolling_=true;
+    for(int id:{0x10,0x18})w.adapter.incoming.push_back({true,ssmFrame(0xf0,id,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,uint8_t(id)})});
+    assert(w.connectEcu()&&w.ecuId_=="92045C7010"&&w.tcuId_=="92045C7018");
+    for(int id:{0x10,0x18}){
+        w.tick();assert(w.adapter.sent.back()[1]==id&&w.groupCount_==1);
+        w.adapter.incoming.push_back({true,ssmFrame(0xf0,id,{0xe8,0x00,uint8_t(id)})});w.tick();
+    }
+    assert(w.samples_[0].value==4&&w.samples_[1].value==6);
+    w.stopPolling();w.disconnectEcu();
+ });
+ test("Dual CAN rejects unavailable second filter without sending a request",[]{
+    EcuLoggerWindow w;w.def.dual=true;w.adapter.filterOk=false;
+    assert(!w.connectEcu()&&w.adapter.sent.empty()&&!w.polling_);w.disconnectEcu();
+ });
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});
  test("SSM A8 reply alone cannot identify ECU",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xe8,0x1f,0x40});assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);});
  test("Truncated EA cannot establish connected state",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,1,2,3,4});assert(!w.connectEcu()&&w.ecuId_.empty()&&!w.polling_&&w.adapter.sent.size()==1);});
@@ -386,7 +403,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     now+=42;w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();
     assert(w.waitNs_>=192000000&&w.rxNs_==21000000&&w.samples_[0].valid);
  });
- test("ECU capability bitmap and exact mapping determine pollable rows",[]{EcuLoggerWindow w;w.def.id="SSM";auto &p=w.def.parameters[0];p.ecuByte=8;p.ecuBit=7;Parameter blocked=p;blocked.id="P2";blocked.ecuBit=2;w.addParameter(blocked);Parameter match=p;match.id="E1";match.ecuByte=match.ecuBit=-1;match.ecuIds={"92045C7007","1122334455"};match.addresses={0x100,0x101};w.addParameter(match);Parameter foreign=match;foreign.id="E2";foreign.ecuIds={"C000A04007"};w.addParameter(foreign);w.selected_={1,1,1,1};w.ssmIdentity();assert(w.connectEcu());assert(w.available_[0]&&!w.available_[1]&&w.available_[2]&&!w.available_[3]&&w.cycle_==Vec<int>({0,2}));assert(w.valueRequest(1).empty()&&w.valueRequest(3).empty());assert(w.valueRequest(2)==ssmRequest({0x100,0x101}));w.stopPolling();});
+ test("ECU capability bitmap and exact mapping determine pollable rows",[]{EcuLoggerWindow w;w.def.id="SSM";auto &p=w.def.parameters[0];p.ecuByte=8;p.ecuBit=7;Parameter blocked=p;blocked.id="P2";blocked.ecuBit=2;w.addParameter(blocked);Parameter match=w.def.parameters[0];match.id="E1";match.ecuByte=match.ecuBit=-1;match.ecuIds={"92045C7007","1122334455"};match.addresses={0x100,0x101};w.addParameter(match);Parameter foreign=match;foreign.id="E2";foreign.ecuIds={"C000A04007"};w.addParameter(foreign);w.selected_={1,1,1,1};w.ssmIdentity();assert(w.connectEcu());assert(w.available_[0]&&!w.available_[1]&&w.available_[2]&&!w.available_[3]&&w.cycle_==Vec<int>({0,2}));assert(w.valueRequest(1).empty()&&w.valueRequest(3).empty());assert(w.valueRequest(2)==ssmRequest({0x100,0x101}));w.stopPolling();});
  test("Legacy saved ECU selection applies only to matching ECU and available IDs",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);p.id="E2";p.ecuIds={"C000A04007"};w.addParameter(p);savedEcu="92045C7007";savedProtocol="SSM";savedIds={};savedIds.insert("E1");savedIds.insert("E2");w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({1}));w.stopPolling();});
  test("Explicit operator selection overrides legacy preset",[]{EcuLoggerWindow w;w.def.id="SSM";Parameter p=w.def.parameters[0];p.id="E1";p.ecuIds={"92045C7007"};w.addParameter(p);savedEcu="92045C7007";savedProtocol="SSM";savedIds.insert("E1");w.selectionEdited_=true;w.ssmIdentity();assert(w.connectEcu()&&w.cycle_==Vec<int>({0}));w.stopPolling();});
  test("No matching ECU mapping never sends a parameter request",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.parameters[0].ecuIds={"C000A04007"};w.ssmIdentity();assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.adapter.sent.size()==4&&!w.available_[0]);});

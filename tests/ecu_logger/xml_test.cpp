@@ -34,6 +34,17 @@ int main(int argc,char **argv) {
     if(argc==2){
         QVector<Definition> defs;QString error;QStringList ignored;
         assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"iso15765",defs,error,ignored));
+        QVector<Definition> tcu;
+        assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"iso15765",tcu,error,ignored,true));
+        assert(tcu.size()==2);
+        for(const auto &d:tcu){
+            assert(d.tcu&&d.tester==0x7e1&&d.ecu==0x7e9);
+            if(d.id=="OBD")assert(d.parameters.size()==3);
+            if(d.id=="SSM")assert(d.parameters.size()>=50);
+            for(const auto &p:d.parameters)assert(p.tcu);
+        }
+        assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"K-Line",tcu,error,ignored,true));
+        assert(tcu.size()==1&&tcu.first().ecu==0x18);
         int calculated=0,wide=0,gear=0,ratio=0,dtc=0;
         for(const auto &d:defs){
             if(d.id=="SSM")assert(d.skipped==120);

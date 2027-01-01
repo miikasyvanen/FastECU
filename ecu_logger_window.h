@@ -21,6 +21,7 @@ class QMenu;
 class LoggerGraph;
 class SerialPortActions;
 class QComboBox;
+class QHBoxLayout;
 class QCheckBox;
 class QSettings;
 class QTableWidget;
@@ -43,6 +44,7 @@ public:
                    const QString &port,const QString &datalogDirectory,const QString &profileFile,
                    const QStringList &subudsFiles=QStringList(),int subudsInterval=10,
                    const QStringList &additionalFiles=QStringList());
+    void bindTransport(QComboBox *transport);
     void bindAdapters(QComboBox *ports,QPushButton *refresh);
     void setLogTablesFile(const QString &path) { logTablesFile_=path; }
     void setAcquireGuard(std::function<QString()> guard) { acquireGuard_=guard; }
@@ -168,7 +170,12 @@ private:
     QString csvName() const;
     QString csvTime() const;
     QPushButton *selectAll_,*unselectAll_,*saveSession_;
-    QCheckBox *autoRecord_;
+    QCheckBox *autoRecord_,*ecuTarget_,*tcuTarget_;
+    QHBoxLayout *targets_;
+    QStringList subudsFiles_,additionalFiles_;
+    QString preferred_,tcuId_,reconnectTcuId_;
+    bool secondary_=false;
+    int loadedTargets_=0;
     QSettings *preferences_=nullptr;
     QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_,*debugLogAction_;
     QMenu *recent_;

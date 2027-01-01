@@ -184,7 +184,7 @@ static QByteArray array(const std::vector<std::uint8_t>&v){return v.empty()?QByt
 template<class T>struct Vec:std::vector<T>{using std::vector<T>::vector;int size()const{return int(std::vector<T>::size());}bool isEmpty()const{return this->empty();}T value(int i)const{return i>=0&&i<int(this->size())?(*this)[i]:T();}};
 struct Conversion{QString units="rpm";int decimals=0;QString expression;Storage type;Vec<std::pair<int,int>> inputs;};
 struct Parameter{QString id,name="Engine Speed";int pid=-1,bit=-1;bool calculated=false;Vec<Conversion> conversions{Conversion{}};};
-struct Definition{QString id,source;Vec<Parameter> parameters{Parameter{}};bool subuds=false;};
+struct Definition{bool tcu=false;QString id,source;Vec<Parameter> parameters{Parameter{}};bool subuds=false;};
 struct Serial{
     bool releaseOk=true,portOpen=false,busy=false;int releases=0;
     bool release_serial_port_checked(){++releases;return releaseOk;}
@@ -230,7 +230,7 @@ struct EcuLoggerWindow{
     bool reconnectPending_=false,reconnectStabilizing_=false,recordingBeforeFault_=false;
     int reconnectStableCycles_=0;
     bool openOk_=true;
-    QString port_,ecuId_,calId_,cvn_,vin_,reconnectEcuId_,reconnectCalId_,reconnectCvn_,reconnectVin_;
+    QString tcuId_,reconnectTcuId_,port_,ecuId_,calId_,cvn_,vin_,reconnectEcuId_,reconnectCalId_,reconnectCvn_,reconnectVin_;
     std::function<QString()> acquireGuard_;
     Serial serialObj_;Serial*serial_=nullptr;
     IdLabel identityLabelObj_;IdLabel*identityLabel_=nullptr;

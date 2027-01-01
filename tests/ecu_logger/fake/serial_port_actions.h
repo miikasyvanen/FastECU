@@ -3,7 +3,8 @@
 #include <QByteArray>
 class SerialPortActions {
 public:
-    bool open=false,readError=false;
+    bool open=false,readError=false,tcuFilter=false;
+    int tcuReads=0;
     int opens=0,releases=0,reads=0;
     QByteArray request;
     bool wrongPid=false,badVin=false,noOptionalIds=false;
@@ -11,20 +12,33 @@ public:
     uint32_t tx=0,rx=0;
     bool add_iso15765_filter_checked(uint32_t source,uint32_t destination){
         ++extraFilters;
+        if(open&&tx==0x7e0&&rx==0x7e8&&source==0x7e1&&destination==0x7e9)return tcuFilter=true;
         return open&&tx==0x7a2&&rx==0x7aa&&source==0x7e0&&destination==0x7e8;
     }
     struct RawIso15765Replies {explicit RawIso15765Replies(SerialPortActions &){}};
     bool isDirectConnection()const{return true;}
     bool is_serial_port_open()const{return open;}
     bool get_is_comm_busy()const{return false;}
-    bool open_serial_port_checked(QString &){++opens;open=true;return true;}
+    bool open_serial_port_checked(QString &){++opens;open=true;tcuFilter=false;return true;}
     bool release_serial_port_checked(){++releases;open=false;return true;}
     bool write_serial_frame_checked(const QByteArray &frame){request=frame;
+        if(frame.left(4)==QByteArray::fromHex("000007E1"))return open&&(tx==0x7e1||tcuFilter);
+        if(tx==0x7e1)return false;
         const bool identity=frame.mid(4,1)==QByteArray::fromHex("09")||frame.mid(4)==QByteArray::fromHex("22F190");
         const auto address=identity?0x7e0:tx;
         return open&&frame.left(4)==QByteArray::fromHex(address==0x7a2?"000007A2":"000007E0");}
     bool read_serial_frame_checked(uint16_t,QByteArray &reply){
         if(readError)return false;
+        if(request.left(4)==QByteArray::fromHex("000007E1")){
+            const auto body=request.mid(4);
+            if(body==QByteArray::fromHex("AA"))reply=QByteArray::fromHex("000007E9EAA3100F92045C7018");
+            else if(body==QByteArray::fromHex("A80000000E00000F")){reply=QByteArray::fromHex("000007E9E80FA0");++tcuReads;}
+            else if(body==QByteArray::fromHex("0100"))reply=QByteArray::fromHex("000007E9410000100000");
+            else if(body==QByteArray::fromHex("010C")){reply=QByteArray::fromHex("000007E9410C0FA0");++tcuReads;}
+            else if(body.startsWith(char(9)))reply=QByteArray::fromHex("000007E97F0912");
+            else return false;
+            return true;
+        }
         if(noOptionalIds&&request.mid(4,1)==QByteArray::fromHex("09")){
             reply=QByteArray::fromHex("000007E87F0912");return true;
         }

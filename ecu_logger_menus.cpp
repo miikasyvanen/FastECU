@@ -91,7 +91,7 @@ void EcuLoggerWindow::updateMenus()
 {
     adapter_->setEnabled(!ownsTransport());refreshAdapter_->setEnabled(!ownsTransport());
     const auto *d=definition();
-    const bool diagnostic=polling_&&!stopRequested_&&!diagnostic_&&d&&(d->subuds||d->id=="SSM");
+    const bool diagnostic=polling_&&!stopRequested_&&!diagnostic_&&d&&!d->tcu&&!d->dual&&(d->subuds||d->id=="SSM");
     learn_->setEnabled(diagnostic);readCodes_->setEnabled(diagnostic);
     clearCodes_->setEnabled(diagnostic&&d->can);
     connectAction_->setEnabled(start_->isEnabled());

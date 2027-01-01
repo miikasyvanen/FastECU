@@ -124,7 +124,7 @@ QByteArray array(const Bytes &v) { return QByteArray(reinterpret_cast<const char
 QString keyPart(const QString &value){return QString::fromLatin1(value.toUtf8().toHex());}
 QString profileGroup(const Definition &d){
     return "profiles/"+keyPart(d.source)+"/"+d.id+"/"+(d.can?"can":"kline")+"/"+
-        QString::number(d.tester)+"/"+QString::number(d.ecu)+"/";
+        QString::number(d.tester)+"/"+QString::number(d.ecu)+(d.dual?"/dual/":"/");
 }
 QString csvQuoted(const QString &v) { return QString::fromStdString(csvCell(v.toStdString())); }
 QString displayNumber(double n,int decimals) { return QString::number(n,'f',decimals); }
@@ -181,6 +181,28 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     record_->setFixedWidth(qMax(endWidth,record_->sizeHint().width()));
     tools->addWidget(record_);
     layout->addLayout(tools);
+    targets_=new QHBoxLayout;
+    ecuTarget_=new QCheckBox(tr("ECU"),this);
+    tcuTarget_=new QCheckBox(tr("TCU"),this);
+    ecuTarget_->setObjectName("loggerEcuTarget");
+    tcuTarget_->setObjectName("loggerTcuTarget");
+    ecuTarget_->setChecked(true);
+    targets_->addWidget(ecuTarget_);
+    targets_->addWidget(tcuTarget_);
+    targets_->addStretch();
+    layout->addLayout(targets_);
+    for(auto *box:{ecuTarget_,tcuTarget_}){
+        connect(box,&QCheckBox::clicked,this,[this,box]{
+            if(!ecuTarget_->isChecked()&&!tcuTarget_->isChecked()){
+                box->setChecked(true);
+                return;
+            }
+            if(preferences_){
+                preferences_->setValue("targets",(ecuTarget_->isChecked()?1:0)|(tcuTarget_->isChecked()?2:0));
+                setSource(xml_,transport_,preferred_,port_,datalogDirectory_,profileFile_,subudsFiles_,subudsInterval_,additionalFiles_);
+            }
+        });
+    }
     autoRecord_=new QCheckBox(tr("Auto record on Start"),this);
     autoRecord_->setObjectName("autoRecord");autoRecord_->hide();
     saveSession_=new QPushButton(tr("Save full session"),this);
@@ -280,7 +302,12 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
         autoRecord_->setChecked(preferences_->value("autoRecord",false).toBool());
         sort_->setCurrentIndex(qBound(0,preferences_->value("sort",0).toInt(),2));
         restoreOptions();refreshRecent();
+        const int mask=qBound(1,preferences_->value("targets",1).toInt(),3);
+        ecuTarget_->setChecked(mask&1);
+        tcuTarget_->setChecked(mask&2);
     }
+    const int targets=(ecuTarget_->isChecked()?1:0)|(tcuTarget_->isChecked()?2:0);
+    preferred_=preferred;subudsFiles_=subudsFiles;additionalFiles_=additionalFiles;
     if(port_!=port)++revision_;
     port_=port;
     if(adapter_->findText(port)<0&&!port.isEmpty())adapter_->addItem(port);
@@ -293,11 +320,11 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     for(const auto &file:additionalFiles)
         if(!file.isEmpty()&&!standard.contains(file,user_paths::pathCase()))standard.append(file);
     QStringList files=standard;
-    if(isCanTransport(transport))files.append(subudsFiles);
+    if(targets==1&&isCanTransport(transport))files.append(subudsFiles);
     files.removeDuplicates();
     QVector<QDateTime> modified;
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
-    if(!newProfile&&xml_==xml&&transport_==transport&&sources_==files&&standardFiles_==standard&&modified_==modified&&!definitions_.isEmpty()){
+    if(!newProfile&&loadedTargets_==targets&&xml_==xml&&transport_==transport&&sources_==files&&standardFiles_==standard&&modified_==modified&&!definitions_.isEmpty()){
         if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
         return;
     }
@@ -305,19 +332,23 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     const auto *old=definition();
     const QString oldFile=old?old->source:QString(),oldId=old?old->id:QString();
     const auto oldTester=old?old->tester:0;
+    loadedTargets_=targets;
     xml_=xml;transport_=transport;sources_=files;standardFiles_=standard;modified_=modified;
     definitions_.clear();unsupported_.clear();
     QStringList errors;
     for(const auto &file:files){
         QVector<Definition> loaded;
         QString error;QStringList unsupported;
-        if(!loadDefinitions(file,transport_,loaded,error,unsupported))errors.append(QFileInfo(file).fileName()+": "+error);
+        if(!loadDefinitions(file,transport_,loaded,error,unsupported,targets==2))
+            errors.append(QFileInfo(file).fileName()+": "+error);
+        QVector<Definition> transmissions;
+        if(targets==3)loadDefinitions(file,transport_,transmissions,error,unsupported,true);
         // Review S05: hash the file exactly once, while it is being loaded.
         sourceShas_.insert(file,xmlFileSha(file));
         unsupported_.append(unsupported);
         const auto before=definitions_.size();
         const bool regular=standard.contains(file);
-        for(auto &d:loaded){
+        auto collapse=[](Definition &d){
             // Collapse ECU-specific variants only when their wire format is identical.
             if(d.id=="SSM"){
                 QVector<Parameter> rows;
@@ -332,6 +363,26 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
                     for(const auto &id:p.ecuIds){row.ecuIds.push_back(id);row.byEcu[id]=p.addresses;}
                 }
                 d.parameters=rows;
+            }
+        };
+        for(auto &d:loaded){
+            collapse(d);
+            if(d.tcu)for(auto &p:d.parameters)p.name.prepend("TCU: ");
+            if(targets==3){
+                if(d.subuds||(d.can&&(d.tester!=0x7e0||d.ecu!=0x7e8)))continue;
+                auto match=std::find_if(transmissions.begin(),transmissions.end(),
+                    [&d](const Definition &other){return other.id==d.id;});
+                if(match==transmissions.end())continue;
+                collapse(*match);
+                d.dual=true;
+                const int offset=d.parameters.size();
+                for(auto &p:d.parameters){p.id.prepend("ECU:");p.name.prepend("ECU: ");}
+                for(auto p:match->parameters){
+                    p.id.prepend("TCU:");p.name.prepend("TCU: ");
+                    for(auto &conversion:p.conversions)
+                        for(auto &input:conversion.inputs)input.first+=offset;
+                    d.parameters.append(p);
+                }
             }
             if(file==xml||(d.subuds?subudsFiles.contains(file):regular))definitions_.append(d);
         }
@@ -366,7 +417,9 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     }
     populateParameters();
     if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
-    if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Files. SUBUDS requires ISO15765 CAN."));
+    if(targets!=1&&definitions_.isEmpty())
+        errors=QStringList{tr("No compatible TCU channels. Select an SSM or OBD XML with a TCU module in Settings > Logger.")};
+    else if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Logger. SUBUDS requires ISO15765 CAN."));
     setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters, then Connect to ECU."):errors.join(" | "));
 }
 void EcuLoggerWindow::logEvent(const QString &message)
@@ -508,7 +561,8 @@ void EcuLoggerWindow::logStart()
     if(definition())logEvent(tr("XML: %1").arg(definition()->source));
     const auto shown=[](const QString &value){return value.isEmpty()?tr("not available"):value;};
     if(!calId_.isEmpty())logEvent(tr("CAL ID: %1").arg(calId_));
-    logEvent(tr("ECU ID: %1").arg(shown(ecuId_)));
+    logEvent((definition()->tcu?tr("TCU ID: %1"):tr("ECU ID: %1")).arg(shown(ecuId_)));
+    if(definition()->dual)logEvent(tr("TCU ID: %1").arg(shown(tcuId_)));
     if(!cvn_.isEmpty())logEvent(tr("CVN: %1").arg(cvn_));
     if(!vin_.isEmpty())logEvent(tr("VIN: %1").arg(vin_));
     consoleHeader_=console_->toPlainText().mid(sessionOffset_).trimmed();
@@ -613,7 +667,8 @@ void EcuLoggerWindow::populateParameters() {
             const auto &p=d->parameters[i];
             auto *check=new QTableWidgetItem;
             available_[i]=p.ecuIds.empty();
-            selected_[i]=selectionEdited_?saved.contains(p.id):(i==0&&available_[i]);
+            const bool first=i==0||(d->dual&&p.tcu&&!d->parameters[i-1].tcu);
+            selected_[i]=selectionEdited_?saved.contains(p.id):(first&&available_[i]);
             check->setCheckState(selected_[i]?Qt::Checked:Qt::Unchecked);
             if(available_[i])check->setFlags(Qt::ItemIsEnabled|Qt::ItemIsUserCheckable|Qt::ItemIsSelectable);
             else check->setFlags(Qt::NoItemFlags);
@@ -698,6 +753,8 @@ void EcuLoggerWindow::clearSamples()
 }
 void EcuLoggerWindow::updateControls(){
     protocol_->setEnabled(!owned_&&!busy_);
+    ecuTarget_->setEnabled(!ownsTransport()&&!reconnectPending_);
+    tcuTarget_->setEnabled(!ownsTransport()&&!reconnectPending_);
     // Start includes ECU identification; Stop owns the explicit release path.
     const bool retry=owned_&&fault_&&!awaiting_&&!stopRequested_;
     start_->setText(retry?tr("Retry"):tr("Start"));
@@ -713,9 +770,10 @@ bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected,
     if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
     // A second flow filter leaves the primary XML route intact. Bind each
     // request to its own receive ID, including pending and delayed replies.
-    requestRx_=obdPair?0x7e8:d->ecu;
+    requestRx_=secondary_?(d->can?0x7e9:0x18):(obdPair?0x7e8:d->ecu);
+    const auto tx=secondary_?0x7e1:(obdPair?0x7e0:d->tester);
     expectedDidLow_=request.size()==3&&request[0]==0x22&&request[1]==0xf1?request[2]:-1;
-    const auto frame=d->can?canFrame(obdPair?0x7e0:d->tester,request):ssmFrame(static_cast<uint8_t>(d->ecu),static_cast<uint8_t>(d->tester),request);
+    const auto frame=d->can?canFrame(tx,request):ssmFrame(static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(d->tester),request);
     if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error. Use Connect to ECU to retry or Disconnect from ECU to release.");return false;}
     rx_.clear();pending_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
     requestClock_.start();awaiting_=true;
@@ -753,7 +811,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     else {
         const auto chunk=bytes(received);rx_.insert(rx_.end(),chunk.begin(),chunk.end());
         if(rx_.size()>8192){awaiting_=false;error=tr("Invalid SSM frame stream.");return Reply::Fault;}
-        ssmPayload(rx_,static_cast<uint8_t>(d->ecu),static_cast<uint8_t>(d->tester),payload);
+        ssmPayload(rx_,static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(d->tester),payload);
     }
     if(payload.size()>=3&&payload[0]==0x7f&&payload[1]==requestSid_){
         if(payload[2]==0x78){pending_=true;return Reply::Waiting;}
@@ -789,7 +847,7 @@ Bytes EcuLoggerWindow::valueRequest(int row) const
     const auto &p=d->parameters[row];
     if(d->id=="OBD")return {1,static_cast<uint8_t>(p.pid)};
     if(p.byEcu.empty())return ssmRequest(p.addresses);
-    const auto found=p.byEcu.find(ecuId_.toStdString());
+    const auto found=p.byEcu.find((d->dual&&p.tcu?tcuId_:ecuId_).toStdString());
     return found==p.byEcu.end()?Bytes():ssmRequest(found->second);
 }
 
@@ -834,7 +892,8 @@ int EcuLoggerWindow::convertValueAt(int row,int unit,const Bytes &response,doubl
 QString EcuLoggerWindow::identityText() const
 {
     QString text;
-    if(!ecuId_.isEmpty())text=tr("ECU ID: %1").arg(ecuId_);
+    if(!ecuId_.isEmpty())text=(definition()&&definition()->tcu?tr("TCU ID: %1"):tr("ECU ID: %1")).arg(ecuId_);
+    if(!tcuId_.isEmpty())text+=tr(" | TCU ID: %1").arg(tcuId_);
     if(!calId_.isEmpty()){
         if(!text.isEmpty())text+=" | ";
         text+=tr("CAL ID: %1").arg(calId_);
@@ -844,7 +903,7 @@ QString EcuLoggerWindow::identityText() const
 
 void EcuLoggerWindow::clearIdentity()
 {
-    ecuId_.clear();calId_.clear();cvn_.clear();vin_.clear();
+    secondary_=false;tcuId_.clear();ecuId_.clear();calId_.clear();cvn_.clear();vin_.clear();
     identityLabel_->setText(QString());
     identityLabel_->setToolTip(QString());
 }
@@ -888,7 +947,7 @@ bool EcuLoggerWindow::readVehicleInfo(QString &error)
     const auto *d=definition();
     if(!d||!d->can)return true;
     const bool engine=d->subuds||d->id=="SSM";
-    const bool alternate=engine&&(d->tester!=0x7e0||d->ecu!=0x7e8);
+    const bool alternate=engine&&!d->tcu&&(d->tester!=0x7e0||d->ecu!=0x7e8);
     if(alternate){
         if(!serial_->add_iso15765_filter_checked(0x7e0,0x7e8)){
             debugLog("identity",tr("OBD filter unavailable. Continuing on the selected ECU route."));
@@ -965,36 +1024,60 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
             error=tr("Selected channels unavailable for this ECU. Stop and review selection.");
             return false;
         }
-    }else if(d->id=="OBD"){
-        int maxPid=0;for(const auto &p:d->parameters)maxPid=qMax(maxPid,p.pid);
-        for(int base=0;base<maxPid&&base<=224;base+=32){
-            Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error);
-            if(result!=Reply::Positive)return false;
-            if(map.size()!=6){error=tr("Invalid OBD supported-PID response.");logCanProblem(error,map);return false;}
-            for(int i=0;i<d->parameters.size();++i)if(obdSupported(map,unsigned(base),unsigned(d->parameters[i].pid)))available_[i]=true;
-            if(!obdSupported(map,unsigned(base),unsigned(base+32)))break;
-        }
-        if(available_.indexOf(true)>=0&&!readVehicleInfo(error))return false;
     }else{
-        // Both actual SSM initialization and identity filtering precede any A8
-        // parameter request. The CAN response is EA, K-Line is FF.
-        Bytes init;const auto result=exchange(Bytes{static_cast<uint8_t>(d->can?0xaa:0xbf)},d->can?0xea:0xff,-1,init,error);
-        if(result!=Reply::Positive)return false;
-        const auto id=ssmEcuId(init,d->can);
-        if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
-        ecuId_=QString::fromStdString(id);
-        if(d->can&&!readVehicleInfo(error))return false;
-        identityLabel_->setText(identityText());
-        emit LOG_I(tr("ECU Logger: ")+identityText(),true,true);
-        for(int i=0;i<d->parameters.size();++i){
-            const auto &p=d->parameters[i];available_[i]=ssmAvailable(init,id,p.ecuIds,p.ecuByte,p.ecuBit);
+        // Query each controller independently. Never share PID maps, SSM
+        // capability bytes or ECU-specific address mappings between modules.
+        for(int pass=0;pass<(d->dual?2:1);++pass){
+            secondary_=pass!=0;
+            const bool tcu=d->tcu||secondary_;
+            if(d->id=="OBD"){
+                int maxPid=0;
+                for(const auto &p:d->parameters)if(p.tcu==tcu)maxPid=qMax(maxPid,p.pid);
+                for(int base=0;base<maxPid&&base<=224;base+=32){
+                    Bytes map;const auto result=exchange(Bytes{1,static_cast<uint8_t>(base)},0x41,base,map,error);
+                    if(result!=Reply::Positive)return false;
+                    if(map.size()!=6){error=tr("Invalid OBD supported-PID response.");logCanProblem(error,map);return false;}
+                    for(int i=0;i<d->parameters.size();++i){
+                        const auto &p=d->parameters[i];
+                        if(p.tcu==tcu&&obdSupported(map,unsigned(base),unsigned(p.pid)))available_[i]=true;
+                    }
+                    if(!obdSupported(map,unsigned(base),unsigned(base+32)))break;
+                }
+                if(!secondary_&&available_.indexOf(true)>=0&&!readVehicleInfo(error))return false;
+            }else{
+                Bytes init;const auto result=exchange(Bytes{static_cast<uint8_t>(d->can?0xaa:0xbf)},d->can?0xea:0xff,-1,init,error);
+                if(result!=Reply::Positive)return false;
+                const auto id=ssmEcuId(init,d->can);
+                if(id.empty()){error=tr("Invalid SSM initialization: no valid ECU ID.");logCanProblem(error,init);return false;}
+                if(secondary_)tcuId_=QString::fromStdString(id);
+                else ecuId_=QString::fromStdString(id);
+                if(d->can&&!secondary_&&!readVehicleInfo(error))return false;
+                for(int i=0;i<d->parameters.size();++i){
+                    const auto &p=d->parameters[i];
+                    if(p.tcu==tcu)available_[i]=ssmAvailable(init,id,p.ecuIds,p.ecuByte,p.ecuBit);
+                }
+            }
         }
-        filterCalculated();
-        // Use the legacy ECU-specific selection only if the operator has not
-        // explicitly chosen a different set in this window. Never rewrite it.
-        if(!selectionEdited_){
-            const auto saved=savedLoggerSelection(profileFile_,ecuId_,d->id);
-            if(!saved.isEmpty())for(int i=0;i<selected_.size();++i)selected_[i]=available_[i]&&saved.contains(d->parameters[i].id);
+        secondary_=false;
+        if(d->id=="SSM"){
+            filterCalculated();
+            if(!d->dual&&!d->tcu&&!selectionEdited_){
+                const auto saved=savedLoggerSelection(profileFile_,ecuId_,d->id);
+                if(!saved.isEmpty())for(int i=0;i<selected_.size();++i)selected_[i]=available_[i]&&saved.contains(d->parameters[i].id);
+            }
+        }
+        if(d->dual){
+            for(bool tcu:{false,true}){
+                int first=-1;bool selected=false;
+                for(int i=0;i<d->parameters.size();++i)if(available_[i]&&d->parameters[i].tcu==tcu){
+                    if(first<0)first=i;
+                    if(selected_[i])selected=true;
+                }
+                if(first<0||(!selected&&selectionEdited_)){
+                    error=tr("ECU + TCU requires an available parameter from each controller.");return false;
+                }
+                if(!selected)selected_[first]=1;
+            }
         }
     }
     const int first=available_.indexOf(true);
@@ -1057,9 +1140,21 @@ bool EcuLoggerWindow::openAndInitialize(QString &error)
     error.clear();
     owned_=serial_->open_serial_port_checked(error);
     if(owned_){
+        const auto previousAvailability=available_;
+        const auto previousSelection=selected_;
         clearIdentity();clearSamples();
-        connected_=initializeEcu(error);fault_=!connected_;
+        if(d->dual&&d->can&&!serial_->add_iso15765_filter_checked(0x7e1,0x7e9)){
+            error=tr("The adapter cannot add the TCU CAN filter. Select one module.");
+            connected_=false;
+        }else connected_=initializeEcu(error);
+        secondary_=false;
+        fault_=!connected_;
         if(!connected_){
+            if(d->dual){
+                // A partial handshake must not erase the other controller’s profile.
+                available_=previousAvailability;selected_=previousSelection;clearIdentity();
+                return false;
+            }
             // A failed handshake has no matching list. Restore editable SUBUDS
             // candidates for the next attempt without borrowing any address.
             if(d->subuds&&available_.indexOf(true)<0)available_.fill(true,available_.size());
@@ -1191,6 +1286,7 @@ void EcuLoggerWindow::attemptReconnect()
     // once, before the first attempt, and is never re-read from the cleared
     // state of a later one.
     if(autoReconnectAttempts_==0){
+        reconnectTcuId_=tcuId_;
         reconnectEcuId_=ecuId_;reconnectCalId_=calId_;reconnectCvn_=cvn_;reconnectVin_=vin_;
     }
     ++autoReconnectAttempts_;
@@ -1220,6 +1316,10 @@ void EcuLoggerWindow::attemptReconnect()
     if(reopened){
         if(revision_!=prevRevision||port_!=prevPort){
             terminalFailure(tr("Auto-reconnect stopped: the interface or definition changed."));
+            return;
+        }
+        if(!reconnectTcuId_.isEmpty()&&tcuId_!=reconnectTcuId_){
+            terminalFailure(tr("Auto-reconnect stopped: a different TCU responded."));
             return;
         }
         if(!reconnectEcuId_.isEmpty()&&ecuId_!=reconnectEcuId_){
@@ -1409,6 +1509,7 @@ void EcuLoggerWindow::pollOne()
         busy_=true;updateControls();
         const auto requestStart=cycleClock_.nsecsElapsed();
         uiNs_+=requestStart-stageStart;
+        secondary_=d->dual&&d->parameters[row].tcu;
         const bool obd=d->id=="OBD";
         if(d->subuds){
             if(beginExchange(subudsPlan_.request,0x62,-1,error))++reqs_;else result=Reply::Fault;
@@ -1422,6 +1523,7 @@ void EcuLoggerWindow::pollOne()
             // not gate it.
             if(!obd&&!singleSsm_&&batchPolling_&&!request.empty()){
                 for(int i=cursor_+1;i<wire_.size();++i){
+                    if(d->parameters[wire_[i]].tcu!=d->parameters[row].tcu)break;
                     const auto next=valueRequest(wire_[i]);
                     if(next.size()<5||request.size()+next.size()-2>50)break;
                     request.insert(request.end(),next.begin()+2,next.end());++groupCount_;
@@ -1989,6 +2091,13 @@ bool EcuLoggerWindow::recoverSession(QString &error)
     if(!configureSubuds(error))return false;
     logEvent(tr("SUBUDS session restored."));
     return true;
+}
+
+void EcuLoggerWindow::bindTransport(QComboBox *transport)
+{
+    targets_->insertWidget(0,new QLabel(tr("Transport"),this));
+    targets_->insertWidget(1,transport);
+    transport->show();
 }
 
 void EcuLoggerWindow::bindAdapters(QComboBox *ports,QPushButton *refresh)

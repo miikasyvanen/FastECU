@@ -721,5 +721,36 @@ int main(int argc,char **argv){
         assert(viewer.findChild<QSpinBox*>("tracesPerPlot")->value()==1);
         std::cout<<"PASS shared log_viewer.ini reload in open graphs and viewers\n";
     }
+    for(const QString &protocol:{QString("SSM"),QString("OBD")}){
+        QTemporaryDir dir;SerialPortActions bus;EcuLoggerWindow logger(&bus);
+        QFile source(dir.filePath("targets.xml"));assert(source.open(QIODevice::WriteOnly));
+        source.write("<logger><protocols><protocol id='");source.write(protocol.toLatin1());
+        source.write("'><transports><transport id='iso15765'><module id='ecu'/><module id='tcu' tester='0x7E1' address='0x7E9'/></transport></transports><parameters>");
+        source.write("<parameter id='P8' target='3' name='RPM'><address length='2'>");
+        source.write(protocol=="SSM"?"0x0E":"0x0C");
+        source.write("</address><conversions><conversion units='rpm' expr='x/4' format='0' storagetype='uint16'/></conversions></parameter></parameters></protocol></protocols></logger>");
+        source.close();
+        logger.setAcquireGuard([]{return QString();});
+        logger.setSource(source.fileName(),"iso15765",protocol,"Mock",dir.path(),dir.filePath("logger.cfg"));
+        auto *ecu=logger.findChild<QCheckBox*>("loggerEcuTarget");
+        auto *tcu=logger.findChild<QCheckBox*>("loggerTcuTarget");
+        auto *params=logger.findChild<QTableWidget*>("loggerParameters");
+        assert(ecu->isChecked()&&!tcu->isChecked()&&params->rowCount()==1);
+        tcu->click();assert(params->rowCount()==2);
+        button(logger,"Start")->click();assert(logger.polling()&&bus.tcuFilter&&!ecu->isEnabled());
+        button(logger,"Start file log")->click();
+        wait([&]{return bus.tcuReads>=3;});
+        button(logger,"Stop")->click();wait([&]{return !logger.ownsTransport();});
+        const auto files=QDir(dir.path()).entryList({"*.csv"});assert(files.size()==1);
+        QFile log(dir.filePath(files.first()));assert(log.open(QIODevice::ReadOnly));
+        auto header=log.readLine();assert(header.contains("ECU: RPM")&&header.contains("TCU: RPM"));
+        assert(log.readAll().contains(",2000,1000"));
+        ecu->click();assert(params->rowCount()==1&&tcu->isChecked());
+        const int before=bus.tcuReads;
+        button(logger,"Start")->click();assert(logger.polling()&&bus.tx==0x7e1&&bus.rx==0x7e9);
+        wait([&]{return bus.tcuReads>before;});
+        button(logger,"Stop")->click();wait([&]{return !logger.ownsTransport();});
+        std::cout<<"PASS standalone and combined TCU "<<protocol.toStdString()<<" CAN polling and CSV\n";
+    }
     std::cout<<"PASS native logger UI, settings, auto recording, retry and full session CSV (mock adapter)\n";
 }

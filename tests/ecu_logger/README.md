@@ -11,8 +11,8 @@ algorithms, or vehicle protocol catalog have been changed by this update.
    first selects the legacy file stored in `logger_definition_file`. The remaining
    paths are stored in `additional_logger_definition_files`. Existing single-file
    configurations work unchanged.
-2. Select the local adapter, ECU target and logging transport in the main window.
-   Ecu > Open logger (F3) opens or raises the window. Automatic connection
+2. Open Ecu > Open logger (F3). In Logger, select the local adapter, logging
+   transport and ECU, TCU or both. Automatic connection
    is off by default.
    Select SSM, OBD or SUBUDS from the loaded XML and choose parameters and units.
 3. Connect > Connect to ECU acquires the free local interface, initializes the ECU, filters the
@@ -414,9 +414,19 @@ selection is read by exact ECU ID and protocol when the operator has not
 edited the selection; no saved configuration is overwritten.
 The restricted conversion parser supports arithmetic, parentheses and integer
 bit masks/shifts. Other formulas, unsupported storage and unavailable parameters
-are not fabricated as zero. SSM1, remote interfaces, TCU, 29-bit CAN,
+are not fabricated as zero. SSM1, remote interfaces, 29-bit CAN,
 and external sensors are not included. Native Qt XML parsing and live
 ECU compatibility are not confirmed in this environment.
+
+## Logger targets
+
+Select ECU, TCU or both before connecting. The Logger transport selector
+is independent of the flashing transport. SSM and OBD use the XML module
+and parameter target mask (1 ECU, 2 TCU, 3 both). Dual polling reads
+the controllers sequentially in one cycle and labels CSV channels by module.
+CAN requires two adapter filters (7E0/7E8 and 7E1/7E9). SSM K-Line
+uses 10 and 18 hex. Select one controller if the adapter cannot add a filter.
+SUBUDS and diagnostic actions remain ECU-only.
 
 ## Settings pages
 

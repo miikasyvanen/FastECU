@@ -22,6 +22,7 @@ struct Conversion {
     int evaluationCost=1;
 };
 struct Parameter {
+    bool tcu=false;
     QString id, name, description;
     std::vector<std::uint32_t> addresses;
     std::vector<std::string> ecuIds;
@@ -38,7 +39,7 @@ struct Definition {
     QString id;
     QString source;
     QDomElement diagnostics;
-    bool can=false,subuds=false;
+    bool can=false,subuds=false,tcu=false,dual=false;
     std::uint32_t tester=0x7e0, ecu=0x7e8;
     QVector<Parameter> parameters;
     int skipped=0;
@@ -56,12 +57,12 @@ inline int decimalAttribute(const QDomElement &e,const QString &key,int fallback
 inline bool hexAddress(const QString &value,std::uint32_t &out) {
     bool ok=false;const auto n=value.trimmed().toUInt(&ok,16);if(ok)out=n;return ok;
 }
-inline bool ecuTarget(const QDomElement &e) {
-    bool ok=false;const auto mask=e.attribute("target","1").toUInt(&ok,10);return ok&&(mask&1u);
+inline bool moduleTarget(const QDomElement &e,bool tcu) {
+    bool ok=false;const auto mask=e.attribute("target","1").toUInt(&ok,10);return ok&&(mask&(tcu?2u:1u));
 }
 inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDomElement &addressOwner=QDomElement(),bool subuds=false) {
     p.id=e.attribute("id").trimmed();p.name=e.attribute("name").trimmed();p.description=e.attribute("desc");
-    if(p.id.isEmpty()||p.name.isEmpty()||!ecuTarget(e))return false;
+    if(p.id.isEmpty()||p.name.isEmpty()||!moduleTarget(e,p.tcu))return false;
     p.ecuByte=decimalAttribute(e,"ecubyteindex",-1);p.ecuBit=decimalAttribute(e,"ecubit",-1);
     // RomRaider switches share the data bit with the capability mask.
     if(e.tagName()=="switch"&&e.hasAttribute("ecubyteindex")&&!e.hasAttribute("ecubit"))p.ecuBit=decimalAttribute(e,"bit",-1);
@@ -142,7 +143,7 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
 inline bool parseCalculated(const QDomElement &e,const QVector<Parameter> &rows,Parameter &p)
 {
     p.id=e.attribute("id");p.name=e.attribute("name");p.description=e.attribute("desc");
-    if(!ecuTarget(e)||p.id.isEmpty()||p.name.isEmpty()||!e.firstChildElement("address").isNull())return false;
+    if(!moduleTarget(e,p.tcu)||p.id.isEmpty()||p.name.isEmpty()||!e.firstChildElement("address").isNull())return false;
     QSet<QString> declared;
     for(auto ref=e.firstChildElement("depends").firstChildElement("ref");!ref.isNull();ref=ref.nextSiblingElement("ref"))
         declared.insert(ref.attribute("parameter"));
@@ -181,7 +182,7 @@ inline bool parseCalculated(const QDomElement &e,const QVector<Parameter> &rows,
 
 // Resolve variants only by an exact five-byte ECU ID, not CAL ID prefixes or
 // a default address. Reject overlapping ECU IDs for the same parameter.
-inline bool parseEcuParameter(const QDomElement &e,QVector<Parameter> &variants,bool subuds=false) {
+inline bool parseEcuParameter(const QDomElement &e,QVector<Parameter> &variants,bool subuds=false,bool tcu=false) {
     variants.clear();QSet<QString> seen;
     if(e.tagName()!="ecuparam")return false;
     QSet<QString> conflicts;
@@ -195,7 +196,7 @@ inline bool parseEcuParameter(const QDomElement &e,QVector<Parameter> &variants,
         seen.clear();
     }
     for(QDomElement m=e.firstChildElement("ecu");!m.isNull();m=m.nextSiblingElement("ecu")) {
-        Parameter p;
+        Parameter p;p.tcu=tcu;
         if(!parseParameter(e,false,p,m,subuds))return false;
         if(subuds && !variants.isEmpty() && variants.first().addresses.size()!=p.addresses.size())return false;
         for(const QString &entry:m.attribute("id").split(',')) {
@@ -236,7 +237,7 @@ inline QSet<QString> savedLoggerSelection(const QString &fileName,const QString 
     }
     return ids;
 }
-inline bool loadDefinitions(const QString &fileName,const QString &transport,QVector<Definition> &definitions,QString &error,QStringList &unsupported) {
+inline bool loadDefinitions(const QString &fileName,const QString &transport,QVector<Definition> &definitions,QString &error,QStringList &unsupported,bool tcu=false) {
     definitions.clear();error.clear();unsupported.clear();
     const bool can=isCanTransport(transport);
     if(!can&&!isKlineTransport(transport)){error=QStringLiteral("Select ISO15765 CAN or K-Line (SSM2) logging transport.");return false;}
@@ -249,9 +250,9 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
     QSet<QString> ids;
     for(QDomElement pr=protocols.firstChildElement("protocol");!pr.isNull();pr=pr.nextSiblingElement("protocol")) {
         Definition d;d.id=pr.attribute("id").toUpper();d.can=can;
-        d.source=fileName;d.diagnostics=pr;
+        d.source=fileName;d.diagnostics=pr;d.tcu=tcu;
         d.subuds=d.id=="SH725XX"||d.id=="RH850"||d.id=="MPC574XR"||d.id=="SUBUDS";
-        if(d.subuds&&(!can||decimalAttribute(pr,"baud",500000)!=500000))continue;
+        if(d.subuds&&(tcu||!can||decimalAttribute(pr,"baud",500000)!=500000))continue;
         if(d.id!="SSM"&&d.id!="OBD"&&!d.subuds){if(!d.id.isEmpty())unsupported.append(d.id);continue;}
         if(d.id=="OBD"&&!can)continue;
         if(ids.contains(d.id)){error=QStringLiteral("Duplicate logger protocol: ")+d.id;definitions.clear();return false;}
@@ -259,17 +260,21 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
         // Standard legacy SSM definitions without a transport block are K-Line.
         const auto transports=pr.firstChildElement("transports");
         QSet<unsigned> endpoints;
-        bool compatible=transports.isNull()&&!can&&d.id=="SSM";
+        bool compatible=!tcu&&transports.isNull()&&!can&&d.id=="SSM";
         if(!can){d.tester=0xf0;d.ecu=0x10;}
         for(QDomElement t=transports.firstChildElement("transport");!t.isNull()&&(!compatible||d.subuds);t=t.nextSiblingElement("transport")) {
             if(!xmlTransportMatches(t.attribute("id"),can))continue;
             for(QDomElement m=t.firstChildElement("module");!m.isNull();m=m.nextSiblingElement("module")) {
                 const auto module=m.attribute("id").toLower();
-                if(module!="ecu"&&!(d.subuds&&module=="ecu (7e0)"))continue;
+                if(tcu){
+                    if(module!="tcu"||!m.hasAttribute("address")||!m.hasAttribute("tester"))continue;
+                }else if(module!="ecu"&&!(d.subuds&&module=="ecu (7e0)"))continue;
                 if(d.subuds&&(!m.hasAttribute("tester")||!m.hasAttribute("address")))continue;
                 std::uint32_t ecu=0,tester=0;
                 if(!hexAddress(m.attribute("address",can?"0x7E8":"0x10"),ecu)||!hexAddress(m.attribute("tester",can?"0x7E0":"0xF0"),tester))continue;
-                if(can?(ecu>0x7ff||tester>0x7ff||ecu==tester):(ecu!=0x10||tester!=0xf0))continue;
+                if(tcu){
+                    if(can?(tester!=0x7e1||ecu!=0x7e9):(tester!=0xf0||ecu!=0x18))continue;
+                }else if(can?(ecu>0x7ff||tester>0x7ff||ecu==tester):(ecu!=0x10||tester!=0xf0))continue;
                 if(d.subuds){
                     if((tester!=0x7e0&&tester!=0x7a2)||ecu!=tester+8)continue;
                     if(module=="ecu (7e0)"&&tester!=0x7e0)continue;
@@ -287,10 +292,10 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
             if(d.subuds&&tag!="ecuparams")continue;
             const auto group=pr.firstChildElement(tag);
             for(QDomElement e=group.firstChildElement();!e.isNull();e=e.nextSiblingElement()) {
-                Parameter p;
+                Parameter p;p.tcu=tcu;
                 if(tag=="ecuparams") {
                     QVector<Parameter> variants;
-                    const bool parsed=d.subuds?parseEcuParameter(e,variants,true):(d.id=="SSM"&&parseEcuParameter(e,variants));
+                    const bool parsed=d.subuds?parseEcuParameter(e,variants,true):(d.id=="SSM"&&parseEcuParameter(e,variants,false,tcu));
                     if(!parsed||parameterIds.contains(variants.first().id)){++d.skipped;continue;}
                     parameterIds.insert(variants.first().id);
                     for(const auto &variant:variants)d.parameters.append(variant);
