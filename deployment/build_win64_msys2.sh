@@ -97,10 +97,36 @@ EOF
         QT_CONF="$(cygpath -m "$BUILD/qt.conf")"
         echo "[build] Configuring static FastECU x64 with $SPEC"
         "$QMAKE" -query -qtconf "$QT_CONF" | grep -E '^QT_(HOST_DATA|HOST_BINS|INSTALL_(HEADERS|LIBS|ARCHDATA)):'
+        # Static qmake imports every image format by default. MSYS2 can ship
+        # the TIFF/WebP plugins without their third-party static libraries.
+        image_formats="qgif qicns qico qjpeg qsvg qtga qwbmp"
+        skipped=()
+        optional_format() {
+            local plugin="$1" lib
+            shift
+            for lib in "$@"; do
+                if [[ ! -f "$MINGW_PREFIX/lib/lib$lib.a" ]]; then
+                    echo "[build] Skipping optional $plugin (missing lib$lib.a)"
+                    skipped+=("$plugin")
+                    return
+                fi
+            done
+            image_formats+=" $plugin"
+        }
+        optional_format qtiff tiff zstd lzma Lerc jbig jpeg deflate
+        optional_format qwebp webp webpdemux webpmux sharpyuv
+        echo "[build] Static image formats: $image_formats"
         "$QMAKE" -qtconf "$QT_CONF" -spec "$(cygpath -m "$SPEC")" "$(cygpath -m "$SRC/FastECU.pro")" CONFIG+=release CONFIG-=debug_and_release \
+            "QTPLUGIN.imageformats=$image_formats" \
             "INCLUDEPATH+=$(cygpath -m "$MINGW_PREFIX/include")" "LIBS+=-L$(cygpath -m "$MINGW_PREFIX/lib")" \
             -after 'QMAKE_LFLAGS+=-static -s' 'LIBS+=-lws2_32 -lcrypt32 -ladvapi32 -lbcrypt -luser32'
         [[ -s Makefile ]] || { echo 'qmake did not generate a Makefile.' >&2; exit 1; }
+        for plugin in "${skipped[@]}"; do
+            if grep -Fq "lib$plugin.a" Makefile; then
+                echo "qmake still links disabled image plugin $plugin. Check $BUILD/Makefile." >&2
+                exit 1
+            fi
+        done
         echo '[build] Building static x86 J2534 helper'
         PATH="/mingw32/bin:$PATH" "$X86_CXX" -std=c++17 -O2 -s -static -static-libgcc -static-libstdc++ \
             "$(cygpath -m "$BRIDGE_SRC/host_main.cpp")" \
