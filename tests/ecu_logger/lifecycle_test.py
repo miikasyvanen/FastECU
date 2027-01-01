@@ -76,14 +76,20 @@ struct SerialPortActions{
     struct Input{bool ok;Bytes data;};
     bool filterOk=true;int extraFilters=0;
     bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){assert(open&&((tx==0x7e0&&rx==0x7e8)||(tx==0x7e1&&rx==0x7e9)));++extraFilters;return filterOk;}
+    bool responsive_j2534_wait_enabled()const{return false;}
     bool direct=true,open=false,busy=false,raw=false,openOk=true,releaseOk=true,sendOk=true;
     int opens=0,releases=0,sets=0,reads=0;std::vector<Bytes> sent;std::deque<Input> incoming;
     bool isDirectConnection(){return direct;}bool is_serial_port_open(){return open;}bool get_is_comm_busy(){return busy;}
-    void set_serial_port_list(const QStringList&){++sets;}
-    void set_add_ssm_header(bool){++sets;}void set_add_iso9141_header(bool){++sets;}void set_add_iso14230_header(bool){++sets;}
-    void set_is_iso14230_connection(bool){++sets;}void set_is_can_connection(bool){++sets;}void set_is_iso15765_connection(bool){++sets;}
-    void set_is_29_bit_id(bool){++sets;}void set_can_speed(const QString&){++sets;}void set_serial_port_baudrate(const QString&){++sets;}
-    void set_serial_port_parity(int){++sets;}void set_iso15765_source_address(unsigned){++sets;}void set_iso15765_destination_address(unsigned){++sets;}
+    bool set_serial_port_list(const QStringList&){++sets;return true;}
+    bool set_add_ssm_header(bool){++sets;return true;}bool set_add_iso9141_header(bool){++sets;return true;}bool set_add_iso14230_header(bool){++sets;return true;}
+    bool set_is_iso14230_connection(bool){++sets;return true;}bool set_is_can_connection(bool){++sets;return true;}bool set_is_iso15765_connection(bool){++sets;return true;}
+    bool set_is_29_bit_id(bool){++sets;return true;}bool set_can_speed(const QString&){++sets;return true;}bool set_serial_port_baudrate(const QString&){++sets;return true;}
+    bool set_serial_port_parity(int){++sets;return true;}unsigned tx=0,rx=0;
+    bool set_iso15765_source_address(unsigned v){++sets;tx=v;return true;}
+    bool set_iso15765_destination_address(unsigned v){++sets;rx=v;return true;}
+    void set_read_vbatt(bool){}
+    QString open_serial_port(){assert(false);return {};}
+    bool reset_connection(){assert(false);return false;}
     bool open_serial_port_checked(QString &error){++opens;if(!openOk){error="device in use";return false;}assert(!open);open=true;return true;}
     bool release_serial_port_checked(){++releases;if(releaseOk)open=false;return releaseOk;}
     bool write_serial_frame_checked(const QByteArray&v){assert(open);sent.push_back(bytes(v));return sendOk;}
@@ -146,7 +152,8 @@ struct EcuLoggerWindow:QDialog{
     void planInputs(){wire_=cycle_;}void calculateRows(){}void filterCalculated(){}
     Vec<int> selected_{1},units_{0},cycle_;Vec<bool> available_{true};Vec<Sample> samples_{1};bool record=false;int rows=0;
     EcuLoggerWindow(){Parameter p;Conversion c;c.type=storage("uint16",2);p.conversions.append(c);def.parameters.append(p);samples_[0].current=&currentLabel;samples_[0].minLabel=&minLabel;samples_[0].maxLabel=&maxLabel;updateControls();}
-    bool ownsTransport()const{return owned_||busy_;}bool recording()const{return record;}const Definition *definition()const{return hasDefinition?&def:nullptr;}
+    @LOGGER_OWNER@
+    bool recording()const{return record;}const Definition *definition()const{return hasDefinition?&def:nullptr;}
     void updateControls();void resetData();void clearSamples();void refreshSample(int);
     void stateChanged(){}void setStatus(const QString&s){statusText_=s;}
     void LOG_I(const QString&,bool,bool){}void LOG_W(const QString&,bool,bool){}
@@ -187,8 +194,151 @@ struct EcuLoggerWindow:QDialog{
     void beginPoll(){startPolling();tick();assert(adapter.sent.size()==1&&awaiting_&&busy_);}
 };
 '''
+# Compile both sides of the production ownership boundary on one adapter.
+# Replace modal dialogs and ROM work only. Never invoke a flash module here.
+main_window = (root / 'mainwindow.cpp').read_text(encoding='latin1')
+menu = (root / 'menu_actions.cpp').read_text(encoding='latin1')
+header = (root / 'ecu_logger_window.h').read_text()
+for action, command in (('read_rom_from_ecu', 'read'), ('write_rom_to_ecu', 'write'),
+                        ('test_write_rom_to_ecu', 'test_write')):
+    assert f'if (action == "{action}")\n        start_ecu_operations("{command}");' in menu
+assert 'setAcquireGuard([this] { return logger_acquire_blocker(); })' in main_window
+owner = next(line.strip() for line in header.splitlines() if 'bool ownsTransport() const' in line)
+stub = stub.replace('@LOGGER_OWNER@', owner)
+start = main_window.index('int MainWindow::start_ecu_operations(')
+end = main_window.index('    const int protocolIndex', start)
+cleanup = main_window.index('    ecu_operation_active = false;', end)
+assert main_window.index('serial->set_serial_port_list(', start) > end
+assert main_window.index('serial->reset_connection();', start) > end
+assert main_window.rindex('serial->reset_connection();', start, cleanup) > main_window.index('vbatt_timer->stop();', end)
+warning = main_window.index('bool MainWindow::warn_logger_busy()')
+warning_body = main_window[warning:main_window.index('\n}', warning)]
+assert 'if (!logger_owns_transport()) return false;' in warning_body
+assert warning_body.rstrip().endswith('return true;')
+methods += r'''
+template<class T> struct QScopedValueRollback {
+    T &ref, old;
+    QScopedValueRollback(T &r,T value):ref(r),old(r){ref=value;}
+    ~QScopedValueRollback(){ref=old;}
+};
+struct MainWindow {
+    EcuLoggerWindow *ecuLoggerWindow;
+    SerialPortActions *serial;
+    bool workspaceClosing=false,documentDialogActive=false,terminal_active=false,terminal_requested=false,
+         ecu_operation_active=false,ecu_connection_active=false,interface_operation_active=false,
+         logger_control_active=false,logging_state=false,logparams_read_active=false,log_send_active=false,
+         logging_request_active=false,ecu_init_complete=false,can_listener_on=false,simulate_obd_on=false,
+         haltech_ic7_display_on=false;
+    int sessions=0;
+    std::function<void()> duringRom;
+    explicit MainWindow(EcuLoggerWindow &w):ecuLoggerWindow(&w),serial(&w.adapter){
+        w.acquireGuard_=[this]{return logger_acquire_blocker();};
+    }
+    bool document_write_protocol_allowed(){return true;}
+    void refresh_logger_source(){}
+    bool logger_owns_transport() const;
+    bool warn_logger_busy(){return logger_owns_transport();}
+    QString logger_acquire_blocker();
+    int start_ecu_operations(QString);
+};
+'''
+for signature in ('bool MainWindow::logger_owns_transport()', 'QString MainWindow::logger_acquire_blocker()'):
+    pos = main_window.index(signature)
+    methods += main_window[pos:main_window.index('\n}', pos)+2] + '\n'
+methods += main_window[start:end] + r'''
+    assert(ecu_operation_active && !serial->open);
+    ++sessions;
+    if(duringRom)duringRom(); // prior to driver open
+    serial->open=true;
+    if(duringRom)duringRom(); // modal operation
+    serial->open=false;
+    if(duringRom)duringRom(); // after reset, before guard release
+    return 1;
+}
+'''
+# Exercise the local SH72543r configuration and checked acquisition/release
+# without compiling or executing any ROM transfer commands.
+hitachi = (root / 'modules/ecu/flash_ecu_subaru_hitachi_sh72543r_can.cpp').read_text(encoding='latin1')
+methods += r'''
+struct FlashEcuSubaruHitachiSH72543rCan {
+    SerialPortActions *serial;
+    bool transport_unusable=false;
+    void LOG_E(const QString&,bool,bool){}
+    bool open_connection();
+    void close_connection();
+};
+'''
+for signature in ('bool FlashEcuSubaruHitachiSH72543rCan::open_connection()',
+                  'void FlashEcuSubaruHitachiSH72543rCan::close_connection()'):
+    pos = hitachi.index(signature)
+    methods += hitachi[pos:hitachi.index('\n}', pos)+2] + '\n'
 cases=r'''
 int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;QMessageBox::warnings=0;savedIds.clear();savedEcu.clear();savedProtocol.clear();f();++n;std::cout<<name<<" PASS\n";};
+ test("Logger -> Read from ECU waits for reply and release -> Logger",[]{
+    EcuLoggerWindow w;MainWindow app(w);w.connectOk();w.beginPoll();
+    assert(!app.start_ecu_operations("read"));
+    w.disconnectEcu();
+    assert(w.awaiting_&&!app.start_ecu_operations("read")&&!app.sessions&&!w.adapter.releases);
+    w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();
+    assert(!w.ownsTransport()&&w.adapter.releases==1&&app.start_ecu_operations("read"));
+    w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();
+    assert(w.connectEcu()&&w.polling_&&w.adapter.opens==2&&app.sessions==1);
+    w.disconnectEcu();assert(w.adapter.releases==2);
+ });
+ test("ROM read/write/test_write block Logger before, during and after driver I/O",[]{
+    for(const char *command:{"read","write","test_write"}){
+        EcuLoggerWindow w;MainWindow app(w);int attempts=0;
+        app.duringRom=[&]{
+            ++attempts;const bool open=w.adapter.open;
+            assert(!w.connectEcu()&&w.adapter.open==open&&!w.adapter.sets&&!w.adapter.opens);
+            assert(!w.adapter.releases&&w.adapter.sent.empty());
+        };
+        assert(app.start_ecu_operations(command)&&attempts==3&&!app.ecu_operation_active);
+        w.connectOk();assert(!app.start_ecu_operations(command)&&app.sessions==1);
+        w.disconnectEcu();
+    }
+ });
+ test("Unconfirmed Logger release blocks all ROM operations until successful retry",[]{
+    EcuLoggerWindow w;MainWindow app(w);w.connectOk();w.adapter.releaseOk=false;
+    w.disconnectEcu();w.adapter.open=false; // driver no longer reports a usable channel
+    for(const char *command:{"read","write","test_write"})assert(!app.start_ecu_operations(command));
+    assert(w.ownsTransport()&&!app.sessions&&w.adapter.releases==1);
+    w.adapter.releaseOk=true;w.disconnectEcu();
+    assert(w.adapter.releases==2&&app.start_ecu_operations("read"));
+ });
+ test("Pending Logger reconnect cannot take a ROM read or write session",[]{
+    for(const char *command:{"read","write","test_write"}){
+        EcuLoggerWindow w;MainWindow app(w);w.connectOk();w.beginPoll();w.adapter.fail();w.tick();
+        w.adapter.openOk=false;w.attemptReconnect();
+        assert(w.reconnectPending_&&!w.ownsTransport());
+        const int opens=w.adapter.opens,sets=w.adapter.sets,releases=w.adapter.releases;
+        w.adapter.openOk=true;
+        app.duringRom=[&]{
+            w.attemptReconnect();
+            assert(w.adapter.opens==opens&&w.adapter.sets==sets&&w.adapter.releases==releases);
+        };
+        assert(app.start_ecu_operations(command)&&app.sessions==1);
+        w.disconnectEcu();w.attemptReconnect();assert(!w.adapter.open&&!w.reconnectPending_);
+    }
+ });
+ test("Logger -> SH72543r local transport -> Logger reconfigures the controller pair",[]{
+    EcuLoggerWindow w;MainWindow app(w);w.connectOk();w.disconnectEcu();
+    w.adapter.set_iso15765_source_address(0x7a2);
+    w.adapter.set_iso15765_destination_address(0x7aa);
+    FlashEcuSubaruHitachiSH72543rCan rom{&w.adapter};
+    assert(rom.open_connection()&&w.adapter.tx==0x7e0&&w.adapter.rx==0x7e8);
+    const int sets=w.adapter.sets;
+    assert(!w.connectEcu()&&w.adapter.sets==sets&&w.adapter.open);
+    rom.close_connection();
+    assert(!rom.transport_unusable&&!w.adapter.open&&w.adapter.releases==2);
+    w.adapter.reply({0x41,0,0,0x10,0,0});w.calibration();
+    assert(w.connectEcu()&&w.adapter.opens==3&&w.polling_);w.disconnectEcu();
+ });
+ test("SH72543r failed release disables the ROM session and blocks a still-open driver",[]{
+    EcuLoggerWindow w;MainWindow app(w);FlashEcuSubaruHitachiSH72543rCan rom{&w.adapter};
+    assert(rom.open_connection());w.adapter.releaseOk=false;rom.close_connection();
+    assert(rom.transport_unusable&&!w.connectEcu()&&w.adapter.opens==1&&w.adapter.releases==1);
+ });
  test("Busy owner: no configuration/open/release",[]{EcuLoggerWindow w;w.acquireGuard_=[] {return QString("Terminal owns adapter");};assert(!w.connectEcu()&&QMessageBox::warnings==1&&w.adapter.sets==0&&w.adapter.opens==0&&w.adapter.releases==0);});
  test("Existing local connection untouched",[]{EcuLoggerWindow w;w.adapter.open=true;assert(!w.connectEcu()&&w.adapter.sets==0&&w.adapter.open&&w.adapter.releases==0);});
  test("In-flight interface I/O untouched",[]{EcuLoggerWindow w;w.adapter.busy=true;assert(!w.connectEcu()&&w.adapter.sets==0&&w.adapter.opens==0);});
