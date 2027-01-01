@@ -137,6 +137,33 @@ int main(int argc,char **argv){
     }
     write(false);
     {
+        QTemporaryDir dir;assert(dir.isValid());
+        SerialPortActions bus;EcuLoggerWindow w(&bus);
+        w.setAcquireGuard([]{return QString();});
+        const QString cfg=dir.filePath("logger.cfg");
+        w.setSource(xml,"iso15765","OBD","Mock",dir.path(),cfg);
+        auto *rows=w.findChild<QTableWidget*>("loggerParameters");
+        button(w,"Select All")->click();
+        button(w,"Start")->click();assert(w.polling());
+        button(w,"Start file log")->click();assert(w.recording());
+        bus.scripted={QByteArray::fromHex("000007E87F0131")};
+        wait([&]{return rows->item(0,0)->checkState()==Qt::Unchecked;});
+        assert(rows->item(1,0)->checkState()==Qt::Checked&&w.recording()&&w.polling());
+        assert(rows->item(0,1)->toolTip().contains("Excluded"));
+        wait([&]{return bus.request.endsWith(QByteArray::fromHex("010B"));});
+        QElapsedTimer clock;clock.start();while(clock.elapsed()<120)app.processEvents();
+        button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
+        const auto files=QDir(dir.path()).entryList({"*.csv"});assert(files.size()==1);
+        QFile csv(dir.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
+        const auto header=csv.readLine();
+        assert(header.contains("Speed")&&header.contains("Pressure")&&csv.readAll().contains(",,100"));
+        EcuLoggerWindow reopened(&bus);
+        reopened.setSource(xml,"iso15765","OBD","Mock",dir.path(),cfg);
+        auto *saved=reopened.findChild<QTableWidget*>("loggerParameters");
+        assert(saved->item(0,0)->checkState()==Qt::Checked&&saved->item(1,0)->checkState()==Qt::Checked);
+        std::cout<<"PASS temporary channel exclusion preserves CSV columns and saved selection\n";
+    }
+    {
         SerialPortActions bus;EcuLoggerWindow w(&bus);
         auto *params=setup(w);
         const auto initial=params->item(0,0)->checkState();
@@ -146,6 +173,10 @@ int main(int argc,char **argv){
         auto refresh=[&](QString vehicle,QString configured){
             w.setSource(xml,w.transportForVehicle(vehicle,configured),"OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"));
         };
+        refresh("raw","CAN");
+        assert(transport->currentText()=="Select transport"&&!protocol->count());
+        transport->setCurrentIndex(transport->findData("iso15765"));
+        assert(transport->count()==2&&protocol->count()==1);
         refresh("1","iso15765");
         assert(transport->currentData()=="iso15765"&&protocol->count()==1);
         transport->setCurrentIndex(transport->findData("K-Line"));
@@ -160,7 +191,11 @@ int main(int argc,char **argv){
         assert(transport->currentData()=="iso15765"&&protocol->count()==1);
         w.hide();refresh("3","K-Line");assert(transport->currentData()=="K-Line");
         refresh("1","iso15765");w.show();app.processEvents();
+        button(w,"Select All")->click();
+        bus.scripted={QByteArray::fromHex("000007E8410000100000")};
         action(w,"Connect for diagnostics only")->trigger();
+        assert(params->item(0,0)->checkState()==Qt::Checked);
+        assert(params->item(1,0)->checkState()==Qt::Unchecked&&params->isRowHidden(1));
         assert(!transport->isEnabled());
         assert(w.connected()&&!w.polling()&&!w.recording());
         auto *out=w.findChild<QPlainTextEdit*>("diagnosticResults");

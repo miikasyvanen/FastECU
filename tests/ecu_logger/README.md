@@ -28,6 +28,8 @@ defaults to the vehicle's logging transport when you open Logger or change
 vehicles. Choose **K-Line** (SSM2) or **ISO15765 CAN** independently of
 the vehicle's list and ROM programming settings. The choice survives adapter
 and settings refreshes while Logger is open. Disconnect before switching.
+If the vehicle has no recognized logging transport, choose one explicitly
+before connecting. Raw CAN does not automatically select ISO15765.
 Only compatible XML definitions appear. If the list is empty for K-Line,
 add an SSM definition with K-Line support in **Settings > Logger**. SSM and OBD use the XML module
 and parameter target mask (1 ECU, 2 TCU, 3 both). Dual polling reads
@@ -141,7 +143,11 @@ polling to avoid misalignment.
 Select All and Unselect All affect only visible parameters matching the filter.
 After ECU identification, Logger silently unchecks unsupported channels
 and starts polling the remaining selection. If none of the selected channels
-apply, polling stays off until you choose compatible parameters.
+apply, polling stays off and the status bar explains why. Diagnostics-only
+connections also refresh the available channels without starting polling.
+If an individual read is excluded during logging, its checkbox clears for
+the current polling session. The tooltip explains the exclusion. The saved
+selection stays intact and the CSV column remains present with empty cells.
 Use XML order, Name A–Z or Name Z–A to sort the list and Dash cards together
 without changing the polling or CSV column order. Single units appear as
 plain text. A dropdown is available when there are multiple conversions.

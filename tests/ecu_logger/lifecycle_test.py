@@ -116,6 +116,8 @@ struct EcuLoggerWindow:QDialog{
     unsigned connectionEpoch_=0;
     int ssmInitLength_[2]={0,0};
     bool diagnosticsOnly_=false;
+    bool noApplicableSelection_=false;
+    bool temporarilyExcluded_=false;
     int lastNrc_=0,groupCount_=1,diagnostic_=0,cycles_=0,errors_=0,reqs_=0;
     QElapsedTimer statsClock_;QElapsedTimer debugStatsClock_;bool recovered_=false,singleSsm_=false;
     bool recoverSession(QString&);qint64 publishedNs=0;
@@ -364,8 +366,8 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Remote ownership not inferred",[]{EcuLoggerWindow w;w.adapter.direct=false;assert(!w.connectEcu()&&w.adapter.sets==0&&w.adapter.opens==0);});
  test("Failed driver acquisition never released by logger",[]{EcuLoggerWindow w;w.adapter.openOk=false;assert(!w.connectEcu()&&!w.owned_&&w.adapter.opens==1&&w.adapter.releases==0);});
  test("Missing definition does not open interface",[]{EcuLoggerWindow w;w.hasDefinition=false;assert(!w.connectEcu()&&w.adapter.opens==0&&w.adapter.sets==0);});
- test("Handshake timeout retains acquired adapter",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&w.owned_&&w.fault_&&!w.connected_&&w.adapter.releases==0&&w.adapter.sent.size()==1);w.disconnectEcu();assert(!w.owned_&&w.adapter.releases==1);});
- test("OBD unsupported parameter prevents polling",[]{EcuLoggerWindow w;w.adapter.reply({0x41,0,0,0,0,0});assert(!w.connectEcu()&&w.owned_&&!w.connected_&&!w.available_[0]);w.startPolling();assert(!w.timer.active&&w.adapter.sent.size()==1);});
+ test("Handshake timeout retains acquired adapter",[]{EcuLoggerWindow w;assert(!w.connectEcu()&&QMessageBox::warnings==1&&w.owned_&&w.fault_&&!w.connected_&&w.adapter.releases==0&&w.adapter.sent.size()==1);w.disconnectEcu();assert(!w.owned_&&w.adapter.releases==1);});
+ test("OBD unsupported parameter prevents polling",[]{EcuLoggerWindow w;w.adapter.reply({0x41,0,0,0,0,0});assert(!w.connectEcu()&&w.owned_&&!w.connected_&&!w.available_[0]);assert(!QMessageBox::warnings&&!w.statusText_.empty());w.startPolling();assert(!w.timer.active&&w.adapter.sent.size()==1);});
  test("Two complete 300 ms cycles cross the statistics window",[]{
     EcuLoggerWindow w;w.connectOk();w.beginPoll();const auto t=now;
     for(int i=1;i<=2;++i){
@@ -398,6 +400,8 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     w.tick();w.adapter.reply({0x7f,1,0x31});w.tick();
     assert(w.polling_&&w.samples_[0].valid&&!w.samples_[1].valid&&w.wire_==Vec<int>({0}));
     assert(w.cursor_==0&&w.errors_==1&&w.selected_[1]);
+    assert(w.table.item(1,0)->checked==Qt::Unchecked&&w.cycle_.size()==2);
+    w.stopPolling();assert(w.table.item(1,0)->checked==Qt::Checked);
  });
  test("F1: excluding every channel stops polling cleanly without auto-reconnect",[]{
     EcuLoggerWindow w;w.connectOk();
@@ -694,6 +698,11 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     w.disconnectEcu();assert(!w.owned_&&w.available_[0]&&w.selected_[0]);
     w.subudsOk();w.disconnectEcu();
  });
+ test("Diagnostics only filters SUBUDS without installing DIDs",[]{
+    EcuLoggerWindow w;w.subuds();w.addParameter(Parameter());w.selected_[1]=1;w.diagnosticsOnly_=true;
+    assert(w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==5);
+    assert(w.selected_[0]&&!w.selected_[1]&&!w.available_[1]);w.disconnectEcu();
+ });
  test("Mixed SUBUDS selection polls only mapped channels without warning",[]{
     EcuLoggerWindow w;w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;
     w.subudsOk();
@@ -704,6 +713,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     EcuLoggerWindow w;w.subuds();w.addParameter(Parameter());w.selected_[1]=1;w.selectionEdited_=true;
     w.selected_[0]=0;
     assert(!w.connectEcu()&&!w.polling_&&w.adapter.sent.size()==5&&!w.selected_[1]&&!w.selected_[0]);
+    assert(!QMessageBox::warnings&&!w.statusText_.empty());
  });
  test("Wrong DID acknowledgement stops setup",[]{
     EcuLoggerWindow w;w.subuds();w.adapter.reply({0x6c,3});w.adapter.reply({0x6c,2,0xf3,1});

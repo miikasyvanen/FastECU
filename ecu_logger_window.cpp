@@ -190,7 +190,7 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     transportSelector_->setCurrentIndex(-1);
     targets->addWidget(transportSelector_);
     connect(transportSelector_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
-        if(index<0||ownsTransport()||reconnectPending_||!preferences_)return;
+        if(index<0||transportSelector_->itemData(index).toString().isEmpty()||ownsTransport()||reconnectPending_||!preferences_)return;
         setSource(xml_,transportSelector_->itemData(index).toString(),preferred_,port_,
                   datalogDirectory_,profileFile_,subudsFiles_,subudsInterval_,additionalFiles_);
     });
@@ -308,7 +308,11 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     if(ownsTransport())return;
     {
         const QSignalBlocker block(transportSelector_);
-        transportSelector_->setCurrentIndex(transportSelector_->findData(transport,Qt::UserRole,Qt::MatchFixedString));
+        // Raw CAN and unknown vehicle settings must not initiate an ISO15765 session.
+        if(transportSelector_->count()>2)transportSelector_->removeItem(2);
+        const int index=transportSelector_->findData(transport,Qt::UserRole,Qt::MatchFixedString);
+        if(index<0)transportSelector_->addItem(tr("Select transport"));
+        transportSelector_->setCurrentIndex(index<0?2:index);
     }
     const bool newProfile=!preferences_||profileFile_!=profileFile;
     if(newProfile){
@@ -1059,8 +1063,9 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
         // The common availability pass unchecks them before building the DID plan.
         for(int i=0;i<available_.size();++i)
             available_[i]=addressFor(d->parameters[i],id)!=nullptr;
-        if(diagnosticsOnly_)return true;
+        if(diagnosticsOnly_){updateAvailability();return true;}
         if(available_.indexOf(true)<0){
+            noApplicableSelection_=true;
             error=tr("No SUBUDS definitions for ECU ID %1.").arg(ecuId_);
             return false;
         }
@@ -1102,9 +1107,9 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                 }
             }
         }
-        if(diagnosticsOnly_)return true;
+        if(d->id=="SSM")filterCalculated();
+        if(diagnosticsOnly_){updateAvailability();return true;}
         if(d->id=="SSM"){
-            filterCalculated();
             if(!d->dual&&!d->tcu&&!selectionEdited_){
                 const auto saved=savedLoggerSelection(profileFile_,ecuId_,d->id);
                 if(!saved.isEmpty())for(int i=0;i<selected_.size();++i)selected_[i]=available_[i]&&saved.contains(d->parameters[i].id);
@@ -1118,6 +1123,7 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
                     if(selected_[i])selected=true;
                 }
                 if(first<0||(!selected&&selectionEdited_)){
+                    noApplicableSelection_=true;
                     error=tr("ECU + TCU requires an available parameter from each controller.");return false;
                 }
                 if(!selected)selected_[first]=1;
@@ -1128,11 +1134,12 @@ bool EcuLoggerWindow::initializeEcu(QString &error)
     if(first>=0){
         bool selected=false;for(int i=0;i<selected_.size();++i)if(available_[i]&&selected_[i])selected=true;
         if(!selected&&selectionEdited_){
+            noApplicableSelection_=true;
             error=tr("No selected channels are available for this ECU.");return false;
         }
         if(!selected)selected_[first]=1;
     }
-    if(first<0){error=tr("No applicable parameters for the connected ECU in this XML.");return false;}
+    if(first<0){noApplicableSelection_=true;error=tr("No applicable parameters for the connected ECU in this XML.");return false;}
     updateAvailability();
     // During auto-reconnect the ECU identity is validated BEFORE temporary
     // logger DIDs are installed, so a different ECU that answers the handshake
@@ -1177,6 +1184,7 @@ bool EcuLoggerWindow::installPlan(const SubudsPlan &plan,QString &error)
 }
 bool EcuLoggerWindow::openAndInitialize(QString &error)
 {
+    noApplicableSelection_=false;
     const auto *d=definition();if(!d)return false;
     // Check both routes before touching the adapter, including reconnect.
     if(!loggerEndpoint(d->can,d->tcu,d->tester,d->ecu)||
@@ -1253,7 +1261,14 @@ bool EcuLoggerWindow::connectEcu(){
     }
     else{if(error.isEmpty())error=tr("ECU initialization failed.");setStatus(error+(owned_?tr(" Use the Connect menu to retry or disconnect."):QString()));}
     updateControls();
-    if(!connected_){debugLog("connect",tr("failed: %1").arg(statusText_));logEvent(statusText_);emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);QMessageBox::warning(this,tr("ECU Logger"),statusText_);}
+    if(!connected_){
+        debugLog("connect",tr("failed: %1").arg(statusText_));
+        logEvent(statusText_);
+        if(!noApplicableSelection_){
+            emit LOG_W(tr("ECU Logger: ")+statusText_,true,true);
+            QMessageBox::warning(this,tr("ECU Logger"),statusText_);
+        }
+    }
     else if(diagnosticsOnly_)setStatus(tr("Connected for diagnostics."));
     else startPolling();
     return connected_;
@@ -1541,6 +1556,10 @@ void EcuLoggerWindow::startPolling()
 void EcuLoggerWindow::stopPolling()
 {
     polling_=false;
+    if(temporarilyExcluded_){
+        temporarilyExcluded_=false;
+        updateAvailability();
+    }
     diagnostic_=0;
     showStoppedRate();
     debugLog("poll","stop");
@@ -1707,6 +1726,14 @@ void EcuLoggerWindow::pollOne()
     if(stopRequested_){disconnectEcu();return;}
     if(exclude){
         logEvent(tr("Excluded %1 until reconnect. CSV cells will remain empty.").arg(d->parameters[row].name));
+        // Only the active session changes. Keep selected_ and cycle_ for retry and CSV.
+        if(polling_){
+            temporarilyExcluded_=true;
+            rebuilding_=true;
+            parameters_->item(row,0)->setCheckState(Qt::Unchecked);
+            parameters_->item(row,1)->setToolTip(tr("Excluded until reconnect: %1").arg(error));
+            rebuilding_=false;
+        }
         wire_.erase(wire_.begin()+cursor_);
     }else cursor_+=count;
     if(cursor_==wire_.size()){
@@ -2157,7 +2184,10 @@ QString EcuLoggerWindow::transportForVehicle(const QString &vehicleId,const QStr
     const bool reset=!isVisible()||vehicleId_!=vehicleId;
     vehicleId_=vehicleId;
     if(!reset&&!transport_.isEmpty())return transport_;
-    return configured.trimmed();
+    const auto value=configured.trimmed();
+    if(isCanTransport(value))return QStringLiteral("iso15765");
+    if(isKlineTransport(value))return QStringLiteral("K-Line");
+    return {};
 }
 
 void EcuLoggerWindow::bindAdapters(QComboBox *ports,QPushButton *refresh)

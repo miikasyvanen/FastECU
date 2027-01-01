@@ -162,6 +162,8 @@ private:
     unsigned connectionEpoch_=0;
     int ssmInitLength_[2]={0,0};
     bool diagnosticsOnly_=false;
+    bool noApplicableSelection_=false;
+    bool temporarilyExcluded_=false;
     int requestedModules_=0;
     QComboBox *diagModule_=nullptr,*diagFilter_=nullptr;
     QLineEdit *diagSearch_=nullptr;
