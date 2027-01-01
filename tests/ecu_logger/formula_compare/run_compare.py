@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent comparison of every FastECU and RomRaider logger conversion.
+"""Independent comparison of FastECU and RomRaider logger conversions.
 
 The two engines are kept independent on purpose:
 
@@ -9,7 +9,7 @@ The two engines are kept independent on purpose:
   and evaluates every expression through the real JEPUtil/BitWise classes
   compiled from the RomRaider tree (--romraider) with its own lib/common/jep.jar.
   --verify-oracle differentially tests the mirror against the real converter
-  class (compiled with minimal Settings/GaugeMinMax stubs).
+  class (compiled with minimal a Settings stub).
 
 Both sides receive identical RAW bytes per (record, vector). Vectors are
 generated per resolved storage class with a fixed seed (20261231): all 256
@@ -17,7 +17,7 @@ values for one byte, boundary plus random sets for 2/3/4 bytes and floats,
 including non-finite float patterns.
 
 Scope: the SSM and OBD protocols plus the SUBUDS family (SH725XX, RH850,
-MPC574XR, SUBUDS) - exactly what FastECU loads. DS2/NCS and other protocols
+MPC574XR, SUBUDS). DS2/NCS and other protocols
 are counted as out of scope. Switches are compared through the expression
 FastECU synthesizes in production, "(x>>bit)&1", against the real
 EcuSwitchConvertorImpl semantics. Calculated (depends) channels are compared
@@ -96,7 +96,7 @@ def sig_key(rec):
 
 
 # ---------------------------------------------------------------------------
-# Review P1-8: independent reference values for the unique conversion
+# Independent reference values for the unique conversion
 # contracts behind the ROMRAIDER_PARSE_FAIL comparisons. JEP cannot parse
 # these C-style expressions, so those comparisons have no oracle on the
 # RomRaider side; the Python functions below evaluate the identical RAW
@@ -124,7 +124,7 @@ ORACLE_TYPES = ("uint8", "uint16", "uint32", "int8", "int16", "int32", "float")
 
 
 def oracle_applicability(rec):
-    """Review tail-2: can the RomRaider oracle represent this record?
+    """Can the RomRaider oracle represent this record?
 
     Returns (applicable, reason). A comparison only means something when both
     engines decode the identical RAW bytes with identical semantics. Records
@@ -138,7 +138,7 @@ def oracle_applicability(rec):
     """
     if rec.get("kind") != "param":
         return True, ""
-    # Review S06: the 24-bit rule applies with or without a storagetype
+    # The 24-bit rule applies with or without a storagetype
     # attribute - a fallback width of 3 is decoded as 0 by the oracle too.
     if rec.get("width") == 3:
         return False, "the oracle decodes 24-bit storage as 0"
@@ -169,7 +169,7 @@ def reference_value(rec, raw):
     width, compute = contract
     if rec.get("width") != width or rec.get("endian_attr") != "big":
         return None
-    # Review S06: the reference contracts are unsigned - a signed or
+    # The reference contracts are unsigned - a signed or
     # differently-typed storage would make the reference value meaningless,
     # so such comparisons stay explicitly unverified.
     if rec.get("type_present"):
@@ -319,15 +319,8 @@ def extract_records(path):
                 continue
         obd = pid == "OBD"
 
-        def add_param(element, owner, is_switch=False):
+        def add_param(element, owner, target, is_switch=False):
             if not (element.get("id") or "").strip() or not (element.get("name") or "").strip():
-                stats["params_rejected"] += 1
-                return
-            try:
-                if not (int(element.get("target", "1"), 10) & 1):
-                    stats["params_rejected"] += 1
-                    return
-            except ValueError:
                 stats["params_rejected"] += 1
                 return
             conversions = element.find("conversions")
@@ -344,7 +337,7 @@ def extract_records(path):
                 stats["switches"] += 1
                 stats["conversions"] += 1
                 records.append({
-                    "file": str(path), "protocol": pid, "param": element.get("id") or "",
+                    "file": str(path), "protocol": pid, "target": target, "param": element.get("id") or "",
                     "name": element.get("name") or "", "units": "state", "kind": "switch",
                     "obd": False, "subuds": False, "type_present": True, "type_attr": "uint8",
                     "fallback": 1, "endian_attr": "big", "bit": bit, "addr_bit": -1,
@@ -396,7 +389,7 @@ def extract_records(path):
                 # applies it only for SUBUDS exactly like production parseParameter.
                 endian_attr = (c.get("endian") or "big").strip().lower()
                 records.append({
-                    "file": str(path), "protocol": pid, "param": element.get("id") or "",
+                    "file": str(path), "protocol": pid, "target": target, "param": element.get("id") or "",
                     "name": element.get("name") or "", "units": c.get("units") or "",
                     "kind": "param", "obd": obd, "subuds": subuds,
                     "type_present": c.get("storagetype") is not None,
@@ -414,19 +407,39 @@ def extract_records(path):
             if subuds and group != "ecuparams":
                 continue
             for e in g:
+                raw_target = e.get("target", "1").strip()
+                if not re.fullmatch(r"[+]?0*[123]", raw_target):
+                    stats["params_rejected"] += 1
+                    continue
+                target = int(raw_target[-1]) & (1 if subuds else 3)
+                if not target:
+                    stats["params_rejected"] += 1
+                    continue
                 if group == "parameters" and e.find("depends") is not None:
                     stats["derived"] += 1
-                    derived_params.append({"file": str(path), "protocol": pid, "element": e,
-                                           "name": e.get("name") or "", "id": e.get("id") or ""})
+                    for module in (1, 2):
+                        if target & module:
+                            derived_params.append({
+                                "file": str(path), "protocol": pid, "element": e,
+                                "module": module, "name": e.get("name") or "", "id": e.get("id") or ""})
                     continue
                 if group == "switches":
-                    add_param(e, None, is_switch=True)
+                    add_param(e, None, target, is_switch=True)
                 elif group == "ecuparams":
                     for ecu in e.findall("ecu"):
-                        add_param(e, ecu)
+                        add_param(e, ecu, target)
                 else:
-                    add_param(e, None)
+                    add_param(e, None, target)
+    stats["records_by_target"] = {
+        label: sum(r["target"] == mask for r in records)
+        for mask, label in ((1, "ECU"), (2, "TCU"), (3, "shared"))}
     return records, derived_params, stats
+
+
+def dependency_keys(rec):
+    for module in (1, 2):
+        if rec["target"] & module:
+            yield rec["file"], rec["protocol"], module, rec["param"]
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +539,34 @@ def selftest():
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         build = Path(td)
+        fixture = build / "targets.xml"
+        fixture.write_text("""<logger><protocols>
+          <protocol id="SSM"><parameters>
+            <parameter id="P" name="Engine"><address>0x01</address>
+              <conversions><conversion expr="x"/></conversions></parameter>
+            <parameter id="P" name="Gear" target="2"><address>0x02</address>
+              <conversions><conversion expr="x+1"/></conversions></parameter>
+            <parameter id="D" name="Both" target="3"><depends/></parameter>
+          </parameters><switches>
+            <switch id="S" name="Shared" target="3" byte="01" bit="0"/>
+            <switch id="T" name="Transmission" target="2" byte="02" bit="1"/>
+            <switch id="Bad" name="Invalid" target="5" byte="03" bit="2"/>
+          </switches></protocol>
+          <protocol id="OBD"><parameters>
+            <parameter id="O" name="Gear" target="2"><address>0x0C</address>
+              <conversions><conversion expr="x"/></conversions></parameter>
+          </parameters></protocol>
+          <protocol id="SUBUDS"><ecuparams><ecuparam id="U" name="Invalid" target="2">
+            <ecu id="1234567890"><address>0x123456</address></ecu>
+          </ecuparam></ecuparams></protocol>
+        </protocols></logger>""", encoding="utf-8")
+        rows, derived, stats = extract_records(fixture)
+        assert stats["records_by_target"] == {"ECU": 1, "TCU": 3, "shared": 1}, stats
+        assert stats["params_rejected"] == 2
+        assert [d["module"] for d in derived] == [1, 2]
+        assert set(dependency_keys(rows[0])).isdisjoint(dependency_keys(rows[1]))
+        assert len(list(dependency_keys(rows[2]))) == 2
+        print("Module targets and dependency isolation: PASS")
         subprocess.run(["g++", "-std=c++11", "-O2", "-Wall", "-Wextra", "-Werror",
                         f"-I{ROOT}", str(HERE / "fastecu_eval.cpp"), "-o", str(build / "fastecu_eval")],
                        check=True)
@@ -535,7 +576,7 @@ def selftest():
                    "fallback": fb, "subuds": bool(sub), "obd": bool(obd), "endian_attr": endian, "bit": bit,
                    "expr": expr}
             lines.append(encode_line(rec, "v0", raw))
-        # Review P1-8: the unique contracts behind the ROMRAIDER_PARSE_FAIL
+        # The unique contracts behind the ROMRAIDER_PARSE_FAIL
         # comparisons, cross-checked against the independent Python reference
         # on deterministic harness vectors (boundary set + seeded sample).
         vectors = build_vectors()
@@ -567,7 +608,7 @@ def selftest():
             if not (got_status == "OK" and math.isclose(got_value, expected, rel_tol=1e-12, abs_tol=1e-12)):
                 failures += 1
                 print(f"FAIL {recid} raw={raw}: expected reference {expected}, got {got_status} {got_value}")
-        # Review tail-2: oracle applicability is pure Python classification;
+        # Oracle applicability is pure Python classification;
         # check it without the Java or FastECU engines.
         applicability_cases = [
             ({"kind": "switch"}, True),
@@ -784,7 +825,7 @@ def main():
             rec["coverage"] = []
             signatures[key] = rec
         rec["recid"] = signatures[key]["recid"]
-        signatures[key]["coverage"].append((rec["file"], rec["protocol"], rec["param"], rec["units"]))
+        signatures[key]["coverage"].append((rec["file"], rec["protocol"], rec["param"], rec["units"], rec["target"]))
     records = list(signatures.values())
 
     # Assign RAW vectors and record-level production skips.
@@ -835,8 +876,8 @@ def main():
     dep_index = {}
     for rec in all_records:
         twin = signatures[sig_key(rec)]
-        dep_index.setdefault((rec["file"], rec["protocol"], rec["param"]), []).append(
-            ("rec", twin, rec["units"]))
+        for key in dependency_keys(rec):
+            dep_index.setdefault(key, []).append(("rec", twin, rec["units"]))
 
     def vec_id_for(rec, raw):
         for vid, r in rec["vecids"].items():
@@ -871,7 +912,7 @@ def main():
             if not expr or len(expr) > 256:
                 continue
             defn = {"recid": f"d{len(derived_defs)}", "kind": "derived", "file": d["file"],
-                    "protocol": d["protocol"],
+                    "protocol": d["protocol"], "target": d["module"],
                     "param": d["id"], "name": d["name"], "units": c.get("units") or "",
                     "expr": expr, "fragments": [], "tokens": [], "tuples": {}}
             tokens, fragments, pos, bad = [], [], 0, False
@@ -881,8 +922,8 @@ def main():
                 if rid not in declared:
                     bad = True
                     break
-                cands = dep_index.get((d["file"], d["protocol"], rid), []) + \
-                    derived_by_key.get((d["file"], d["protocol"], rid), [])
+                cands = dep_index.get((d["file"], d["protocol"], d["module"], rid), []) + \
+                    derived_by_key.get((d["file"], d["protocol"], d["module"], rid), [])
                 chosen = pick_dep(cands, units)
                 if chosen is None:
                     bad = True
@@ -898,7 +939,7 @@ def main():
             fragments.append(expr[pos:])
             defn["fragments"], defn["tokens"] = fragments, tokens
             derived_defs.append(defn)
-            derived_by_key.setdefault((d["file"], d["protocol"], d["id"]), []).append(("def", defn))
+            derived_by_key.setdefault((d["file"], d["protocol"], d["module"], d["id"]), []).append(("def", defn))
 
     # Phase B: rounds. A def runs when every calculated dependency already has
     # oracle values; dependency values always come from the oracle so both
@@ -970,7 +1011,8 @@ def main():
         if category in REPORTABLE:
             details.setdefault(category, []).append(
                 {"recid": rec["recid"], "kind": kind, "file": rec["file"],
-                 "protocol": rec["protocol"], "param": rec["param"], "name": rec["name"],
+                 "protocol": rec["protocol"], "target": rec["target"],
+                 "param": rec["param"], "name": rec["name"],
                  "units": rec["units"], "expr": rec["expr"], "vec": vec,
                  "coverage": rec.get("coverage", []), "extra": extra})
 
@@ -983,7 +1025,7 @@ def main():
                 cat = "FASTECU_ENDIAN_INVALID"
             add(cat, rec, "v0", {"fastecu": fe})
             continue
-        # Review tail-2: records the oracle cannot represent faithfully are
+        # Records the oracle cannot represent faithfully are
         # excluded from the numeric comparison instead of producing a vacuous
         # match or a false mismatch.
         applicable, reason = oracle_applicability(rec)
@@ -1004,7 +1046,7 @@ def main():
                                     "bit": rec.get("addr_bit", -1)})
             elif fe_ok and not rr_ok:
                 if rr_status == "ROMRAIDER_PARSE_FAIL":
-                    # Review P1-8: JEP cannot parse these C-style expressions,
+                    # JEP cannot parse these C-style expressions,
                     # so the comparison has no oracle. Check FastECU against
                     # the independent Python reference for the known contracts;
                     # anything else stays explicitly unverified.
@@ -1055,21 +1097,26 @@ def main():
     w("")
     w(f"Verdict: **{verdict}** | unexpected mismatches: {mismatch}")
     w("")
+    w("Only MISMATCH, DERIVED_MISMATCH and REFERENCE_MISMATCH fail the numeric verdict. "
+      "Review rejected, skipped and unverified cases separately.")
+    w("")
     w("## Environment")
     w("")
-    w(f"- FastECU revision: `{git_head(ROOT)}` (branch `logger-work`, base b9856af)")
+    w(f"- FastECU revision: `{git_head(ROOT)}`")
     w(f"- RomRaider tree: `{args.romraider}` revision `{git_head(args.romraider)}`")
     w("- Engines: FastECU `ecu_logger_core.h` (production storage/decode/Expression) vs "
-      "real `JEPUtil`/`BitWise` + jep.jar (RomRaider 1.2.0)")
+      "real `JEPUtil`/`BitWise` + jep.jar")
     w(f"- RAW vectors: seed {SEED}; w1=256, w2={len(vectors['w2'])}, w3={len(vectors['w3'])}, "
       f"w4={len(vectors['w4'])}, float={len(vectors['float'])} (incl. inf/-inf/NaN)")
     w("")
     w("## Definition files")
     w("")
-    w("| File | SHA-256 (first 16) | Records (ECU variants) | Switches | Calculated | Rejected params |")
+    w("| File | SHA-256 (first 16) | Records (ECU / TCU / shared) | Switches | Calculated | Rejected params |")
     w("|---|---|---|---|---|---|")
     for s in all_stats:
-        w(f"| {Path(s['file']).name} | {sha256(s['file'])[:16]} | {s['conversions']} | "
+        counts = s["records_by_target"]
+        w(f"| {Path(s['file']).name} | {sha256(s['file'])[:16]} | "
+          f"{counts['ECU']} / {counts['TCU']} / {counts['shared']} | "
           f"{s['switches']} | {s['derived']} | {s['params_rejected']} |")
     w("")
     oos = {}
@@ -1084,7 +1131,7 @@ def main():
     w("| Category | Count | Meaning |")
     w("|---|---|---|")
     meanings = {
-        "MATCH": "identical value on identical RAW data",
+        "MATCH": "within tolerance on identical RAW data (relative 1e-9, absolute 1e-12)",
         "MISMATCH": "both engines computed different numbers (unexpected)",
         "FASTECU_EXPR_REJECTED": "FastECU load-time acceptance rejects the expression (conversion not loaded)",
         "FASTECU_CONVERT_SKIPPED": "production parseParameter skips the conversion (width/endian rules)",
@@ -1099,7 +1146,7 @@ def main():
         "DERIVED_REJECT": "the expanded calculated formula divides by zero for the sampled dependency values: FastECU invalidates the sample, RomRaider computes through IEEE-754 (Inf/NaN shown as 0)",
         "DERIVED_CYCLE": "circular or too deep calculated-channel reference (not compared)",
         "FASTECU_OTHER": "unexpected FastECU status",
-        "REFERENCE_MATCH": "FastECU agrees with the independent Python reference value for this contract (review P1-8)",
+        "REFERENCE_MATCH": "FastECU agrees with the independent Python reference value for this contract",
         "REFERENCE_MISMATCH": "FastECU disagrees with the independent Python reference (unexpected)",
         "REFERENCE_UNVERIFIED": "JEP cannot parse this expression and no independent reference contract covers it",
         "ORACLE_NOT_APPLICABLE": "the record is outside the oracle's faithful range (storage type the oracle misreads, 24-bit width, or a non-SUBUDS little-endian row that FastECU reads big-endian); excluded from the numeric comparison",
@@ -1143,9 +1190,9 @@ def main():
             coverage = item["coverage"]
             if coverage:
                 where = f"{len(coverage)} definitions, e.g. " + ", ".join(
-                    f"{Path(c[0]).name} [{c[1]}] {c[2]}" for c in coverage[:3])
+                    f"{Path(c[0]).name} [{c[1]} target={c[4]}] {c[2]}" for c in coverage[:3])
             else:
-                where = f"{Path(item['file']).name} [{item['protocol']}] {item['param']}"
+                where = f"{Path(item['file']).name} [{item['protocol']} target={item['target']}] {item['param']}"
             extra = item["extra"] or {}
             parts = []
             if "fastecu" in extra:
@@ -1186,7 +1233,7 @@ def main():
       "asserted by tests/ecu_logger/xml_test.cpp. The core-layer comparison above uses the "
       "literal XML expressions on both sides.")
     w("- FastECU rejects non-finite samples; RomRaider maps them to 0.")
-    w("- ROMRAIDER_PARSE_FAIL comparisons carry no JEP oracle; since review P1-8 every")
+    w("- ROMRAIDER_PARSE_FAIL comparisons carry no JEP oracle. Every")
     w("  comparison of a known contract (the four unique expressions behind those")
     w("  comparisons) is cross-checked against an independent Python reference value")
     w("  (REFERENCE_MATCH/MISMATCH), and any other parse-fail expression is reported")
@@ -1209,7 +1256,8 @@ def main():
             "verdict": verdict, "categories": categories,
             "derived": {"match": derived_match, "mismatch": derived_mismatch,
                         "dep_fail": derived_dep_fail},
-            "mismatches": details.get("MISMATCH", []) + details.get("DERIVED_MISMATCH", []),
+            "mismatches": (details.get("MISMATCH", []) + details.get("DERIVED_MISMATCH", [])
+                           + details.get("REFERENCE_MISMATCH", [])),
             "stats": all_stats,
         }, indent=1))
     print(f"verdict={verdict} categories={json.dumps(categories, sort_keys=True)}")

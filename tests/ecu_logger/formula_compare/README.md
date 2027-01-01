@@ -1,11 +1,7 @@
-# formula_compare — FastECU vs RomRaider conversion comparison
+# Comparing FastECU and RomRaider logger conversions
 
-Independent comparison of every logger conversion (storage decoding +
-expression) in the RomRaider logger definition files against the real
-RomRaider 1.2.0 conversion engine, on identical RAW data.
-
-Part of the P0 work item "Независимое сравнение формул FastECU и RomRaider
-на одинаковых RAW-данных" / "Проверка всех преобразований v370 и Jengacat".
+Run from the repository root with Python 3 and g++ (C++11). The Java
+checks also need a JDK and a RomRaider source tree with `lib/common/jep.jar`.
 
 ## What is compared
 
@@ -15,7 +11,7 @@ Part of the P0 work item "Независимое сравнение формул
   `parseParameter()` in `ecu_logger_definitions.h` (an expression survives
   when it evaluates for x = 1, 0 or 100).
 * **RomRaider side** — `RomRaiderEval.java`. Byte decoding mirrors
-  `EcuParameterConvertorImpl.convert()` (RomRaider 1.2.0); every expression is
+  `EcuParameterConvertorImpl.convert()`; every expression is
   evaluated by the **real** `JEPUtil`/`BitWise` classes compiled from the
   RomRaider tree with its own `lib/common/jep.jar`. Switch records mirror
   `EcuSwitchConvertorImpl.convert()`.
@@ -29,11 +25,17 @@ the real tree). One documented deviation: escaping exceptions (e.g.
 
 ## Scope
 
-Protocols FastECU loads: SSM, OBD and the SUBUDS family (SH725XX, RH850,
-MPC574XR, SUBUDS). DS2/NCS and other protocols are counted as out of scope.
+SSM and OBD accept decimal XML target masks 1 (ECU, default), 2 (TCU)
+and 3 (both). SUBUDS, SH725XX, RH850 and MPC574XR use only the ECU bit.
+DS2 and NCS are outside scope. The report counts direct conversions per
+unit and ROM variant, plus switches. Shared entries count once. JSON
+`stats[].records_by_target` separates ECU, TCU and shared records.
+Identical conversion signatures reuse one set of RAW vectors across
+controllers. Vector counts therefore differ from channel counts.
+
 Switches are compared through the expression FastECU synthesizes in
-production, `(x>>bit)&1`. Calculated (`depends`) channels are expanded exactly
-like `parseCalculated()`/`calculateRows()` do (dependency values come from the
+production, `(x>>bit)&1`. Calculated (`depends`) channels resolve dependencies
+by file, protocol, controller, ID and requested units (dependency values come from the
 oracle, so both engines expand the identical expression); nested calculated
 references (e.g. P242 -> P200) are resolved in rounds.
 
@@ -56,11 +58,18 @@ receive identical bytes; endianness is applied by each engine per its own
 production rule (FastECU reads `endian` for SUBUDS only, RomRaider for all
 conversions).
 
-## Categories
+## Reading the verdict
+
+PASS means zero MISMATCH, DERIVED_MISMATCH and REFERENCE_MISMATCH cases.
+Numeric comparisons use `math.isclose` with relative tolerance `1e-9` and
+absolute tolerance `1e-12`. Check the input filenames and hashes, rejected
+parameters, unverified records and unresolved dependencies separately.
+A passing run can include skipped inputs. It cannot certify wire routing
+or availability on a specific ROM.
 
 | Category | Meaning |
 |---|---|
-| MATCH | identical value on identical RAW data |
+| MATCH | values within tolerance on identical RAW data |
 | MISMATCH | both engines computed different numbers (unexpected; fails the run) |
 | FASTECU_EXPR_REJECTED | FastECU load-time acceptance rejects the expression (conversion not loaded) |
 | FASTECU_CONVERT_SKIPPED | production `parseParameter` width/endian rules skip the conversion |
@@ -76,18 +85,13 @@ conversions).
 | NONFINITE_INPUT | RAW float is inf/NaN: FastECU invalidates the sample, RomRaider shows 0 |
 | BOTH_REJECT | both engines fail (e.g. division by zero at RAW=0): FastECU invalidates the sample, RomRaider shows 0 |
 | DERIVED_MISMATCH | calculated-channel expansion differs (fails the run) |
-| DERIVED_REJECT | expanded calculated formula divides by zero for the sampled dependency values |
+| DERIVED_REJECT | one or both engines rejected an expanded expression |
 | DERIVED_CYCLE | circular/too deep calculated reference (not compared) |
 | ORACLE_NOT_APPLICABLE | record outside the oracle's faithful range (see below); excluded from the numeric comparison |
 
-## Oracle applicability (review tail-2)
+## Oracle applicability
 
-A comparison only means something when both engines decode the identical RAW
-bytes with identical semantics. `oracle_applicability()` classifies records the
-RomRaider oracle cannot represent faithfully and reports them as
-ORACLE_NOT_APPLICABLE instead of comparing them, so a vacuous "match" can never
-prop up the verdict and a documented engine difference is not flagged as a
-MISMATCH:
+The following cases are excluded from verified numeric coverage.
 
 * storage types the oracle misreads - anything outside `uint8/uint16/uint32/
   int8/int16/int32/float` (`uint24` decodes capacity 3 as 0, `float32` takes
@@ -98,32 +102,18 @@ MISMATCH:
   attribute to SUBUDS only (`ecu_logger_definitions.h`), the oracle would
   decode a different byte order.
 
-Records without a `storagetype` attribute stay comparable: FastECU uses the
-unsigned fallback width and the oracle uses "uint8" with capacity-based
-masking, the same unsigned decode for widths 1/2/4. Excluded records are
-itemized in the report with their reason and are explicitly **not** counted
-as verified coverage. The classification is pure Python; `--selftest` covers
-it with dedicated cases.
+Without `storagetype`, unsigned fallback widths of 1, 2 and 4 bytes
+remain comparable subject to the same byte-order restriction.
 
-The four independent reference contracts are unsigned: `reference_value()`
-additionally requires a matching explicit `uint16`/`uint32` `storagetype`
-(or a fallback width equal to the contract width when the attribute is
-missing), so a signed or differently-typed storage stays
-REFERENCE_UNVERIFIED instead of being checked against a meaningless
-reference value.
+## Independent reference values
 
-## Independent reference values for parse-fail contracts (review P1-8)
-
-The Jengacat OBD definitions use four C-style expressions that JEP cannot
-parse (`(x>>8)/200`, `(x>>16)/32768`, `(x>>16)/32768*14.7`,
-`(x&65535)/256-128`), so those comparisons have no oracle on the RomRaider
-side. `run_compare.py` evaluates the identical RAW bytes with an independent
-Python reference (unsigned big-endian decode plus the documented contract,
-without reusing FastECU's expression parser) and classifies every
-parse-fail comparison as REFERENCE_MATCH / REFERENCE_MISMATCH /
-REFERENCE_UNVERIFIED. The `--selftest` run cross-checks the same reference
-against FastECU on deterministic harness vectors (boundary set plus a seeded
-sample), CI-safe without the RomRaider tree.
+JEP cannot parse four C-style expressions used by Jengacat OBD. Python
+evaluates their unsigned big-endian contracts independently. A mismatched
+storage type or an unknown contract leaves a result REFERENCE_UNVERIFIED.
+`--selftest` checks the C++ evaluator against fixtures and Python references,
+target selection and oracle applicability without running RomRaider.
+`--verify-oracle` checks the Java mirror against the original converters.
+Run the full comparison separately with the desired XML files.
 
 ## Usage
 
@@ -143,9 +133,4 @@ python3 tests/ecu_logger/formula_compare/run_compare.py \
     --out REPORT.md --json results.json
 ```
 
-Exit code: 0 when no unexpected mismatch remains, 1 otherwise. Known and
-documented divergence categories are reported but do not fail the run.
-
-Requirements: Python 3 (stdlib only), g++ (C++11), JDK (javac/java) and a
-RomRaider source tree with `lib/common/jep.jar`. The `--jengacat` argument
-accepts a directory (all `*.xml` inside) or single files.
+Pass a single XML file or a directory of `*.xml` files to `--jengacat`.
