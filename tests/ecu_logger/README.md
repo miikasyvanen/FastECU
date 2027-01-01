@@ -438,6 +438,29 @@ Only share a rule across verified ROMs with identical addresses and decoding.
 Reconnect still compares the full ID. Other XML readers may ignore the
 extension or reject it when validating against the original DTD.
 
+## Static SSM4 DIDs on CAN
+
+Add the combined XML in Settings > Logger > SUBUDS logger definitions / SSM4.
+Choose iso15765, the SSM4 / UDS 22 profile and ECU, TCU or both.
+The SSM4 protocol uses one 16-bit DID per parameter. Its address length
+is the payload width (1–4 bytes). Use target 1 for ECU, 2 for TCU, or
+3 for a shared definition. The TCU module lists exact five-byte IDs in
+the comma-separated romids attribute. Do not relabel old SSM files.
+
+The logger reads F182 from each selected module and checks the TCU ID.
+Only a silent initial secondary probe allows ECU-only operation. No
+transmission type is inferred. Reconnect preserves the session targets.
+An unknown TCU ID, a refusal, a pending reply or a driver error cannot
+authorize fallback. Disconnect and connect again to repeat the probe.
+
+Batch Polling requests up to six DIDs from one controller per request.
+The response must echo them in order with the declared widths. On refusal
+or a malformed group the logger retries individually. Disable batching
+for controllers that time out on multi-DID requests. SSM4 sends no
+dynamic DID definitions. The XML lists candidates, not verified support
+for every vehicle. Set FASTECU_SSM4_XML to an absolute path to run the
+native mock test against the combined file instead of the small fixture.
+
 ## Batch routing
 
 The SSM logger builds A8 batches for one controller at a time. Initialization,

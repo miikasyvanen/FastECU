@@ -721,6 +721,34 @@ int main(int argc,char **argv){
         assert(viewer.findChild<QSpinBox*>("tracesPerPlot")->value()==1);
         std::cout<<"PASS shared log_viewer.ini reload in open graphs and viewers\n";
     }
+    {
+        QTemporaryDir dir;SerialPortActions bus;EcuLoggerWindow logger(&bus);
+        QString path=qEnvironmentVariable("FASTECU_SSM4_XML");
+        if(path.isEmpty()){
+            path=dir.filePath("ssm4.xml");QFile f(path);assert(f.open(QIODevice::WriteOnly));
+            f.write(R"xml(<logger><protocols><protocol id="SSM4"><transports><transport id="iso15765">
+            <module id="ecu" tester="7E0" address="7E8"/><module id="tcu" tester="7E1" address="7E9" romids="CEDDD08100"/>
+            </transport></transports><parameters><parameter id="rpm" target="3" name="RPM"><address length="2">F40C</address>
+            <conversions><conversion expr="x/4" storagetype="uint16" format="0"/></conversions></parameter>
+            </parameters></protocol></protocols></logger>)xml");f.close();
+        }
+        logger.setAcquireGuard([]{return QString();});
+        logger.setSource({},"iso15765","SSM4","Mock",dir.path(),dir.filePath("logger.cfg"),{path});
+        auto *ecu=logger.findChild<QCheckBox*>("loggerEcuTarget");
+        auto *tcu=logger.findChild<QCheckBox*>("loggerTcuTarget");
+        tcu->click();
+        auto *params=logger.findChild<QTableWidget*>("loggerParameters");
+        assert(params->rowCount()>=2);
+        button(logger,"Start")->click();assert(logger.polling());
+        button(logger,"Start file log")->click();wait([&]{return bus.tcuReads>=3;});
+        button(logger,"Stop")->click();wait([&]{return !logger.ownsTransport();});
+        QFile log(dir.filePath(QDir(dir.path()).entryList({"*.csv"}).first()));
+        assert(log.open(QIODevice::ReadOnly)&&log.readAll().contains(",2000,1000"));
+        ecu->click();const int before=bus.tcuReads;
+        button(logger,"Start")->click();wait([&]{return bus.tcuReads>before;});
+        button(logger,"Stop")->click();wait([&]{return !logger.ownsTransport();});
+        std::cout<<"PASS SSM4 dual CSV and standalone TCU probe and read\n";
+    }
     for(int fixture:{0,1,2}){
         const QString protocol=fixture==2?"OBD":"SSM";
         QTemporaryDir dir;SerialPortActions bus;EcuLoggerWindow logger(&bus);

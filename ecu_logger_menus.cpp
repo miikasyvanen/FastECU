@@ -48,7 +48,7 @@ void EcuLoggerWindow::createMenus()
     });
     batchPollingAction_=connection->addAction(tr("Batch Polling"));
     batchPollingAction_->setCheckable(true);
-    batchPollingAction_->setToolTip(tr("Batch several SSM addresses into one request (default). "
+    batchPollingAction_->setToolTip(tr("Batch SSM addresses or up to six SSM4 DIDs per controller (default). "
         "Disable to read one address per request, for example to compare SSM polling speed. "
         "SUBUDS reads its batched 22 request by protocol design and is not affected."));
     connect(batchPollingAction_,&QAction::toggled,this,[this](bool on){

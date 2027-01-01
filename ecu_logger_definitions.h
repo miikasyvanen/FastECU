@@ -42,6 +42,7 @@ struct Definition {
     QDomElement diagnostics;
     bool can=false,subuds=false,tcu=false,dual=false;
     std::uint32_t tester=0x7e0, ecu=0x7e8;
+    std::vector<std::string> tcuIds;
     std::uint32_t secondaryTester=0,secondaryModule=0;
     QVector<Parameter> parameters;
     int skipped=0;
@@ -62,7 +63,7 @@ inline bool hexAddress(const QString &value,std::uint32_t &out) {
 inline bool moduleTarget(const QDomElement &e,bool tcu) {
     bool ok=false;const auto mask=e.attribute("target","1").toUInt(&ok,10);return ok&&mask<=3&&(mask&(tcu?2u:1u));
 }
-inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDomElement &addressOwner=QDomElement(),bool subuds=false) {
+inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDomElement &addressOwner=QDomElement(),bool subuds=false,bool did=false) {
     p.id=e.attribute("id").trimmed();p.name=e.attribute("name").trimmed();p.description=e.attribute("desc");
     if(p.id.isEmpty()||p.name.isEmpty()||!moduleTarget(e,p.tcu))return false;
     p.ecuByte=decimalAttribute(e,"ecubyteindex",-1);p.ecuBit=decimalAttribute(e,"ecubit",-1);
@@ -78,7 +79,11 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
     const QDomElement first=(addressOwner.isNull()?e:addressOwner).firstChildElement("address");
     if(first.isNull())return false;
     const bool multiple=!first.nextSiblingElement("address").isNull();
-    if(obd) {
+    if(did){
+        std::uint32_t id=0;
+        if(multiple||!hexAddress(first.text(),id)||id>0xffff||first.hasAttribute("bit"))return false;
+        p.pid=static_cast<int>(id);
+    }else if(obd) {
         std::uint32_t addr=0;if(multiple||!hexAddress(first.text(),addr)||addr<1||addr>0xff||addr%32==0)return false;
         p.pid=static_cast<int>(addr);
         p.bit=decimalAttribute(first,"bit",-1);
@@ -110,14 +115,14 @@ inline bool parseParameter(const QDomElement &e,bool obd,Parameter &p,const QDom
         Conversion v;v.units=c.attribute("units");v.expression=c.attribute("expr","x");
         const QString format=c.attribute("format","0.00");const int dot=format.indexOf('.');
         v.decimals=dot<0?0:qBound(0,static_cast<int>(format.size())-dot-1,6);
-        const int fallback=obd?decimalAttribute(first,"length",decimalAttribute(e,"length",1)):static_cast<int>(p.addresses.size());
+        const int fallback=(obd||did)?decimalAttribute(first,"length",decimalAttribute(e,"length",1)):static_cast<int>(p.addresses.size());
         v.type=storage(c.attribute("storagetype").trimmed().toLower().toStdString(),fallback);
-        if(subuds){
+        if(subuds||did){
             const auto endian=c.attribute("endian","big").trimmed().toLower();
             if(endian!="big"&&endian!="little")continue;
             v.type.littleEndian=endian=="little";
         }
-        if(v.type.width<1||v.type.width>4||(!obd&&v.type.width!=static_cast<int>(p.addresses.size())))continue;
+        if(v.type.width<1||v.type.width>4||(!obd&&v.type.width!=fallback))continue;
         if(obd&&obdWireWidth(unsigned(p.pid),v.type.width)<v.type.width)continue;
         // v370 encodes unsigned high bytes via signed division. Floating point
         // division leaks the low word and the MIL flag into the displayed value.
@@ -266,7 +271,9 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
         d.source=fileName;d.diagnostics=pr;d.tcu=tcu;
         d.subuds=d.id=="SH725XX"||d.id=="RH850"||d.id=="MPC574XR"||d.id=="SUBUDS";
         if(d.subuds&&(tcu||!can||decimalAttribute(pr,"baud",500000)!=500000))continue;
-        if(d.id!="SSM"&&d.id!="OBD"&&!d.subuds){if(!d.id.isEmpty())unsupported.append(d.id);continue;}
+        const bool did=d.id=="SSM4";
+        if(did&&(!can||decimalAttribute(pr,"baud",500000)!=500000))continue;
+        if(d.id!="SSM"&&d.id!="OBD"&&!d.subuds&&!did){if(!d.id.isEmpty())unsupported.append(d.id);continue;}
         if(d.id=="OBD"&&!can)continue;
         if(ids.contains(d.id)){error=QStringLiteral("Duplicate logger protocol: ")+d.id;definitions.clear();return false;}
         // Only use a module/transport described by the selected definition.
@@ -282,7 +289,7 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
                 if(tcu){
                     if(module!="tcu"||!m.hasAttribute("address")||!m.hasAttribute("tester"))continue;
                 }else if(module!="ecu"&&!(d.subuds&&module=="ecu (7e0)"))continue;
-                if(d.subuds&&(!m.hasAttribute("tester")||!m.hasAttribute("address")))continue;
+                if((d.subuds||did)&&(!m.hasAttribute("tester")||!m.hasAttribute("address")))continue;
                 std::uint32_t ecu=0,tester=0;
                 if(!hexAddress(m.attribute("address",can?"0x7E8":"0x10"),ecu)||!hexAddress(m.attribute("tester",can?"0x7E0":"0xF0"),tester))continue;
                 // FHI-CAN component 204: translate only the complete logical
@@ -297,19 +304,35 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
                     endpoints.insert(tester);
                     if(compatible)continue;
                 }
+                if(did&&tcu){
+                    for(const auto &item:m.attribute("romids").split(',')){
+                        const auto id=item.trimmed().toUpper().toStdString();
+                        if(!validEcuId(id)){d.tcuIds.clear();break;}
+                        d.tcuIds.push_back(id);
+                    }
+                    if(d.tcuIds.empty())continue;
+                }
                 d.ecu=ecu;d.tester=tester;compatible=true;
                 if(!d.subuds)break;
             }
         }
         if(!compatible)continue;
         QSet<QString> parameterIds;
+        QSet<int> dids;
         const QStringList groups{QStringLiteral("parameters"),QStringLiteral("switches"),QStringLiteral("ecuparams")};
         for(const QString &tag:groups) {
             if(d.subuds&&tag!="ecuparams")continue;
             const auto group=pr.firstChildElement(tag);
             for(QDomElement e=group.firstChildElement();!e.isNull();e=e.nextSiblingElement()) {
                 Parameter p;p.tcu=tcu;
-                if(tag=="ecuparams") {
+                if(did){
+                    if(tag!="parameters"||e.tagName()!="parameter"||!e.hasAttribute("target")||
+                       !moduleTarget(e,tcu))continue;
+                    if(!parseParameter(e,false,p,QDomElement(),false,true)||parameterIds.contains(p.id)||dids.contains(p.pid)){
+                        ++d.skipped;continue;
+                    }
+                    dids.insert(p.pid);parameterIds.insert(p.id);d.parameters.append(p);
+                }else if(tag=="ecuparams") {
                     QVector<Parameter> variants;
                     const bool parsed=d.subuds?parseEcuParameter(e,variants,true):(d.id=="SSM"&&parseEcuParameter(e,variants,false,tcu));
                     if(!parsed||parameterIds.contains(variants.first().id)){++d.skipped;continue;}

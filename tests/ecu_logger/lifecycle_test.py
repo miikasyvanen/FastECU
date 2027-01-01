@@ -96,7 +96,7 @@ struct Parameter{bool tcu=false;std::vector<MaskedAddress> masked;std::map<std::
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
-struct Definition{bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0,secondaryTester=0,secondaryModule=0;int skipped=0;Vec<Parameter> parameters;};
+struct Definition{std::vector<std::string> tcuIds;bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0,secondaryTester=0,secondaryModule=0;int skipped=0;Vec<Parameter> parameters;};
 struct EcuLoggerWindow:QDialog{
     enum class Reply{Waiting,Positive,Negative,Fault};
     struct Sample{bool seen=false,valid=false;double value=0,minimum=0,maximum=0;QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr;};
@@ -121,7 +121,7 @@ struct EcuLoggerWindow:QDialog{
     void updateSessionControls(){}
     bool automatic=false;
     void startAutoRecording(){if(automatic)record=true;}
-    QString tcuId_,reconnectTcuId_,cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
+    bool tcuAbsent_=false,receivedPayload_=false;QString tcuId_,reconnectTcuId_,cvn_,vin_,events;uint32_t requestRx_=0;int expectedDidLow_=-1;bool timedOut_=false;
     QString identityText()const;
     void beginConsoleSession(){}
     void traceVin(const Bytes&,const Bytes&,const QString&){}
@@ -182,6 +182,13 @@ struct EcuLoggerWindow:QDialog{
         adapter.reply({0x49,6,1,0x01,0x23,0xab,0xcd});
     }
     void connectOk(){adapter.reply({0x41,0,0,0x10,0,0});calibration();assert(connectEcu());assert(owned_&&connected_&&!busy_&&adapter.opens==1&&adapter.releases==0&&polling_&&timer.active);stopPolling();adapter.sent.clear();}
+    void didPair(){
+        def.id="SSM4";def.dual=true;def.secondaryTester=0x7e1;def.secondaryModule=0x7e9;
+        def.tcuIds={"CEDDD08100"};def.parameters[0].pid=0x147a;
+        auto p=def.parameters[0];p.pid=0x147b;addParameter(p);
+        p.tcu=true;p.pid=0xf40c;addParameter(p);selected_={1,1,1};
+        adapter.reply({0x62,0xf1,0x82,0x92,4,0x5c,0x70,7});calibration();vin();
+    }
     void ssmIdentity(){adapter.reply({0xea,0xa3,0x10,0x0f,0x92,0x04,0x5c,0x70,0x07,0xf3,0xfa,0xc9,0x8c,0x0b,0x83,0xfe});adapter.reply({0x49,4,1,'L','F','6','A','2','0','0','A',0,0,0,0,0});adapter.reply({0x49,6,1,0x01,0x23,0xab,0xcd});vin();}
     void addParameter(const Parameter&p){def.parameters.append(p);selected_.append(0);units_.append(0);available_.append(true);samples_.resize(def.parameters.size());}
     void beginPoll(){startPolling();tick();assert(adapter.sent.size()==1&&awaiting_&&busy_);}
@@ -366,6 +373,38 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     w.def.dual=true;w.def.secondaryTester=0x7e0;w.def.secondaryModule=0x7e8;
     assert(!w.beginExchange(request,0xe8,-1,error,LoggerRoute::Transmission));
     assert(w.adapter.sent.empty()&&!w.awaiting_);
+ });
+ test("SSM4 reads ordered DIDs separately from TCU and verifies both echo bytes",[]{
+    EcuLoggerWindow w;w.didPair();w.adapter.reply({0x62,0xf1,0x82,0xce,0xdd,0xd0,0x81,0},0x7e9);
+    assert(w.connectEcu()&&w.tcuId_=="CEDDD08100");
+    assert(w.adapter.sent.back()==canFrame(0x7e1,{0x22,0xf1,0x82}));
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,{0x22,0x14,0x7a,0x14,0x7b}));
+    w.adapter.reply({0x62,0x14,0x7a,0x1f,0x40,0x14,0x7b,0,8});w.tick();
+    assert(w.samples_[0].value==2000&&w.samples_[1].value==2);
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e1,{0x22,0xf4,0x0c}));
+    w.adapter.reply({0x62,0xf4,0x0d,0,8},0x7e9);w.tick();assert(w.awaiting_);
+    w.adapter.reply({0x62,0xf4,0x0c,0x0f,0xa0},0x7e9);w.tick();
+    assert(w.samples_[2].value==1000);w.stopPolling();w.disconnectEcu();
+ });
+ test("SSM4 silent secondary preserves selection, bad batch retries as 22 singles",[]{
+    EcuLoggerWindow w;w.didPair();w.selectionEdited_=true;
+    assert(w.connectEcu()&&w.tcuAbsent_&&w.cycle_==Vec<int>({0,1})&&w.selected_[2]);
+    w.tick();w.adapter.reply({0x62,0x14,0x7a,0,4,0x14,0x7c,0,8});w.tick();
+    assert(!w.samples_[0].seen&&w.singleSsm_);
+    w.tick();assert(w.adapter.sent.back()==canFrame(0x7e0,{0x22,0x14,0x7a}));
+    w.adapter.reply({0x62,0x14,0x7a,0,4});w.tick();assert(w.samples_[0].value==1);
+    w.stopPolling();w.disconnectEcu();
+ });
+ test("SSM4 never treats negative, pending, foreign identity or read errors as absent",[]{
+    for(int mode=0;mode<5;++mode){
+        EcuLoggerWindow w;w.didPair();
+        if(mode==0)w.adapter.fail();
+        if(mode==1)w.adapter.reply({0x7f,0x22,0x31},0x7e9);
+        if(mode==2)w.adapter.reply({0x7f,0x22,0x78},0x7e9);
+        if(mode==3)w.adapter.reply({0x62,0xf1,0x82,1,2,3,4,5},0x7e9);
+        if(mode==4)w.adapter.reply({0x62,0xf1,0x83,1,2,3,4,5},0x7e9);
+        assert(!w.connectEcu()&&!w.tcuAbsent_&&!w.polling_);w.disconnectEcu();
+    }
  });
  test("Dual SSM CAN batches, ignores stale ECU replies and retries on TCU only",[]{
     EcuLoggerWindow w;w.def.id="SSM";w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e9;

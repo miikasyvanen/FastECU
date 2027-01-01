@@ -31,7 +31,9 @@ public:
         if(readError)return false;
         if(request.left(4)==QByteArray::fromHex("000007E1")){
             const auto body=request.mid(4);
-            if(body==QByteArray::fromHex("AA"))reply=QByteArray::fromHex("000007E9EAA3100F92045C7018");
+            if(body==QByteArray::fromHex("22F182"))reply=QByteArray::fromHex("000007E962F182CEDDD08100");
+            else if(body==QByteArray::fromHex("22F40C")){reply=QByteArray::fromHex("000007E962F40C0FA0");++tcuReads;}
+            else if(body==QByteArray::fromHex("AA"))reply=QByteArray::fromHex("000007E9EAA3100F92045C7018");
             else if(body==QByteArray::fromHex("A80000000E00000F")){reply=QByteArray::fromHex("000007E9E80FA0");++tcuReads;}
             else if(body==QByteArray::fromHex("0100"))reply=QByteArray::fromHex("000007E9410000100000");
             else if(body==QByteArray::fromHex("010C")){reply=QByteArray::fromHex("000007E9410C0FA0");++tcuReads;}
@@ -63,6 +65,7 @@ public:
         if(service==QByteArray::fromHex("AA")){reply=header+QByteArray::fromHex("EAA3100F92045C7007");return true;}
         if(service==QByteArray::fromHex("A80000000E00000F")){reply=header+QByteArray::fromHex("E81F40");++reads;return true;}
         if(service==QByteArray::fromHex("1003")){reply=header+QByteArray::fromHex("5003003201F4");return true;}
+        if(service==QByteArray::fromHex("22F40C")){reply=header+QByteArray::fromHex("62F40C1F40");return true;}
         if(service==QByteArray::fromHex("22F182")){reply=header+QByteArray::fromHex("62F18292045C7007");return true;}
         if(service==QByteArray::fromHex("2C03")){reply=header+QByteArray::fromHex("6C03");return true;}
         if(service.startsWith(QByteArray::fromHex("2C02F300"))){reply=header+QByteArray::fromHex("6C02F300");return true;}
