@@ -32,6 +32,21 @@ int main() {
      check(bitTest(Bytes{0x7f,0xff,0xff,0xff},31,bv)&&bv==0);check(bitTest(Bytes{},7,bv)&&bv==0);
      check(!bitTest(Bytes{0xff},-1,bv));check(!bitTest(Bytes{0xff},32,bv));check(!bitTest(Bytes{0xff},-8,bv));}
     check(ssmRequest({0xe,0xf})==Bytes({0xa8,0,0,0,0xe,0,0,0xf}));check(ssmRequest({}).empty());check(ssmRequest({0x1000000}).empty());check(ssmRequest({1,2,3,4,5}).empty());
+    // A KKL may echo any prefix, including a header with a misleading length.
+    const auto tx=ssmFrame(0x10,0xf0,{0xa8,1,0,0,0xe,0,0,0xf});
+    const auto first=ssmFrame(0xf0,0x10,{0xe8,0x80,0x01});
+    const auto second=ssmFrame(0xf0,0x10,{0xe8,0x20,0x02});
+    for(std::size_t echo=0;echo<=tx.size();++echo){
+        for(std::size_t split=0;split<first.size();++split){
+            Bytes input(tx.begin(),tx.begin()+echo),out;
+            input.insert(input.end(),first.begin(),first.begin()+split);
+            check(!ssmPayload(input,0x10,0xf0,out));
+            input.insert(input.end(),first.begin()+split,first.end());
+            input.insert(input.end(),second.begin(),second.end());
+            check(ssmPayload(input,0x10,0xf0,out)&&out==Bytes({0xe8,0x80,1}));
+            check(ssmPayload(input,0x10,0xf0,out)&&out==Bytes({0xe8,0x20,2})&&input.empty());
+        }
+    }
     Bytes p;auto request=ssmFrame(0x10,0xf0,{0xa8,0,0,0,0xe});auto reply=ssmFrame(0xf0,0x10,{0xe8,0x19,0x00});Bytes stream{0,1};stream.insert(stream.end(),request.begin(),request.end());stream.insert(stream.end(),reply.begin(),reply.begin()+4);check(!ssmPayload(stream,0x10,0xf0,p));stream.insert(stream.end(),reply.begin()+4,reply.end());check(ssmPayload(stream,0x10,0xf0,p)&&p==Bytes({0xe8,0x19,0})&&stream.empty());reply.back()^=1;stream=reply;check(!ssmPayload(stream,0x10,0xf0,p));
     check(canPayload(canFrame(0x7e8,{0x41,0x0c,0x1f,0x40}),0x7e8,p)&&p==Bytes({0x41,0x0c,0x1f,0x40}));check(!canPayload(canFrame(0x7e9,{0x41,0x0c,0x1f,0x40}),0x7e8,p));check(!canPayload(Bytes{0,0,7,0xe8},0x7e8,p));
     check(obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,1));check(obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,12));check(obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,32));check(!obdSupported(Bytes{0x41,0,0x80,0x10,0,1},0,11));check(!obdSupported(Bytes{0x41,0,0x80,0x10,0},0,1));check(!obdSupported(Bytes{0x41,0x20,0xff,0xff,0xff,0xff},0,1));check(obdSupported(Bytes{0x41,0x20,0x80,0,0,0},32,33));check(!obdSupported(Bytes{0x41,0x20,0x80,0,0,0},32,32));

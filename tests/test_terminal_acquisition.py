@@ -190,6 +190,7 @@ struct SerialPortActionsDirect {
     QByteArray read_serial_data(uint16_t){assert(false);return {};}
     void delay(int){}
     QString checked_open_error(const QString&,long);
+    bool hasJ2534Route(const QString &) const;
     bool open_serial_port_checked(QString&);
     bool release_serial_port_checked();
     void reset_connection();
@@ -207,6 +208,7 @@ methods = [
     'int SerialPortActionsDirect::start_iso15765_flow_filter(',
     'bool SerialPortActionsDirect::add_iso15765_filter_checked(',
     'QString SerialPortActionsDirect::checked_open_error(',
+    'bool SerialPortActionsDirect::hasJ2534Route(',
     'bool SerialPortActionsDirect::open_serial_port_checked(',
     'bool SerialPortActionsDirect::release_serial_port_checked(',
     'void SerialPortActionsDirect::reset_connection(',

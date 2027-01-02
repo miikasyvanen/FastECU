@@ -44,7 +44,11 @@ int main(int argc,char **argv) {
             for(const auto &p:d.parameters)assert(p.tcu);
         }
         assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"K-Line",tcu,error,ignored,true));
-        assert(tcu.size()==1&&tcu.first().ecu==0x18);
+        assert(tcu.size()==1&&tcu.first().ecu==0x18&&!tcu.first().fastPoll);
+        QVector<Definition> kline;
+        assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"K-Line",kline,error,ignored));
+        assert(kline.size()==1&&kline.first().fastPoll);
+        for(const auto &d:defs)assert(!d.fastPoll);
         int calculated=0,wide=0,gear=0,ratio=0,dtc=0;
         for(const auto &d:defs){
             if(d.id=="SSM")assert(d.skipped==120);
@@ -100,6 +104,12 @@ int main(int argc,char **argv) {
     <protocol id="OTHER"/></protocols></logger>)xml";
     auto write=[&](const QByteArray &v){QFile f(fileName);assert(f.open(QIODevice::WriteOnly|QIODevice::Truncate));assert(f.write(v)==v.size());};
     QVector<Definition> definitions;QString error;QStringList unsupported;
+    write(R"xml(<logger><protocols><protocol id="OBD"><transports>
+    <transport id="iso9141"><module id="ecu" address="10" tester="F0"/></transport></transports>
+    <parameters><parameter id="O0F" name="IAT"><address>0x0F</address><conversions>
+    <conversion units="C" expr="x-40" storagetype="uint8"/></conversions></parameter></parameters>
+    </protocol></protocols></logger>)xml");
+    assert(!loadDefinitions(fileName,"K-Line",definitions,error,unsupported)&&definitions.isEmpty());
     write(fixture);
     assert(loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
     assert(definitions.size()==2&&unsupported.contains("OTHER"));

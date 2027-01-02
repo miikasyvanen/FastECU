@@ -145,13 +145,19 @@ inline bool ssmPayload(Bytes &buffer, std::uint8_t target,std::uint8_t tester,By
     payload.clear();
     while(!buffer.empty()) {
         if(buffer.front()!=0x80){buffer.erase(buffer.begin());continue;}
+        // An adapter can echo just a prefix of the transmitted frame. Do
+        // not wait for its length or consume the following reply as echo.
+        if(buffer.size()<2)return false;
+        if(buffer[1]!=tester){buffer.erase(buffer.begin());continue;}
+        if(buffer.size()<3)return false;
+        if(buffer[2]!=target){buffer.erase(buffer.begin());continue;}
         if(buffer.size()<4)return false;
         const std::size_t length=std::size_t(buffer[3])+5;
         if(buffer.size()<length)return false;
         unsigned sum=0;for(std::size_t i=0;i<length-1;++i)sum+=buffer[i];
         const bool valid=buffer[1]==tester&&buffer[2]==target&&std::uint8_t(sum)==buffer[length-1]&&length>5;
         if(valid)payload.assign(buffer.begin()+4,buffer.begin()+length-1);
-        buffer.erase(buffer.begin(),buffer.begin()+length);
+        buffer.erase(buffer.begin(),buffer.begin()+(valid?length:1));
         if(valid)return true;
     }return false;
 }

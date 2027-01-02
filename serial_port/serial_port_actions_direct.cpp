@@ -5,6 +5,7 @@
 #include "serial_port_actions_direct.h"
 #include <QDir>
 #include <QThread>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QEvent>
 #include <QScopedValueRollback>
@@ -632,6 +633,15 @@ QString SerialPortActionsDirect::checked_open_error(const QString &stage, long s
     return message;
 }
 
+bool SerialPortActionsDirect::hasJ2534Route(const QString &selected) const
+{
+#ifdef Q_OS_WIN32
+    return installed_drivers.contains(serial_port_prefix_win + selected);
+#else
+    return selected.section(" - ", 1, 1) == "OpenPort 2.0";
+#endif
+}
+
 bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
 {
     error.clear();
@@ -653,12 +663,10 @@ bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
     const QString selected = serial_port_list.first();
 #if defined Q_OS_WIN32
     serial_port = serial_port_prefix_win + selected;
-    const bool j2534Selected = installed_drivers.contains(serial_port);
 #else
     serial_port = serial_port_prefix_linux + selected.section(" - ", 0, 0);
-    const bool j2534Selected = selected.section(" - ", 1, 1) == "OpenPort 2.0";
 #endif
-    if (j2534Selected)
+    if (hasJ2534Route(selected))
     {
         J2534_is_denso_dsti = serial_port.contains("DST-i");
 #if defined Q_OS_WIN32
@@ -755,6 +763,47 @@ bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
     use_openport2_adapter = false;
     openedSerialPort = serial_port;
     return true;
+}
+
+// Only for an owned, plain serial SSM stream. Never send BREAK to J2534.
+bool SerialPortActionsDirect::stopSsmStream(bool &lost)
+{
+    lost = false;
+    if (use_openport2_adapter || !serial) return false;
+    const QSignalBlocker block(serial);
+    const auto unavailable = [&] {
+        lost = !serial->isOpen() || serial->error() == QSerialPort::ResourceError ||
+               serial->error() == QSerialPort::DeviceNotFoundError;
+        return lost;
+    };
+    if (unavailable()) return false;
+    QElapsedTimer timer;
+    timer.start();
+    while (serial->bytesToWrite() > 0) {
+        if (timer.elapsed() >= 200 || !serial->waitForBytesWritten(20)) {
+            unavailable();
+            return false;
+        }
+    }
+    if (!serial->setBreakEnabled(true)) {
+        unavailable();
+        return false;
+    }
+    // Ten character times at 4800 baud, 8N1. Keep the port until quiet.
+    QThread::msleep(21);
+    if (!serial->setBreakEnabled(false)) {
+        unavailable();
+        return false;
+    }
+    timer.restart();
+    do {
+        serial->readAll();
+        if (!serial->waitForReadyRead(50)) {
+            if (unavailable()) return false;
+            return serial->error() == QSerialPort::TimeoutError && !serial->bytesAvailable();
+        }
+    } while (timer.elapsed() < 350);
+    return false;
 }
 
 bool SerialPortActionsDirect::release_serial_port_checked()

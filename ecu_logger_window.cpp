@@ -172,23 +172,22 @@ DebugLog::Ops debugLogQtOps(){
 EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QDialog(parent,Qt::Window),serial_(serial) {
     setObjectName("EcuLoggerWindow");setWindowTitle(tr("ECU Logger"));setModal(false);resize(1050,650);
     auto *layout=new QVBoxLayout(this);auto *tools=new QHBoxLayout;
-    protocol_=new LoggerCombo(this);protocol_->setObjectName("loggerProtocol");tools->addWidget(protocol_);
-    start_=new QPushButton(tr("Start"),this);stop_=new QPushButton(tr("Stop"),this);record_=new QPushButton(tr("Start file log"),this);reset_=new QPushButton(tr("Reset Data"),this);
+    protocol_=new LoggerCombo(this);protocol_->setObjectName("loggerProtocol");
+    start_=new QPushButton(tr("Start"),this);stop_=new QPushButton(tr("Stop"),this);record_=new QPushButton(tr("Start log file"),this);reset_=new QPushButton(tr("Reset Data"),this);
     start_->hide();stop_->hide();
-    record_->setText(tr("End file log"));
+    record_->setText(tr("End log file"));
     const int endWidth=record_->sizeHint().width();
-    record_->setText(tr("Start file log"));
+    record_->setText(tr("Start log file"));
     record_->setFixedWidth(qMax(endWidth,record_->sizeHint().width()));
-    tools->addWidget(record_);
-    layout->addLayout(tools);
-    auto *targets=new QHBoxLayout;
-    targets->addWidget(new QLabel(tr("Transport"),this));
-    transportSelector_=new QComboBox(this);
+    transportSelector_=new LoggerCombo(this);
+    transportSelector_->setAccessibleName(tr("Transport"));
+    protocol_->setAccessibleName(tr("Protocol"));
     transportSelector_->setObjectName("loggerTransport");
-    transportSelector_->addItem(tr("ISO15765 CAN"),"iso15765");
-    transportSelector_->addItem(tr("K-Line"),"K-Line");
+    transportSelector_->addItem(tr("CAN (ISO 15765)"),"iso15765");
+    transportSelector_->addItem(tr("K-Line (ISO 9141)"),"K-Line");
     transportSelector_->setCurrentIndex(-1);
-    targets->addWidget(transportSelector_);
+    tools->addWidget(transportSelector_);
+    tools->addWidget(protocol_);
     connect(transportSelector_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
         if(index<0||transportSelector_->itemData(index).toString().isEmpty()||ownsTransport()||reconnectPending_||!preferences_)return;
         setSource(xml_,transportSelector_->itemData(index).toString(),preferred_,port_,
@@ -199,10 +198,10 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     ecuTarget_->setObjectName("loggerEcuTarget");
     tcuTarget_->setObjectName("loggerTcuTarget");
     ecuTarget_->setChecked(true);
-    targets->addWidget(ecuTarget_);
-    targets->addWidget(tcuTarget_);
-    targets->addStretch();
-    layout->addLayout(targets);
+    tools->addWidget(ecuTarget_);
+    tools->addWidget(tcuTarget_);
+    tools->addWidget(record_);
+    layout->addLayout(tools);
     for(auto *box:{ecuTarget_,tcuTarget_}){
         connect(box,&QCheckBox::clicked,this,[this,box]{
             if(!ecuTarget_->isChecked()&&!tcuTarget_->isChecked()){
@@ -222,6 +221,8 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     saveSession_->setToolTip(tr("Save all completed cycles since opening this window, including previous starts and stops. Temporary data is discarded on close."));
     adapter_=new LoggerCombo(this);adapter_->setObjectName("loggerAdapter");
     refreshAdapter_=new QPushButton(style()->standardIcon(QStyle::SP_BrowserReload),QString(),this);
+    adapter_->setAccessibleName(tr("Adapter"));
+    refreshAdapter_->setObjectName("loggerRefresh");
     refreshAdapter_->setToolTip(tr("Refresh adapters"));
     refreshAdapter_->setAccessibleName(refreshAdapter_->toolTip());
     tools->addWidget(saveSession_);tools->addStretch();tools->addWidget(adapter_);tools->addWidget(refreshAdapter_);
@@ -340,7 +341,15 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     for(const auto &file:additionalFiles)
         if(!file.isEmpty()&&!standard.contains(file,user_paths::pathCase()))standard.append(file);
     QStringList files=standard;
-    if(targets==1&&isCanTransport(transport))files.append(subudsFiles);
+    // Allow offline configuration without an adapter. The driver still checks
+    // the actual connection and filters when opening or reconnecting.
+    const bool remote=serial_&&!serial_->isDirectConnection();
+    const bool serialOnly=isCanTransport(transport)&&!port.isEmpty()&&serial_&&!serial_->hasJ2534Route(port);
+    if(remote||serialOnly)files.clear();
+    else if(isCanTransport(transport)||isKlineTransport(transport)){
+        if(loggerProtocolSupport("SUBUDS")->accepts(isCanTransport(transport),targets&2))
+            files.append(subudsFiles);
+    }
     files.removeDuplicates();
     QVector<QDateTime> modified;
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
@@ -439,9 +448,11 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     }
     populateParameters();
     if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
-    if(targets!=1&&definitions_.isEmpty())
+    if(remote)errors=QStringList{tr("Logger requires a local adapter.")};
+    else if(serialOnly)errors=QStringList{tr("CAN requires a J2534 adapter. Select K-Line for a serial interface.")};
+    else if(targets!=1&&definitions_.isEmpty())
         errors=QStringList{tr("No compatible TCU channels. Select an SSM or OBD XML with a TCU module in Settings > Logger.")};
-    else if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Logger. SUBUDS requires ISO15765 CAN."));
+    else if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Logger. SUBUDS requires CAN."));
     setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters, then Connect to ECU."):errors.join(" | "));
 }
 void EcuLoggerWindow::logEvent(const QString &message)
@@ -580,6 +591,9 @@ void EcuLoggerWindow::logStart()
     logEvent(tr("Logger type: %1").arg(protocol_->currentText()));
     logEvent(tr("Interface: %1").arg(port_));
     logEvent(tr("ISO: %1").arg(transport_));
+    if(serial_->hasJ2534Route(port_))logEvent(tr("Adapter type: J2534"));
+    else if(definition()&&!definition()->can)
+        logEvent(tr("Adapter type: Serial K-Line | 4800 baud | 8N1 | no flow control"));
     if(definition())logEvent(tr("XML: %1").arg(definition()->source));
     const auto shown=[](const QString &value){return value.isEmpty()?tr("not available"):value;};
     if(!calId_.isEmpty())logEvent(tr("CAL ID: %1").arg(calId_));
@@ -603,7 +617,7 @@ void EcuLoggerWindow::logStart()
             .arg(id,p.id,match,bytes.join(",")));
     }
     consoleHeader_=console_->toPlainText().mid(sessionOffset_).trimmed();
-    if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start file log or Save full session."));
+    if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start log file or Save full session."));
 }
 
 void EcuLoggerWindow::logCanProblem(const QString &reason,const Bytes &payload)
@@ -798,14 +812,14 @@ void EcuLoggerWindow::updateControls(){
     start_->setText(retry?tr("Retry"):tr("Start"));
     start_->setEnabled((!owned_||retry)&&!busy_&&definition()!=nullptr);
     stop_->setEnabled(owned_&&!stopRequested_&&(!busy_||polling_||awaiting_));
-    record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End file log"):tr("Start file log"));reset_->setEnabled(!samples_.isEmpty());
+    record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End log file"):tr("Start log file"));reset_->setEnabled(!samples_.isEmpty());
     parameters_->setEnabled(!busy_&&!polling_&&!recording());updateSessionControls();emit stateChanged();
 }
 bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,LoggerRoute route)
 {
     lastNrc_=0;timedOut_=false;error.clear();
     const auto *d=definition();
-    if(!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
+    if(streamActive_||!owned_||!d||request.empty()||awaiting_){error=tr("No available owned interface.");return false;}
     // A second flow filter leaves the primary XML route intact. Bind each
     // request to its own receive ID, including pending and delayed replies.
     const bool info=route==LoggerRoute::VehicleInfo;
@@ -822,6 +836,8 @@ bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected,
     }
     expectedDidLow_=request.size()==3&&request[0]==0x22&&request[1]==0xf1?request[2]:-1;
     const auto frame=d->can?canFrame(tx,request):ssmFrame(static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(tx),request);
+    // Mark before writing: an incomplete write can still reach the ECU.
+    if(!d->can&&request.size()>1&&request[0]==0xa8&&request[1]==1)streamActive_=true;
     if(frame.empty()||!serial_->write_serial_frame_checked(array(frame))){error=tr("Transmit error. Use Connect to ECU to retry or Disconnect from ECU to release.");return false;}
     rx_.clear();pending_=false;requestSid_=request[0];expected_=expected;expectedPid_=pid;
     requestClock_.start();awaiting_=true;
@@ -840,15 +856,17 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
     };
     const qint64 left=(pending_?5000:1200)-requestClock_.elapsed();
     if(left<=0)return timeout();
+    Bytes payload;
+    const bool buffered=streamActive_&&ssmPayload(rx_,static_cast<uint8_t>(requestRx_),
+                                                  static_cast<uint8_t>(d->tester),payload);
     QByteArray received;
     // Checked Windows reads expose every reply. Scope raw ISO15765 replies
     // for the legacy local fallback as well; never alter other owners' policy.
     SerialPortActions::RawIso15765Replies raw(*serial_);
-    if(!serial_->read_serial_frame_checked(static_cast<uint16_t>(qMin<qint64>(20,left)),received)){
+    if(!buffered&&!serial_->read_serial_frame_checked(static_cast<uint16_t>(qMin<qint64>(20,left)),received)){
         awaiting_=false;error=tr("Receive/transport error. Use Connect to ECU to retry or Disconnect from ECU to release.");return Reply::Fault;
     }
     if(requestClock_.elapsed()>(pending_?5000:1200))return timeout();
-    Bytes payload;
     if(d->can){
         if(received.size()!=0&&!canPayload(bytes(received),requestRx_,payload)){
             const auto frame=bytes(received);
@@ -856,7 +874,7 @@ EcuLoggerWindow::Reply EcuLoggerWindow::receiveStep(Bytes &response, QString &er
             return Reply::Waiting;
         }
     }
-    else {
+    else if(!buffered){
         const auto chunk=bytes(received);rx_.insert(rx_.end(),chunk.begin(),chunk.end());
         if(rx_.size()>8192){awaiting_=false;error=tr("Invalid SSM frame stream.");return Reply::Fault;}
         ssmPayload(rx_,static_cast<uint8_t>(requestRx_),static_cast<uint8_t>(d->tester),payload);
@@ -1325,7 +1343,7 @@ void EcuLoggerWindow::disconnectEcu()
         setStatus(tr("Stopping after current request..."));updateControls();return;
     }
     busy_=true;updateControls();
-    const bool released=serial_->release_serial_port_checked();
+    const bool released=stopStream()&&serial_->release_serial_port_checked();
     connected_=false;owned_=!released;fault_=!released;busy_=false;stopRequested_=false;
     autoReconnectAttempts_=0;
     clearIdentity();clearSamples();
@@ -1402,7 +1420,7 @@ void EcuLoggerWindow::attemptReconnect()
     busy_=true;updateControls();
     QString error;
     bool reopened=false;
-    if(owned_&&!serial_->release_serial_port_checked()){
+    if(owned_&&(!stopStream()||!serial_->release_serial_port_checked())){
         error=tr("Cannot release the interface before auto-reconnect.");
     }else{
         owned_=false;
@@ -1570,6 +1588,28 @@ void EcuLoggerWindow::calculateRows()
     }
 }
 
+bool EcuLoggerWindow::canStream() const
+{
+    const auto *d=definition();
+    return d&&d->fastPoll&&d->id=="SSM"&&!d->can&&!d->dual&&!port_.isEmpty()&&
+           serial_&&serial_->isDirectConnection()&&!serial_->hasJ2534Route(port_);
+}
+
+bool EcuLoggerWindow::stopStream()
+{
+    if(!streamActive_)return true;
+    bool lost=false;
+    const bool quiet=serial_->stopSsmStream(lost);
+    if(!quiet&&!lost){
+        logEvent(tr("Fast Polling: BREAK or drain failed. Interface retained. Retry Disconnect."));
+        return false;
+    }
+    streamActive_=false;rx_.clear();
+    logEvent(lost?tr("Fast Polling: serial device lost. Stream stop unconfirmed."):
+                  tr("Fast Polling stopped. Serial line quiet."));
+    return true;
+}
+
 void EcuLoggerWindow::startPolling()
 {
     if(!connected_||fault_||busy_||polling_)return;
@@ -1579,6 +1619,19 @@ void EcuLoggerWindow::startPolling()
     slowCycles_=0;txNs_=rxNs_=waitNs_=decodeNs_=uiNs_=0;cycleClock_.invalidate();
     singleSsm_=false;recovered_=false;diagnostic_=0;cycles_=errors_=reqs_=0;statsCycleNs_=0;cycleStartErrors_=0;statsClock_.start();updateStats(false);
     logStart();
+    streamEligible_=streamRequested_&&canStream();
+    if(streamEligible_){
+        // A stream has no address tags. Never rotate groups or modules under it.
+        int addresses=0;
+        for(int index:wire_){
+            const auto request=valueRequest(index);
+            if(request.size()<5){addresses=0;break;}
+            addresses+=int((request.size()-2)/3);
+        }
+        streamEligible_=addresses>0&&addresses<=16;
+        logEvent(streamEligible_?tr("Fast Polling: continuous SSM K-Line (A8 01)."):
+                 tr("Fast Polling requires 1-16 addresses. Using normal polling."));
+    }
     startGraph();
     cursor_=0;polling_=true;setStatus(tr("Reading data"));updateControls();
     debugCycles_=0;debugStatsClock_.invalidate();
@@ -1589,6 +1642,11 @@ void EcuLoggerWindow::startPolling()
 void EcuLoggerWindow::stopPolling()
 {
     polling_=false;
+    streamEligible_=false;
+    if(streamActive_){
+        if(awaiting_){awaiting_=false;busy_=false;}
+        if(!stopStream()){fault_=true;connected_=false;}
+    }
     if(temporarilyExcluded_){
         temporarilyExcluded_=false;
         updateAvailability();
@@ -1619,7 +1677,10 @@ void EcuLoggerWindow::pollOne()
         uiNs_+=requestStart-stageStart;
         const auto route=d->parameters[row].tcu?LoggerRoute::Transmission:LoggerRoute::Engine;
         const bool obd=d->id=="OBD";
-        if(tcuOffline_&&d->parameters[row].tcu){
+        if(streamActive_){
+            // Preserve a second reply already buffered by the previous read.
+            requestClock_.start();pending_=timedOut_=false;lastNrc_=0;awaiting_=true;
+        }else if(tcuOffline_&&d->parameters[row].tcu){
             groupCount_=1;
             error=tr("TCU unavailable.");
             result=Reply::Negative;
@@ -1632,12 +1693,8 @@ void EcuLoggerWindow::pollOne()
         }else{
             auto request=valueRequest(row);
             groupCount_=1;
-            // Batch several SSM addresses into one A8 request only when the
-            // user enabled Batch Polling; otherwise read one address at a time.
-            // This is request batching, not RomRaider's K-Line "fastpoll"
-            // streaming mechanism, so the definition's fastpoll attribute does
-            // not gate it.
-            if(!obd&&!singleSsm_&&batchPolling_&&!request.empty()){
+            // Continuous mode always needs the entire selection in one frame.
+            if(!obd&&!singleSsm_&&(batchPolling_||streamEligible_)&&!request.empty()){
                 for(int i=cursor_+1;i<wire_.size();++i){
                     if(d->parameters[wire_[i]].tcu!=d->parameters[row].tcu)break;
                     const auto next=valueRequest(wire_[i]);
@@ -1645,6 +1702,7 @@ void EcuLoggerWindow::pollOne()
                     request.insert(request.end(),next.begin()+2,next.end());++groupCount_;
                 }
             }
+            if(streamEligible_&&groupCount_==wire_.size()&&request.size()>=5&&request[0]==0xa8)request[1]=1;
             if(beginExchange(request,obd?0x41:0xe8,obd?d->parameters[row].pid:-1,error,route))++reqs_;else result=Reply::Fault;
         }
         waitStartNs_=cycleClock_.nsecsElapsed();
@@ -1711,6 +1769,19 @@ void EcuLoggerWindow::pollOne()
             result=Reply::Negative;
         }
     }
+    if(streamActive_&&count==1&&result==Reply::Positive&&
+       response.size()!=1+d->parameters[row].addresses.size()){
+        result=Reply::Negative;
+    }
+    if(streamActive_&&result==Reply::Negative){
+        streamEligible_=false;
+        if(!stopStream()){result=Reply::Fault;error=tr("Cannot stop rejected SSM stream.");}
+        else {
+            busy_=false;++errors_;updateStats(false);
+            logEvent(tr("Fast Polling refused or invalid. Retrying normal SSM polling."));
+            updateControls();pollTimer_->start(10);return;
+        }
+    }
     if(!d->subuds&&count>1&&result==Reply::Negative&&polling_&&!stopRequested_){
         // Discard the whole batch. Retry at the same cursor exactly once in single mode.
         singleSsm_=true;busy_=false;++errors_;updateStats(false);
@@ -1768,7 +1839,8 @@ void EcuLoggerWindow::pollOne()
     }
     uiNs_+=cycleClock_.nsecsElapsed()-uiStart;
     if(result!=Reply::Fault&&polling_&&!stopRequested_&&diagnostic_&&cursor_+count==wire_.size()){
-        if(!runDiagnostic(error)){result=Reply::Fault;diagnosticFault=true;}
+        if(!stopStream()){error=tr("Cannot pause Fast Polling for diagnostics.");result=Reply::Fault;}
+        else if(!runDiagnostic(error)){result=Reply::Fault;diagnosticFault=true;}
         diagnostic_=0;
     }
     if(result==Reply::Fault||result==Reply::Negative){++errors_;updateStats(false);}
@@ -1847,7 +1919,7 @@ void EcuLoggerWindow::pollOne()
         return;
     }
     if(!polling_)setStatus(tr("Polling stopped."));
-    updateControls();if(polling_)pollTimer_->start(d->subuds?subudsInterval_:10);
+    updateControls();if(polling_)pollTimer_->start(streamActive_?0:(d->subuds?subudsInterval_:10));
 }
 void EcuLoggerWindow::toggleRecording()
 {

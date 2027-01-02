@@ -14,8 +14,8 @@ For troubleshooting and verification, see [Testing](TESTING.md).
    initializes the selected controllers and starts polling available channels.
    A busy adapter stays with its current owner. Auto connect on start is off
    by default and requires an available adapter and a usable selection.
-4. Choose **Start file log** while polling to record a CSV in the datalog
-   folder. **End file log** closes it while polling continues.
+4. Choose **Start log file** while polling to record a CSV in the datalog
+   folder. **End log file** closes it while polling continues.
 5. Choose **Connect > Disconnect from ECU** to stop. FastECU waits for any
    pending reply or bounded timeout, ends recording and releases its adapter.
    Disconnect clears displayed samples and identity. The next connection
@@ -25,12 +25,13 @@ For troubleshooting and verification, see [Testing](TESTING.md).
 
 Select ECU, TCU or both before connecting. The **Transport** selector
 defaults to the vehicle's logging transport when you open Logger or change
-vehicles. Choose **K-Line** (SSM2) or **ISO15765 CAN** independently of
+vehicles. Choose **K-Line** (SSM2) or **CAN (ISO 15765)** independently of
 the vehicle's list and ROM programming settings. The choice survives adapter
 and settings refreshes while Logger is open. Disconnect before switching.
 If the vehicle has no recognized logging transport, choose one explicitly
 before connecting. Raw CAN does not automatically select ISO15765.
-Only compatible XML definitions appear. If the list is empty for K-Line,
+Only compatible XML definitions appear. Selecting a plain serial port
+hides CAN protocols. Choose K-Line or select a compatible J2534 interface. If the list is empty for K-Line,
 add an SSM definition with K-Line support in **Settings > Logger**. SSM and OBD use the XML module
 and parameter target mask (1 ECU, 2 TCU, 3 both). Dual polling reads
 the controllers sequentially in one cycle and labels CSV channels by module.
@@ -60,6 +61,19 @@ controller. Replies must match that route. Disable batching for individual
 reads. RomRaider's K-Line streaming flag `fastpoll` does not control this
 option. SUBUDS uses its own grouped read.
 
+**Connect > Fast Polling (K-Line)** is off by default. Before connecting,
+select a local serial port (4800 baud, 8N1), SSM and one controller whose
+K-Line module declares `fastpoll="true"`. J2534, CAN and dual logging are
+excluded. This switch is separate from the legacy Batch Polling setting.
+It sends one continuous A8 01 request for up to 16 byte addresses, including
+dependencies, even if batching is off. Larger selections use normal reads.
+A rejected or incorrectly sized stream falls back to normal reads after
+BREAK and a quiet line. Diagnostics interrupt streaming before transmission.
+Disconnect before switching to ROM operations. If BREAK or draining fails,
+the logger retains the interface. Retry Disconnect and check the cable.
+After physical USB loss the ECU may still be transmitting. Confirm the
+line is idle before proceeding with a ROM operation.
+
 SSM1, remote interfaces, 29-bit CAN and external sensors are outside
 the logger scope. Unsupported conversions and missing samples must not
 be interpreted as measured zeros.
@@ -86,7 +100,7 @@ extension or reject it when validating against the original DTD.
 
 ## Experimental SUBUDS
 
-In Logger choose ISO15765 CAN, ECU and the matching family, endpoint and
+In Logger choose CAN (ISO 15765), ECU and the matching family, endpoint and
 file. Examples include SH725XX and RH850 in
 [Jengacat's profiles](https://github.com/Jengacat/subaru-dit-defs/tree/1ced110335877524f633be653ed855738c99be14/logger).
 Use a dedicated adapter and the verified XML route at 500 kbit/s

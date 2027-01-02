@@ -20,7 +20,7 @@ methods=''.join(extract(sig) for sig in (
  'bool EcuLoggerWindow::readVehicleInfo(', 'bool EcuLoggerWindow::initializeEcu(', 'bool EcuLoggerWindow::installPlan(', 'bool EcuLoggerWindow::configureSubuds(', 'bool EcuLoggerWindow::connectEcu(',
  'bool EcuLoggerWindow::openAndInitialize(',
  'void EcuLoggerWindow::disconnectEcu(', 'void EcuLoggerWindow::attemptReconnect(', 'void EcuLoggerWindow::startPolling(',
- 'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
+ 'bool EcuLoggerWindow::canStream(', 'bool EcuLoggerWindow::stopStream(', 'void EcuLoggerWindow::stopPolling(', 'void EcuLoggerWindow::pollOne(', 'void EcuLoggerWindow::reject(',
  'void EcuLoggerWindow::scheduleReconnect(',
  'void EcuLoggerWindow::updateControls(', 'void EcuLoggerWindow::resetData(',
  'void EcuLoggerWindow::refreshSample(', 'void EcuLoggerWindow::clearSamples('))
@@ -74,6 +74,10 @@ struct Table{Item items[256][2];bool enabled=true;Item*item(int row,int col){ret
 struct SerialPortActions{
     struct RawIso15765Replies{SerialPortActions&s;bool old;RawIso15765Replies(SerialPortActions&v):s(v),old(v.raw){s.raw=true;}~RawIso15765Replies(){s.raw=old;}};
     struct Input{bool ok;Bytes data;};
+    bool j2534=false,breakOk=true,lost=false;
+    int breaks=0;
+    bool hasJ2534Route(const QString&)const{return j2534;}
+    bool stopSsmStream(bool &removed){assert(open&&!j2534);++breaks;removed=lost;return breakOk;}
     bool filterOk=true;int extraFilters=0;
     bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){assert(open&&((tx==0x7e0&&rx==0x7e8)||(tx==0x7e1&&rx==0x7e9)));++extraFilters;return filterOk;}
     bool responsive_j2534_wait_enabled()const{return false;}
@@ -102,7 +106,7 @@ struct Parameter{bool tcu=false;std::vector<MaskedAddress> masked;std::map<std::
 struct SavedIds:std::set<QString>{bool isEmpty()const{return empty();}bool contains(const QString&s)const{return count(s)!=0;}};
 static SavedIds savedIds;static QString savedEcu,savedProtocol;
 static SavedIds savedLoggerSelection(const QString&,const QString &ecu,const QString &protocol){return ecu==savedEcu&&protocol==savedProtocol?savedIds:SavedIds{};}
-struct Definition{bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0,secondaryTester=0,secondaryModule=0;int skipped=0;Vec<Parameter> parameters;};
+struct Definition{bool fastPoll=false;bool tcu=false,dual=false,subuds=false;QString id="OBD";bool can=true;unsigned ecu=0x7e8,tester=0x7e0,secondaryTester=0,secondaryModule=0;int skipped=0;Vec<Parameter> parameters;};
 struct EcuLoggerWindow:QDialog{
     enum class Reply{Waiting,Positive,Negative,Fault};
     struct Sample{bool seen=false,valid=false;double value=0,minimum=0,maximum=0;QLabel *current=nullptr,*minLabel=nullptr,*maxLabel=nullptr;};
@@ -144,6 +148,8 @@ struct EcuLoggerWindow:QDialog{
     void captureSession(const QString&st){lastSessionStamp_=st;}void showStoppedRate(){}
     QString csvTime(){return QString("7.500");}
     void logStart(){}void logEvent(const QString &message){events+=message;}
+    bool streamRequested_=false,streamActive_=false,streamEligible_=false;
+    bool canStream()const;bool stopStream();
     QString debugLines;bool batchPolling_=true;int debugCycles_=0;
     void debugLog(const QString &category,const QString &message){debugLines+=category+": "+message+"\n";}
     void closeDebugLog(){}
@@ -579,6 +585,62 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
     EcuLoggerWindow w;w.def.dual=true;w.def.secondaryTester=0x7e1;w.def.secondaryModule=0x7e9;w.adapter.filterOk=false;
     assert(!w.connectEcu()&&w.adapter.sent.empty()&&!w.polling_);w.disconnectEcu();
  });
+ auto kklInit=[](EcuLoggerWindow &w){
+    w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,4,0x5c,0x70,7,0xf3})});
+ };
+ auto kkl=[&](EcuLoggerWindow &w){
+    w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;
+    w.def.fastPoll=w.streamRequested_=true;
+    kklInit(w);assert(w.connectEcu());w.adapter.sent.clear();w.beginPoll();
+ };
+ test("Fast polling requires explicit XML permission, single target and serial K-Line",[]{
+    EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;assert(!w.canStream());
+    w.def.fastPoll=true;assert(w.canStream());w.def.dual=true;assert(!w.canStream());
+    w.def.dual=false;w.adapter.j2534=true;assert(!w.canStream());
+    w.adapter.j2534=false;w.def.can=true;assert(!w.canStream());
+ });
+ test("KKL streams two glued samples with one request then breaks before release",[&]{
+    EcuLoggerWindow w;kkl(w);w.record=true;
+    assert(w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xa8,1,0,0,0xe,0,0,0xf}));
+    auto a=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40}),b=ssmFrame(0xf0,0x10,{0xe8,0x10,0});
+    a.insert(a.end(),b.begin(),b.end());w.adapter.incoming.push_back({true,a});
+    w.tick();assert(w.samples_[0].value==2000);const int reads=w.adapter.reads;w.tick();w.tick();
+    assert(w.adapter.reads==reads);
+    assert(w.samples_[0].value==1024&&w.rows==2&&w.adapter.sent.size()==1);
+    w.tick();assert(w.awaiting_);w.disconnectEcu();
+    assert(w.adapter.breaks==1&&w.adapter.releases==1&&!w.ownsTransport()&&!w.timer.active);
+ });
+ test("KKL failed break retains ownership until a successful retry",[&]{
+    EcuLoggerWindow w;MainWindow app(w);kkl(w);w.adapter.breakOk=false;w.disconnectEcu();
+    assert(w.ownsTransport()&&w.fault_&&!w.adapter.releases);
+    assert(!app.start_ecu_operations("read")&&!app.sessions);
+    w.adapter.breakOk=true;w.disconnectEcu();assert(!w.ownsTransport()&&w.adapter.releases==1);
+    assert(app.start_ecu_operations("read")&&app.sessions==1);
+ });
+ test("KKL adapter loss rechecks ID before resuming continuous reads",[&]{
+    EcuLoggerWindow w;kkl(w);w.adapter.breakOk=false;w.adapter.lost=true;
+    w.adapter.fail();w.tick();assert(w.reconnectPending_&&!w.streamActive_);
+    w.adapter.lost=false;w.adapter.breakOk=true;kklInit(w);w.attemptReconnect();
+    assert(w.polling_&&w.adapter.sent.back()==ssmFrame(0x10,0xf0,{0xbf}));
+    w.tick();assert(w.streamActive_&&w.adapter.sent.back()[5]==1);w.disconnectEcu();
+ });
+ test("KKL refusal falls back to one-shot reads after BREAK",[&]{
+    EcuLoggerWindow w;kkl(w);w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0x7f,0xa8,0x31})});
+    w.tick();w.tick();assert(w.adapter.breaks==1&&!w.streamActive_&&w.adapter.sent.back()[5]==0);
+ });
+ test("KKL serial reconnect rejects a different ECU before restoring streaming",[&]{
+    EcuLoggerWindow w;kkl(w);w.adapter.fail();w.tick();
+    w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,4,0x5c,0x70,8,0xf3})});
+    w.attemptReconnect();assert(!w.polling_&&!w.ownsTransport()&&w.adapter.sent.back()==ssmFrame(0x10,0xf0,{0xbf}));
+ });
+ test("KKL malformed sample falls back without exclusion or recording",[&]{
+    EcuLoggerWindow w;kkl(w);w.record=true;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xe8,22})});
+    w.tick();w.tick();assert(!w.rows&&w.wire_.size()==1&&w.adapter.breaks==1&&w.adapter.sent.back()[5]==0);
+ });
+ test("KKL oversized selection never starts streaming",[&]{
+    EcuLoggerWindow w;for(int i=0;i<8;i++){auto p=w.def.parameters[0];w.addParameter(p);w.selected_[i+1]=1;}
+    kkl(w);assert(!w.streamActive_&&w.adapter.sent[0][5]==0);
+ });
  test("K-Line BF and fragmented SSM2 reply",[]{EcuLoggerWindow w;w.def.id="SSM";w.def.can=false;w.def.tester=0xf0;w.def.ecu=0x10;w.adapter.incoming.push_back({true,ssmFrame(0xf0,0x10,{0xff,0xa3,0x10,0xf,0x92,0x04,0x5c,0x70,0x07,0xf3})});assert(w.connectEcu());assert(w.ecuId_=="92045C7007"&&w.calId_.empty()&&w.polling_);assert(w.adapter.sent.size()==1&&w.adapter.sent[0]==ssmFrame(0x10,0xf0,{0xbf}));w.adapter.sent.clear();w.beginPoll();auto r=ssmFrame(0xf0,0x10,{0xe8,0x1f,0x40});w.adapter.incoming.push_back({true,Bytes(r.begin(),r.begin()+3)});w.adapter.incoming.push_back({true,Bytes(r.begin()+3,r.end())});w.tick();assert(w.awaiting_);w.tick();assert(w.samples_[0].value==2000);w.stopPolling();});
  test("SSM A8 reply alone cannot identify ECU",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xe8,0x1f,0x40});assert(!w.connectEcu()&&!w.connected_&&!w.polling_&&w.owned_&&w.adapter.sent.size()==1);});
  test("Truncated EA cannot establish connected state",[]{EcuLoggerWindow w;w.def.id="SSM";w.adapter.reply({0xea,1,2,3,4});assert(!w.connectEcu()&&w.ecuId_.empty()&&!w.polling_&&w.adapter.sent.size()==1);});
@@ -651,7 +713,7 @@ int main(){int n=0;auto test=[&](const char*name,std::function<void()> f){now=0;
  test("Connect and Disconnect still clear stale samples",[]{EcuLoggerWindow w;auto&s=w.samples_[0];s.valid=s.seen=true;s.value=100;s.minimum=50;s.maximum=200;w.refreshSample(0);w.connectOk();assert(!s.valid&&!s.seen&&s.value==0&&w.currentLabel.text=="--");w.beginPoll();w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();w.stopPolling();w.disconnectEcu();assert(!w.owned_&&!w.connected_&&!s.valid&&!s.seen&&s.value==0&&w.currentLabel.text=="--"&&w.minLabel.text=="Min: --"&&w.maxLabel.text=="Max: --");});
  test("Reset disabled only when there are no loaded samples",[]{EcuLoggerWindow w;w.samples_.clear();w.selected_.clear();w.updateControls();assert(!w.resetButton.enabled);w.busy_=true;w.updateControls();assert(!w.resetButton.enabled);w.resetData();});
  test("Start is available before identification even for ECU-specific XML",[]{EcuLoggerWindow w;w.selected_[0]=0;w.available_[0]=false;w.updateControls();assert(w.startButton.enabled&&!w.stopButton.enabled);w.def.id="SSM";w.def.parameters[0].ecuIds={"92045C7007"};w.ssmIdentity();assert(w.connectEcu()&&w.polling_&&w.stopButton.enabled&&!w.startButton.enabled&&w.cycle_==Vec<int>({0}));w.disconnectEcu();assert(w.startButton.enabled&&w.available_[0]&&w.selected_[0]);});
- test("Stop immediately closes recording and releases idle owned adapter",[]{EcuLoggerWindow w;w.connectOk();w.startPolling();w.record=true;w.updateControls();assert(w.recordButton.text=="End file log");w.disconnectEcu();assert(!w.record&&!w.owned_&&!w.timer.active&&w.adapter.releases==1&&w.recordButton.text=="Start file log"&&w.startButton.enabled);});
+ test("Stop immediately closes recording and releases idle owned adapter",[]{EcuLoggerWindow w;w.connectOk();w.startPolling();w.record=true;w.updateControls();assert(w.recordButton.text=="End log file");w.disconnectEcu();assert(!w.record&&!w.owned_&&!w.timer.active&&w.adapter.releases==1&&w.recordButton.text=="Start log file"&&w.startButton.enabled);});
  test("Stop while Pending waits through repeated Pending then releases once",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.adapter.reply({0x7f,1,0x78});w.tick();w.record=true;w.disconnectEcu();assert(w.owned_&&w.pending_&&!w.record&&w.adapter.releases==0);w.adapter.reply({0x7f,1,0x78});w.tick();assert(w.owned_&&w.adapter.releases==0&&!w.stopButton.enabled);w.adapter.reply({0x41,0xc,0x1f,0x40});w.tick();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&w.rows==0&&!w.timer.active);});
  test("Stop while waiting then timeout releases only own transport",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.disconnectEcu();w.drain();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&w.startButton.enabled&&w.statusText_.find("No ECU response")!=QString::npos);});
  test("Stop while waiting then Receive error releases only own transport",[]{EcuLoggerWindow w;w.connectOk();w.beginPoll();w.disconnectEcu();w.adapter.fail();w.tick();assert(!w.owned_&&w.adapter.releases==1&&w.adapter.sent.size()==1&&w.startButton.enabled&&w.statusText_.find("Receive/transport")!=QString::npos);});

@@ -46,6 +46,10 @@ void EcuLoggerWindow::createMenus()
         preferences_->setValue("autoConnect",on);
         if(on&&definition())preferences_->setValue("last/"+QString::fromLatin1(transport_.toUtf8().toHex()),group());
     });
+    streamAction_=connection->addAction(tr("Fast Polling (K-Line)"));
+    streamAction_->setCheckable(true);
+    streamAction_->setToolTip(tr("Continuous SSM on a serial K-Line adapter. Requires fastpoll in XML and a single request of up to 16 addresses."));
+    connect(streamAction_,&QAction::toggled,this,[this](bool on){streamRequested_=on;});
     batchPollingAction_=connection->addAction(tr("Batch Polling"));
     batchPollingAction_->setCheckable(true);
     batchPollingAction_->setToolTip(tr("Batch several SSM addresses into one request (default). "
@@ -97,6 +101,9 @@ void EcuLoggerWindow::updateMenus()
 {
     adapter_->setEnabled(!ownsTransport());refreshAdapter_->setEnabled(!ownsTransport());
     const auto *d=definition();
+    const bool allowed=canStream();
+    streamAction_->setEnabled(allowed&&!ownsTransport()&&!reconnectPending_);
+    if(!allowed&&!ownsTransport())streamAction_->setChecked(false);
     const bool diagnostic=polling_&&!stopRequested_&&!diagnostic_&&d&&!d->tcu&&!d->dual&&(d->subuds||d->id=="SSM");
     learn_->setEnabled(diagnostic);
     updateDiagnostics();

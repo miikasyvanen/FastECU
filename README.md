@@ -46,9 +46,24 @@ See [bridge setup, limitations and tests](serial_port/j2534_bridge/README.md).
 ### Logger & Log Viewer
 
 Open **Ecu > Open logger (F3)** to plot live data and monitor gauges.
-With compatible SSM or OBD definitions, select the engine (ECU), transmission
-(TCU) or both. In dual mode FastECU polls each controller in turn within
-one cycle. Experimental SUBUDS logging supports the ECU only.
+The vehicle sets the initial connection type. You can switch between **CAN**
+and **K-Line** in Logger without changing ROM read or write settings.
+
+| Logger protocol | K-Line (ISO 9141) | CAN (ISO 15765) | Controllers |
+| --- | --- | --- | --- |
+| Subaru SSM | Yes | Yes | Engine (ECU), transmission (TCU) or both |
+| OBD-II | No | Yes | ECU, TCU or both |
+| SUBUDS (experimental, including SH725XX, RH850 and MPC574XR) | No | Yes | ECU only |
+
+CAN requires a compatible J2534 adapter. K-Line supports a suitable serial
+interface or a K-Line capable J2534 adapter. Add matching XML definitions
+in **Settings > Logger**. For dual logging, both controllers must be defined
+in the same file. FastECU polls them in turn within each cycle.
+
+For a serial K-Line cable such as a VAG KKL 409.1, select its COM port,
+**K-Line** and **SSM**. Optional **Connect > Fast Polling (K-Line)** requires
+a single controller with `fastpoll="true"` in the XML. Test cable and ECU
+compatibility before relying on continuous logging.
 
 Save channels and units as a logger scheme. Record to CSV while polling or
 use **Save full session** before closing the window to include samples
