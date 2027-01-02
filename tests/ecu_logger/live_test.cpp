@@ -509,7 +509,7 @@ int main(int argc,char **argv){
         QFile ssm(tmp.filePath("ssm.xml"));assert(ssm.open(QIODevice::WriteOnly));
         ssm.write(R"xml(<logger><protocols><protocol id="SSM">
           <transports><transport id="iso15765"><module id="ecu"/></transport>
-          <transport id="K-Line"><module id="ecu" tester="F0" address="10"/></transport></transports>
+          <transport id="K-Line"><module id="ecu" tester="F0" address="10" fastpoll="true"/></transport></transports>
           <dtcodes><dtcode id="D001" name="P0335" desc="Crank sensor" tmpaddr="0x8e" memaddr="0xae" bit="0"/>
           <dtcode id="D002" name="(end of list, not a trouble code)" tmpaddr="0x34F" memaddr="0x34F" bit="0"/></dtcodes>
           <parameters><parameter id="P8" name="Learning"><address length="2">0x0E</address>
@@ -529,9 +529,13 @@ int main(int argc,char **argv){
         assert(protocolChoice->count()==0&&!action(w,"Connect for diagnostics only")->isEnabled());
         busChoice->setCurrentIndex(busChoice->findData("K-Line"));
         assert(protocolChoice->count()==1&&protocolChoice->currentText()=="SSM");
+        auto *stream=action(w,"Fast Polling (K-Line)");
+        assert(stream->isEnabled()&&!stream->isChecked());
+        stream->trigger();assert(stream->isChecked());
         assert(action(w,"Connect for diagnostics only")->isEnabled());
         busChoice->setCurrentIndex(busChoice->findData("iso15765"));
         assert(!protocolChoice->count());
+        assert(!stream->isEnabled()&&!stream->isChecked());
         w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
         assert(protocolChoice->count()==1);
         auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");

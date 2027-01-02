@@ -82,6 +82,7 @@ public:
 
     QByteArray ssm_receive_header_start = { "\x80\xf0\x10" };
 
+    bool stopSsmStream(bool &lost);
     // Same routing as open_serial_port_checked, without opening the driver.
     bool hasJ2534Route(const QString &selected) const;
 

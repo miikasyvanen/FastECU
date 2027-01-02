@@ -40,7 +40,7 @@ struct Definition {
     QString id;
     QString source;
     QDomElement diagnostics;
-    bool can=false,subuds=false,tcu=false,dual=false;
+    bool can=false,subuds=false,tcu=false,dual=false,fastPoll=false;
     std::uint32_t tester=0x7e0, ecu=0x7e8;
     std::uint32_t secondaryTester=0,secondaryModule=0;
     QVector<Parameter> parameters;
@@ -316,6 +316,7 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
                     endpoints.insert(tester);
                     if(compatible)continue;
                 }
+                d.fastPoll=!can&&d.id=="SSM"&&m.attribute("fastpoll").trimmed().compare("true",Qt::CaseInsensitive)==0;
                 d.ecu=ecu;d.tester=tester;compatible=true;
                 if(!d.subuds)break;
             }

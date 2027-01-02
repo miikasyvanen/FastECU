@@ -61,6 +61,19 @@ controller. Replies must match that route. Disable batching for individual
 reads. RomRaider's K-Line streaming flag `fastpoll` does not control this
 option. SUBUDS uses its own grouped read.
 
+**Connect > Fast Polling (K-Line)** is off by default. Before connecting,
+select a local serial port (4800 baud, 8N1), SSM and one controller whose
+K-Line module declares `fastpoll="true"`. J2534, CAN and dual logging are
+excluded. This switch is separate from the legacy Batch Polling setting.
+It sends one continuous A8 01 request for up to 16 byte addresses, including
+dependencies, even if batching is off. Larger selections use normal reads.
+A rejected or incorrectly sized stream falls back to normal reads after
+BREAK and a quiet line. Diagnostics interrupt streaming before transmission.
+Disconnect before switching to ROM operations. If BREAK or draining fails,
+the logger retains the interface. Retry Disconnect and check the cable.
+After physical USB loss the ECU may still be transmitting. Confirm the
+line is idle before proceeding with a ROM operation.
+
 SSM1, remote interfaces, 29-bit CAN and external sensors are outside
 the logger scope. Unsupported conversions and missing samples must not
 be interpreted as measured zeros.

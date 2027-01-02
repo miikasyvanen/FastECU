@@ -44,7 +44,11 @@ int main(int argc,char **argv) {
             for(const auto &p:d.parameters)assert(p.tcu);
         }
         assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"K-Line",tcu,error,ignored,true));
-        assert(tcu.size()==1&&tcu.first().ecu==0x18);
+        assert(tcu.size()==1&&tcu.first().ecu==0x18&&!tcu.first().fastPoll);
+        QVector<Definition> kline;
+        assert(loadDefinitions(QString::fromLocal8Bit(argv[1]),"K-Line",kline,error,ignored));
+        assert(kline.size()==1&&kline.first().fastPoll);
+        for(const auto &d:defs)assert(!d.fastPoll);
         int calculated=0,wide=0,gear=0,ratio=0,dtc=0;
         for(const auto &d:defs){
             if(d.id=="SSM")assert(d.skipped==120);

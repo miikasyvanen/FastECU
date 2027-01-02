@@ -205,6 +205,10 @@ private:
     // persisted option key is "batchPolling"; a legacy "fastPoll" value from
     // earlier builds is honoured as a fallback (see app_settings::batchPolling).
     bool batchPolling_=true;
+    QAction *streamAction_=nullptr;
+    bool streamRequested_=false,streamActive_=false,streamEligible_=false;
+    bool canStream() const;
+    bool stopStream();
     ecu_logger::DebugLog debugLog_;
     bool debugLogEnabled_=false;
     int debugCycles_=0;

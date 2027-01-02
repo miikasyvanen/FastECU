@@ -34,6 +34,10 @@ public:
     ~SerialPortActions();
 
     bool isDirectConnection(void);
+    bool stopSsmStream(bool &lost)
+    {
+        return isDirectConnection() && serial_direct && serial_direct->stopSsmStream(lost);
+    }
     bool hasJ2534Route(const QString &port)
     {
         return isDirectConnection() && serial_direct && serial_direct->hasJ2534Route(port);

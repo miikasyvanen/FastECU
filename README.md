@@ -60,6 +60,11 @@ interface or a K-Line capable J2534 adapter. Add matching XML definitions
 in **Settings > Logger**. For dual logging, both controllers must be defined
 in the same file. FastECU polls them in turn within each cycle.
 
+For a serial K-Line cable such as a VAG KKL 409.1, select its COM port,
+**K-Line** and **SSM**. Optional **Connect > Fast Polling (K-Line)** requires
+a single controller with `fastpoll="true"` in the XML. Test cable and ECU
+compatibility before relying on continuous logging.
+
 Save channels and units as a logger scheme. Record to CSV while polling or
 use **Save full session** before closing the window to include samples
 collected before file recording started.

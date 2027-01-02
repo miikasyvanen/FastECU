@@ -48,9 +48,10 @@ assert 'ShellExecuteW' in extract(settings,'static bool openExistingFolder(')
 menusrc=(root/'ecu_logger_menus.cpp').read_text()
 assert 'void EcuLoggerWindow::debugLog(' in window and 'void EcuLoggerWindow::openDebugLog(' in window
 assert 'debugLog("event",message)' in extract(window,'void EcuLoggerWindow::logEvent(')
-assert 'batchPolling_&&!request.empty()' in extract(window,'void EcuLoggerWindow::pollOne(')
+assert '(batchPolling_||streamEligible_)&&!request.empty()' in extract(window,'void EcuLoggerWindow::pollOne(')
 # M14 withdrawn: the definition's fastpoll attribute must not gate batching.
-assert 'fastpoll' not in defs and 'fastPoll' not in defs
+assert 'm.attribute("fastpoll")' in defs and 'd->fastPoll' in extract(window,'bool EcuLoggerWindow::canStream(')
+assert 'stopStream()&&serial_->release_serial_port_checked()' in extract(window,'void EcuLoggerWindow::disconnectEcu(')
 assert 'debugCycles_=0;' in extract(window,'void EcuLoggerWindow::startPolling(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::closeEvent(')
 assert 'closeDebugLog();' in extract(window,'void EcuLoggerWindow::reject()')
