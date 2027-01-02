@@ -35,6 +35,7 @@ public:
 
     bool isDirectConnection(void);
     bool responsive_j2534_wait_enabled();
+    bool supports_low_latency_polling();
 
     // Only the owning diagnostic dialog opts in; restore the previous policy
     // even on early return. Remote and Linux transports retain their behavior.

@@ -38,6 +38,7 @@ public:
     bool init() { return true; };
     void setDllName(const char* /*name*/) {}; // For Win/Linux compatibility only
     void getDllName(char* /*name*/) {}; // For Win/Linux compatibility only
+    bool supportsLowLatencyPolling() const { return false; }
     void debug(bool enable) { debugMode = enable; };
 
     long PassThruOpen(const void *pName, unsigned long *pDeviceID);

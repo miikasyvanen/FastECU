@@ -55,6 +55,14 @@ void EcuLoggerWindow::createMenus()
         batchPolling_=on;
         if(preferences_)preferences_->setValue("batchPolling",on);
     });
+    lowLatencyDviAction_=connection->addAction(tr("Low-latency DVI polling"));
+    lowLatencyDviAction_->setCheckable(true);
+    lowLatencyDviAction_->setToolTip(tr("Poll immediately without the Windows timer delay when using Native OBDX DVI. "
+        "Disable to use the configured SUBUDS poll interval."));
+    connect(lowLatencyDviAction_,&QAction::toggled,this,[this](bool on){
+        lowLatencyDvi_=on;
+        if(preferences_)preferences_->setValue("lowLatencyDvi",on);
+    });
     connection->addSeparator();
     connection->addAction(tr("Settings"),this,[this]{if(settingsOpener_)settingsOpener_();});
     exitAction_=connection->addAction(tr("Exit"),this,&QWidget::close);
@@ -385,6 +393,11 @@ void EcuLoggerWindow::restoreOptions()
         batchPollingAction_->setChecked(app_settings::batchPolling(*preferences_));
     }
     batchPolling_=batchPollingAction_->isChecked();
+    lowLatencyDvi_=preferences_->value("lowLatencyDvi",true).toBool();
+    {
+        const QSignalBlocker blockDvi(lowLatencyDviAction_);
+        lowLatencyDviAction_->setChecked(lowLatencyDvi_);
+    }
     debugLogEnabled_=preferences_->value("debugLog",false).toBool();
     {
         const QSignalBlocker blockDebug(debugLogAction_);

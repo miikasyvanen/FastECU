@@ -54,11 +54,13 @@ DEFINES += QT_DEPRECATED_WARNINGS #QT_SSL
 win32 {
     LIBS += -lshell32
     SOURCES += serial_port/J2534_win.cpp \
+               serial_port/obdx_dvi_j2534_win.cpp \
                serial_port/j2534_bridge/j2534_bridge_client.cpp \
                serial_port/j2534_bridge/j2534_bridge_protocol.cpp \
                serial_port/j2534_bridge/pe_bitness.cpp
     HEADERS += serial_port/J2534_win.h \
                serial_port/J2534_tactrix_win.h \
+               serial_port/obdx_dvi_j2534_win.h \
                serial_port/j2534_bridge/j2534_bridge_client.h \
                serial_port/j2534_bridge/j2534_bridge_protocol.h \
                serial_port/j2534_bridge/pe_bitness.h
@@ -323,6 +325,7 @@ HEADERS += \
     modules/tcu/flash_tcu_subaru_hitachi_m32r_kline.h \
     protocol_select.h \
     remote_utility/remote_utility.h \
+    serial_port/obdx_dvi_core.h \
     serial_port/qtrohelper.hpp \
     serial_port/serial_port_actions.h \
     serial_port/serial_port_actions_direct.h \

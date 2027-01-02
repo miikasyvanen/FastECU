@@ -77,6 +77,7 @@ struct SerialPortActions{
     bool filterOk=true;int extraFilters=0;
     bool add_iso15765_filter_checked(uint32_t tx,uint32_t rx){assert(open&&((tx==0x7e0&&rx==0x7e8)||(tx==0x7e1&&rx==0x7e9)));++extraFilters;return filterOk;}
     bool responsive_j2534_wait_enabled()const{return false;}
+    bool supports_low_latency_polling()const{return false;}
     bool direct=true,open=false,busy=false,raw=false,openOk=true,releaseOk=true,sendOk=true;
     int opens=0,releases=0,sets=0,reads=0;std::vector<Bytes> sent;std::deque<Input> incoming;
     bool isDirectConnection(){return direct;}bool is_serial_port_open(){return open;}bool get_is_comm_busy(){return busy;}
@@ -116,6 +117,7 @@ struct EcuLoggerWindow:QDialog{
     unsigned connectionEpoch_=0;
     int ssmInitLength_[2]={0,0};
     bool diagnosticsOnly_=false;
+    bool lowLatencyDvi_=false;
     bool noApplicableSelection_=false;
     bool temporarilyExcluded_=false;
     bool tcuOffline_=false;

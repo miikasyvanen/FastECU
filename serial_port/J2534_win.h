@@ -19,6 +19,7 @@
 #include "J2534_tactrix_win.h"
 #include <memory>
 #include "j2534_bridge/j2534_bridge_client.h"
+#include "obdx_dvi_j2534_win.h"
 
 #define PTfn(name) PF_##name* pf##name
 #define PText(name) PT_API PF_##name name
@@ -57,6 +58,13 @@ public:
     void getDllName(char* name);
     bool valid();
     bool usesBridge() const { return bool(bridge); }
+    bool supportsLowLatencyPolling() const {
+#if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
+        return bool(obdx);
+#else
+        return false;
+#endif
+    }
     bool stopBridgeAndConfirm() { return bridge && bridge->StopAndConfirm(); }
     void debug(bool enable) { debugMode = enable; };
     char* getLastError();
@@ -90,6 +98,9 @@ private:
     void dump_sconfig_param(SCONFIG s);
 
     std::unique_ptr<J2534BridgeClient> bridge;
+#if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
+    std::unique_ptr<obdx_dvi::ObdxDviJ2534> obdx;
+#endif
     char lastError[256] = {};
     char dllName[256];
     bool debugMode;

@@ -129,6 +129,7 @@ public:
     bool set_kline_timings(uint32_t parameter, int value);
 
     bool is_serial_port_open();
+    bool supports_low_latency_polling() const;
     int change_port_speed(QString portSpeed);
     QByteArray five_baud_init(QByteArray output);
     int fast_init(QByteArray output);
