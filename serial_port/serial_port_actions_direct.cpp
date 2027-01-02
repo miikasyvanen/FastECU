@@ -43,6 +43,11 @@ bool SerialPortActionsDirect::is_serial_port_open()
     return serial->isOpen();
 }
 
+bool SerialPortActionsDirect::supports_low_latency_polling() const
+{
+    return use_openport2_adapter && j2534 && j2534->supportsLowLatencyPolling();
+}
+
 bool SerialPortActionsDirect::set_kline_timings(uint32_t parameter, int value)
 {
     // Only P1_MAX is adjustable on the direct (non-J2534) serial path

@@ -113,13 +113,53 @@ bool ObdxDviJ2534::sendDviBytes(const std::vector<std::uint8_t> &frame) {
     return writeRaw(frame.data(), frame.size());
 }
 
+bool ObdxDviJ2534::sendDviBytesChecked(const std::vector<std::uint8_t> &frame, std::uint8_t cmd,
+                                       unsigned long timeoutMs, bool requireAck) {
+    {
+        std::lock_guard<std::mutex> dl(dviReplyMutex_);
+        dviReplyQueue_.clear();
+    }
+    if (!sendDviBytes(frame)) return false;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    const std::uint8_t ackCmd = static_cast<std::uint8_t>(cmd + 0x10u);
+    std::unique_lock<std::mutex> dl(dviReplyMutex_);
+    for (;;) {
+        for (auto it = dviReplyQueue_.begin(); it != dviReplyQueue_.end(); ++it) {
+            if (it->command == ackCmd || it->command == cmd) {
+                dviReplyQueue_.erase(it);
+                return true;
+            }
+            if (it->command == 0x7Fu && !it->data.empty() && it->data[0] == cmd) {
+                dviReplyQueue_.erase(it);
+                setError("OBDX Pro VX rejected DVI configuration command.");
+                return false;
+            }
+        }
+        if (linkLost_.load()) return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            if (requireAck) {
+                setError("OBDX Pro VX did not acknowledge DVI command.");
+                return false;
+            }
+            return true;
+        }
+        dviReplyCv_.wait_until(dl, deadline);
+    }
+}
+
+bool ObdxDviJ2534::sendDviChecked(std::uint8_t cmd, std::initializer_list<std::uint8_t> data,
+                                  unsigned long timeoutMs, bool requireAck) {
+    return sendDviBytesChecked(encode(cmd, data), cmd, timeoutMs, requireAck);
+}
+
 bool ObdxDviJ2534::setNetworking(bool enabled) {
     std::lock_guard<std::mutex> nl(netMutex_);
     if (networkingEnabled_ == enabled) return true;
-    if (!sendDvi(kCmdProto, {0x02u, static_cast<std::uint8_t>(enabled ? 0x01u : 0x00u)})) {
+    if (!sendDviChecked(kCmdProto, {0x02u, static_cast<std::uint8_t>(enabled ? 0x01u : 0x00u)}, 150, true)) {
         return false;
     }
-    sleepMsSimple(20);
     networkingEnabled_ = enabled;
     return true;
 }
@@ -167,7 +207,6 @@ bool ObdxDviJ2534::frameMatchesFiltersLocked(const CanFrame &frame) const {
 }
 
 void ObdxDviJ2534::onDviFrame(const DviFrame &frame) {
-    sawFrame_.store(true);
     if (auto can = recvCan(frame)) {
         bool accepted = false;
         {
@@ -177,11 +216,15 @@ void ObdxDviJ2534::onDviFrame(const DviFrame &frame) {
         if (!accepted) return;
         {
             std::lock_guard<std::mutex> rl(rxMutex_);
+            can->seq = nextRxSeq_++;
             if (rxQueue_.size() >= kMaxRxQueue) rxQueue_.pop_front();
             rxQueue_.push_back(std::move(*can));
         }
         rxCv_.notify_all();
         return;
+    }
+    if (frame.command == kCmdInfo || (frame.command == 0x7Fu && !frame.data.empty() && frame.data[0] == kCmdInfo)) {
+        sawInfoReply_.store(true);
     }
     if (frame.command == kCmdInfo && !frame.data.empty()) {
         std::string ascii;
@@ -194,6 +237,12 @@ void ObdxDviJ2534::onDviFrame(const DviFrame &frame) {
             firmwareInfo_ += ascii;
         }
     }
+    {
+        std::lock_guard<std::mutex> dl(dviReplyMutex_);
+        if (dviReplyQueue_.size() >= 64u) dviReplyQueue_.pop_front();
+        dviReplyQueue_.push_back(frame);
+    }
+    dviReplyCv_.notify_all();
 }
 
 void ObdxDviJ2534::readerLoop() {
@@ -250,14 +299,14 @@ void ObdxDviJ2534::readerLoop() {
 
 void ObdxDviJ2534::periodicLoop() {
     while (periodicRunning_.load()) {
-        std::vector<PASSTHRU_MSG> due;
+        std::vector<std::pair<unsigned long, PASSTHRU_MSG>> due;
         auto nextWake = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
         {
             std::unique_lock<std::mutex> lock(periodicMutex_);
             const auto now = std::chrono::steady_clock::now();
             for (auto &entry : periodicMsgs_) {
                 if (now >= entry.nextDue) {
-                    due.push_back(entry.msg);
+                    due.emplace_back(entry.msgId, entry.msg);
                     entry.nextDue = now + std::chrono::milliseconds(entry.intervalMs);
                 }
                 if (entry.nextDue < nextWake) nextWake = entry.nextDue;
@@ -267,9 +316,22 @@ void ObdxDviJ2534::periodicLoop() {
                 continue;
             }
         }
-        for (const auto &m : due) {
+        for (const auto &item : due) {
+            {
+                std::lock_guard<std::mutex> lock(periodicMutex_);
+                if (!periodicRunning_.load()) break;
+                const bool stillActive = std::any_of(periodicMsgs_.begin(), periodicMsgs_.end(),
+                                                     [&](const PeriodicEntry &e) { return e.msgId == item.first; });
+                if (!stillActive) continue;
+                inFlightPeriodicId_ = item.first;
+            }
             unsigned long count = 1;
-            PassThruWriteMsgs(kChannelId, &m, &count, 100);
+            PassThruWriteMsgs(kChannelId, &item.second, &count, 100);
+            {
+                std::lock_guard<std::mutex> lock(periodicMutex_);
+                inFlightPeriodicId_ = 0;
+            }
+            periodicCv_.notify_all();
         }
     }
 }
@@ -278,7 +340,8 @@ std::optional<CanFrame> ObdxDviJ2534::popMatchingFrame(
     unsigned long timeoutMs,
     const std::function<bool(const CanFrame &)> &accept,
     bool &transportError,
-    j2534_bridge::IdleCallback idle)
+    j2534_bridge::IdleCallback idle,
+    bool discardOlderSameId)
 {
     transportError = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -289,6 +352,14 @@ std::optional<CanFrame> ObdxDviJ2534::popMatchingFrame(
                 if (accept(*it)) {
                     CanFrame out = std::move(*it);
                     rxQueue_.erase(it);
+                    if (discardOlderSameId && out.seq != 0u) {
+                        rxQueue_.erase(
+                            std::remove_if(rxQueue_.begin(), rxQueue_.end(),
+                                           [&](const CanFrame &f) {
+                                               return f.id == out.id && f.seq != 0u && f.seq < out.seq;
+                                           }),
+                            rxQueue_.end());
+                    }
                     return out;
                 }
             }
@@ -368,8 +439,12 @@ long ObdxDviJ2534::PassThruOpen(const void * /*pName*/, unsigned long *pDeviceID
     hReadEvent_ = readEvt;
     hWriteEvent_ = writeEvt;
     parser_.reset();
-    sawFrame_.store(false);
+    sawInfoReply_.store(false);
     linkLost_.store(false);
+    {
+        std::lock_guard<std::mutex> dl(dviReplyMutex_);
+        dviReplyQueue_.clear();
+    }
     {
         std::lock_guard<std::mutex> nl(netMutex_);
         networkingEnabled_ = false;
@@ -390,16 +465,16 @@ long ObdxDviJ2534::PassThruOpen(const void * /*pName*/, unsigned long *pDeviceID
     sleepMsSimple(50);
     if (ok) ok = writeAscii("DXDP1\r");
     sleepMsSimple(160);
-    sawFrame_.store(false);
+    sawInfoReply_.store(false);
     if (ok) ok = sendDvi(kCmdInfo, {0x01u, 0x01u}); // firmware
     if (ok) ok = sendDvi(kCmdInfo, {0x01u, 0x02u}); // model
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
-    while (ok && !sawFrame_.load() && std::chrono::steady_clock::now() < deadline) {
+    while (ok && !sawInfoReply_.load() && std::chrono::steady_clock::now() < deadline) {
         sleepMsSimple(10);
     }
 
-    if (!ok || !sawFrame_.load()) {
+    if (!ok || !sawInfoReply_.load()) {
         stopReader();
         CloseHandle(hPort_);
         hPort_ = INVALID_HANDLE_VALUE;
@@ -469,12 +544,12 @@ long ObdxDviJ2534::PassThruConnect(unsigned long /*DeviceID*/, unsigned long Pro
     }
 
     // Configure HS-CAN with adapter auto-formatting/ISO-TP disabled so we own ISO-TP.
-    bool ok = sendDvi(kCmdProto, {0x01u, 0x02u}); sleepMsSimple(20);   // HS-CAN
-    if (ok) { ok = sendDvi(kCmdConfig, {0x15u, *speed}); sleepMsSimple(20); } // bus speed
-    if (ok) { ok = sendDvi(kCmdConfig, {0x0Fu, 0x00u}); sleepMsSimple(20); }  // no TX auto-format
-    if (ok) { ok = sendDvi(kCmdConfig, {0x0Bu, 0x00u}); sleepMsSimple(20); }  // no RX auto-process (raw)
-    if (ok) { ok = sendDvi(kCmdConfig, {0x0Eu, 0x00u}); sleepMsSimple(20); }  // no adapter padding
-    if (ok) { ok = sendDvi(kCmdOpt, {0x01u, 0x00u}); sleepMsSimple(20); }     // no network write-response status
+    bool ok = sendDviChecked(kCmdProto, {0x01u, 0x02u}, 150, true);                        // HS-CAN
+    if (ok) ok = sendDviChecked(kCmdConfig, {0x15u, *speed}, 150, false);                  // bus speed
+    if (ok) ok = sendDviChecked(kCmdConfig, {0x0Fu, 0x00u}, 150, false);                   // no TX auto-format
+    if (ok) ok = sendDviChecked(kCmdConfig, {0x0Bu, 0x00u}, 150, false);                   // no RX auto-process (raw)
+    if (ok) ok = sendDviChecked(kCmdConfig, {0x0Eu, 0x00u}, 150, false);                   // no adapter padding
+    if (ok) ok = sendDviChecked(kCmdOpt, {0x01u, 0x00u}, 150, false);                      // no network write-response status
     if (!ok) {
         setError("Failed to configure OBDX Pro VX HS-CAN parameters.");
         return ERR_FAILED;
@@ -551,8 +626,7 @@ long ObdxDviJ2534::PassThruStartMsgFilter(unsigned long /*ChannelID*/, unsigned 
         setError("Failed to pause OBDX networking to install filter.");
         return ERR_FAILED;
     }
-    const bool wrote = sendDviBytes(filterFrame(slot, pattern, mask, extended, true));
-    sleepMsSimple(20);
+    const bool wrote = sendDviBytesChecked(filterFrame(slot, pattern, mask, extended, true), kCmdConfig, 150, false);
     const bool resumed = wrote && setNetworking(true);
     if (!resumed) {
         setError("Failed to install OBDX CAN acceptance filter.");
@@ -652,7 +726,7 @@ long ObdxDviJ2534::PassThruWriteMsgs(unsigned long /*ChannelID*/, const PASSTHRU
         }
         // Always pad ISO15765 CAN frames to 8 bytes (matches RayTuned & covers periodic TesterPresent).
         const bool pad = true;
-        const unsigned long fcTimeout = std::max<unsigned long>(Timeout, 2000UL);
+        const unsigned long fcTimeout = (Timeout > 0UL) ? Timeout : 1000UL;
 
         IsoTpLink link;
         link.sendFrame = [this](const CanFrame &f) {
@@ -726,7 +800,9 @@ long ObdxDviJ2534::PassThruReadMsgs(unsigned long /*ChannelID*/, PASSTHRU_MSG *p
         return sendDviBytes(sendCan(f));
     };
     link.recvFrame = [this, idle](unsigned long t, const std::function<bool(const CanFrame &)> &acc, bool &err) {
-        return popMatchingFrame(t, acc, err, idle);
+        // When receiving a First/Single Frame, purge any stale earlier frames on the same CAN ID.
+        const bool isInitial = (idle != nullptr) || (t == 0);
+        return popMatchingFrame(t, acc, err, idle, isInitial);
     };
     link.sleepMs = &ObdxDviJ2534::sleepHighRes;
 
@@ -737,11 +813,12 @@ long ObdxDviJ2534::PassThruReadMsgs(unsigned long /*ChannelID*/, PASSTHRU_MSG *p
         return std::nullopt;
     };
 
-    const unsigned long cfTimeout = std::max<unsigned long>(Timeout, 1500UL);
+    const unsigned long cfTimeout = (Timeout > 0UL) ? std::max<unsigned long>(Timeout, 250UL) : 250UL;
+    const unsigned long overallTimeout = (Timeout > 0UL) ? std::max<unsigned long>(Timeout, 1500UL) : 1500UL;
     std::uint32_t rxId = 0;
     std::vector<std::uint8_t> payload;
     std::string errText;
-    const auto st = recvIsoTp(link, lookupFlowTx, Timeout, cfTimeout, true, rxId, payload, errText);
+    const auto st = recvIsoTp(link, lookupFlowTx, Timeout, cfTimeout, true, rxId, payload, errText, overallTimeout);
     if (st == IsoTpStatus::Timeout) {
         *pNumMsgs = 0;
         if (!errText.empty()) setError(errText);
@@ -796,16 +873,18 @@ long ObdxDviJ2534::PassThruStartPeriodicMsg(unsigned long /*ChannelID*/, const P
 }
 
 long ObdxDviJ2534::PassThruStopPeriodicMsg(unsigned long /*ChannelID*/, unsigned long MsgID) {
-    std::lock_guard<std::mutex> lock(periodicMutex_);
+    std::unique_lock<std::mutex> lock(periodicMutex_);
     auto it = std::find_if(periodicMsgs_.begin(), periodicMsgs_.end(),
                            [MsgID](const PeriodicEntry &e) { return e.msgId == MsgID; });
     if (it == periodicMsgs_.end()) return ERR_INVALID_MSG_ID;
     periodicMsgs_.erase(it);
+    periodicCv_.wait(lock, [&]() { return inFlightPeriodicId_ != MsgID; });
     return STATUS_NOERROR;
 }
 
 long ObdxDviJ2534::PassThruSetProgrammingVoltage(unsigned long /*DeviceID*/, unsigned long /*Pin*/, unsigned long /*Voltage*/) {
-    return STATUS_NOERROR;
+    setError("OBDX Pro VX does not support J1962 programming voltage.");
+    return ERR_NOT_SUPPORTED;
 }
 
 long ObdxDviJ2534::PassThruReadVersion(char *pApiVersion, char *pDllVersion,
@@ -862,21 +941,35 @@ long ObdxDviJ2534::PassThruIoctl(unsigned long /*ChannelID*/, unsigned long Ioct
                         wasNet = networkingEnabled_;
                     }
                     setNetworking(false);
-                    const bool ok = sendDvi(kCmdConfig, {0x15u, *code});
-                    sleepMsSimple(20);
+                    const bool ok = sendDviChecked(kCmdConfig, {0x15u, *code}, 150, false);
                     if (wasNet) setNetworking(true);
                     if (!ok) return ERR_FAILED;
                 }
             }
             return STATUS_NOERROR;
         }
-        case GET_CONFIG:
+        case GET_CONFIG: {
+            if (!pInput) return ERR_NULL_PARAMETER;
+            auto *list = const_cast<SCONFIG_LIST *>(static_cast<const SCONFIG_LIST *>(pInput));
+            if (!list->ConfigPtr && list->NumOfParams > 0) return ERR_NULL_PARAMETER;
+            for (unsigned long i = 0; i < list->NumOfParams; ++i) {
+                if (list->ConfigPtr[i].Parameter == DATA_RATE) {
+                    list->ConfigPtr[i].Value = baudrate_;
+                } else if (list->ConfigPtr[i].Parameter == LOOPBACK) {
+                    list->ConfigPtr[i].Value = 0;
+                } else {
+                    setError("Unsupported GET_CONFIG parameter for OBDX Pro VX Native DVI.");
+                    return ERR_NOT_SUPPORTED;
+                }
+            }
             return STATUS_NOERROR;
+        }
         case READ_VBATT:
             if (pOutput) *static_cast<unsigned long *>(pOutput) = 0;
             return ERR_NOT_SUPPORTED;
         default:
-            return STATUS_NOERROR;
+            setError("Unsupported IOCTL ID for OBDX Pro VX Native DVI.");
+            return ERR_INVALID_IOCTL_ID;
     }
 }
 

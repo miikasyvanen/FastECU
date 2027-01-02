@@ -38,6 +38,7 @@ public:
     ObdxDviJ2534 &operator=(const ObdxDviJ2534 &) = delete;
 
     bool isOpen() const { return deviceOpen_.load() && !linkLost_.load(); }
+    bool supportsLowLatencyPolling() const { return true; }
     std::string lastError() const;
 
     long PassThruOpen(const void *pName, unsigned long *pDeviceID);
@@ -86,6 +87,10 @@ private:
     bool writeAscii(const char *text);
     bool sendDvi(std::uint8_t cmd, std::initializer_list<std::uint8_t> data);
     bool sendDviBytes(const std::vector<std::uint8_t> &frame);
+    bool sendDviChecked(std::uint8_t cmd, std::initializer_list<std::uint8_t> data,
+                        unsigned long timeoutMs = 150, bool requireAck = false);
+    bool sendDviBytesChecked(const std::vector<std::uint8_t> &frame, std::uint8_t cmd,
+                             unsigned long timeoutMs = 150, bool requireAck = false);
     bool setNetworking(bool enabled);
     bool clearAllFiltersLocked();
     void stopReader();
@@ -98,7 +103,8 @@ private:
     std::optional<CanFrame> popMatchingFrame(unsigned long timeoutMs,
                                              const std::function<bool(const CanFrame &)> &accept,
                                              bool &transportError,
-                                             j2534_bridge::IdleCallback idle);
+                                             j2534_bridge::IdleCallback idle,
+                                             bool discardOlderSameId = false);
     static void sleepHighRes(unsigned ms);
     static std::uint32_t readBe32(const unsigned char *p);
     static void writeBe32(unsigned char *p, std::uint32_t v);
@@ -111,7 +117,7 @@ private:
     std::atomic<bool> deviceOpen_{false};
     std::atomic<bool> channelOpen_{false};
     std::atomic<bool> running_{false};
-    std::atomic<bool> sawFrame_{false};
+    std::atomic<bool> sawInfoReply_{false};
     std::atomic<bool> linkLost_{false};
     std::mutex netMutex_;
     bool networkingEnabled_ = false;
@@ -132,7 +138,12 @@ private:
     std::mutex rxMutex_;
     std::condition_variable rxCv_;
     std::deque<CanFrame> rxQueue_;
+    std::uint64_t nextRxSeq_ = 1;
     Parser parser_;
+
+    std::mutex dviReplyMutex_;
+    std::condition_variable dviReplyCv_;
+    std::deque<DviFrame> dviReplyQueue_;
 
     mutable std::mutex filterMutex_;
     std::vector<FilterEntry> filters_;
@@ -144,6 +155,7 @@ private:
     std::atomic<bool> periodicRunning_{false};
     std::thread periodicThread_;
     std::vector<PeriodicEntry> periodicMsgs_;
+    unsigned long inFlightPeriodicId_ = 0;
 };
 
 } // namespace obdx_dvi

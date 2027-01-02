@@ -273,6 +273,11 @@ bool SerialPortActions::responsive_j2534_wait_enabled()
     return isDirectConnection() && serial_direct && serial_direct->responsive_j2534_wait_enabled();
 }
 
+bool SerialPortActions::supports_low_latency_polling()
+{
+    return isDirectConnection() && serial_direct && serial_direct->supports_low_latency_polling();
+}
+
 void SerialPortActions::websocket_connected(void)
 {
     //Run client node after socket is up

@@ -58,6 +58,13 @@ public:
     void getDllName(char* name);
     bool valid();
     bool usesBridge() const { return bool(bridge); }
+    bool supportsLowLatencyPolling() const {
+#if defined(_WIN32) || defined(WIN32) || defined (_WIN64) || defined (WIN64)
+        return bool(obdx);
+#else
+        return false;
+#endif
+    }
     bool stopBridgeAndConfirm() { return bridge && bridge->StopAndConfirm(); }
     void debug(bool enable) { debugMode = enable; };
     char* getLastError();

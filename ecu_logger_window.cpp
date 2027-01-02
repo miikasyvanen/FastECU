@@ -1612,7 +1612,7 @@ void EcuLoggerWindow::pollOne()
     Reply result=Reply::Waiting;
     if(!cycleClock_.isValid())cycleClock_.start();
     const auto stageStart=cycleClock_.nsecsElapsed();
-    const bool fastDvi=port_.toStdString().find("[Native DVI]")!=std::string::npos;
+    const bool fastDvi=lowLatencyDvi_&&serial_->supports_low_latency_polling();
     if(!awaiting_){
         if(!polling_)return;
         busy_=true;if(!fastDvi)updateControls();

@@ -60,9 +60,17 @@ def test_wiring_and_safety_invariants() -> None:
     assert "sendDvi(kCmdReset" not in win_cpp, "Must never send 0x25 reset (re-enumerates STM32 USB CDC)"
     assert "0x7FFu" in win_cpp, "11-bit CAN filter mask must be narrowed to 0x7FF"
     assert "ERR_NO_FLOW_CONTROL" in win_cpp, "ISO-TP FC timeout on write must not masquerade as async ERR_TIMEOUT"
+    assert "sawInfoReply_" in win_cpp, "DVI-03: handshake must verify CmdInfo/0x7F reply"
+    assert "sendDviChecked(" in win_cpp, "DVI-04: configuration commands must validate DVI acknowledgements"
+    assert "inFlightPeriodicId_" in win_cpp, "DVI-08: PassThruStopPeriodicMsg must wait for in-flight send"
+    assert "ERR_INVALID_IOCTL_ID" in win_cpp, "DVI-07: unsupported IOCTL must return ERR_INVALID_IOCTL_ID"
+    assert "ERR_NOT_SUPPORTED" in win_cpp, "DVI-07: unimplemented voltage/config must return ERR_NOT_SUPPORTED"
 
     logger_cpp = read_text("ecu_logger_window.cpp")
-    assert 'port_.toStdString().find("[Native DVI]")!=std::string::npos' in logger_cpp, "Logger fast DVI polling must be scoped to Native DVI"
+    assert "lowLatencyDvi_&&serial_->supports_low_latency_polling()" in logger_cpp, (
+        "DVI-06/DVI-09: logger fast DVI polling must be gated by backend capability and user option"
+    )
+    assert "[Native DVI]" not in logger_cpp, "DVI-09: logger must not match UI display string"
     assert "pollTimer_->start(fastDvi?0:(d->subuds?subudsInterval_:10));" in logger_cpp
 
 
@@ -359,6 +367,117 @@ static void testIsoTpSendReceiveProtocols() {
             return 0x7E0u;
         }, 500u, 500u, true, rxId, got, errText);
         assert(st == IsoTpStatus::TransportError);
+    }
+
+    // 6. DVI-01: Stale CF before FF on same CAN ID must not corrupt new message,
+    //    while frames on other CAN IDs (0x7AA) remain preserved.
+    {
+        std::deque<CanFrame> rxBus = {
+            {0x7E8u, {0x21u, 0xAAu, 0xBBu}, false, 1u},
+            {0x7AAu, {0x02u, 0x50u, 0x03u, 0, 0, 0, 0, 0}, false, 2u},
+            {0x7E8u, {0x10u, 0x08u, 1, 2, 3, 4, 5, 6}, false, 3u},
+            {0x7E8u, {0x21u, 7, 8}, false, 4u},
+        };
+        IsoTpLink link;
+        link.sendFrame = [](const CanFrame &) { return true; };
+        link.recvFrame = [&](unsigned long, const std::function<bool(const CanFrame &)> &acc, bool &err) -> std::optional<CanFrame> {
+            err = false;
+            for (auto it = rxBus.begin(); it != rxBus.end(); ++it) {
+                if (acc(*it)) {
+                    CanFrame out = *it;
+                    rxBus.erase(it);
+                    return out;
+                }
+            }
+            return std::nullopt;
+        };
+        auto lookup = [](std::uint32_t rx) -> std::optional<std::uint32_t> {
+            if (rx == 0x7E8u) return 0x7E0u;
+            if (rx == 0x7AAu) return 0x7A2u;
+            return std::nullopt;
+        };
+        std::uint32_t rxId = 0;
+        std::vector<std::uint8_t> got;
+        std::string errText;
+        // First message popped is 0x7AA SF (index 1, seq 2)
+        assert(recvIsoTp(link, lookup, 500u, 500u, true, rxId, got, errText) == IsoTpStatus::Ok);
+        assert(rxId == 0x7AAu && (got == std::vector<std::uint8_t>{0x50u, 0x03u}));
+        // Next message is 0x7E8 FF (seq 3) + CF (seq 4); stale CF (seq 1) must be ignored!
+        assert(recvIsoTp(link, lookup, 500u, 500u, true, rxId, got, errText) == IsoTpStatus::Ok);
+        assert(rxId == 0x7E8u && (got == std::vector<std::uint8_t>{1, 2, 3, 4, 5, 6, 7, 8}));
+    }
+
+    // 7. DVI-02 Case A: Empty CF (0x21 only) must fail as ProtocolError
+    {
+        std::deque<CanFrame> rxBus = {
+            {0x7E8u, {0x10u, 0x08u, 1, 2, 3, 4, 5, 6}, false, 1u},
+            {0x7E8u, {0x21u}, false, 2u},
+            {0x7E8u, {0x22u, 7, 8}, false, 3u},
+        };
+        IsoTpLink link;
+        link.sendFrame = [](const CanFrame &) { return true; };
+        link.recvFrame = [&](unsigned long, const std::function<bool(const CanFrame &)> &acc, bool &err) -> std::optional<CanFrame> {
+            err = false;
+            for (auto it = rxBus.begin(); it != rxBus.end(); ++it) {
+                if (acc(*it)) { CanFrame out = *it; rxBus.erase(it); return out; }
+            }
+            return std::nullopt;
+        };
+        std::uint32_t rxId = 0;
+        std::vector<std::uint8_t> got;
+        std::string errText;
+        const auto st = recvIsoTp(link, [](std::uint32_t rx) -> std::optional<std::uint32_t> {
+            return rx == 0x7E8u ? std::optional<std::uint32_t>(0x7E0u) : std::nullopt;
+        }, 500u, 500u, true, rxId, got, errText);
+        assert(st == IsoTpStatus::ProtocolError);
+    }
+
+    // 8. DVI-02 Case B: Truncated CF (21 07 when 2 bytes remain) must fail as ProtocolError
+    {
+        std::deque<CanFrame> rxBus = {
+            {0x7E8u, {0x10u, 0x08u, 1, 2, 3, 4, 5, 6}, false, 1u},
+            {0x7E8u, {0x21u, 7}, false, 2u},
+            {0x7E8u, {0x22u, 8}, false, 3u},
+        };
+        IsoTpLink link;
+        link.sendFrame = [](const CanFrame &) { return true; };
+        link.recvFrame = [&](unsigned long, const std::function<bool(const CanFrame &)> &acc, bool &err) -> std::optional<CanFrame> {
+            err = false;
+            for (auto it = rxBus.begin(); it != rxBus.end(); ++it) {
+                if (acc(*it)) { CanFrame out = *it; rxBus.erase(it); return out; }
+            }
+            return std::nullopt;
+        };
+        std::uint32_t rxId = 0;
+        std::vector<std::uint8_t> got;
+        std::string errText;
+        const auto st = recvIsoTp(link, [](std::uint32_t rx) -> std::optional<std::uint32_t> {
+            return rx == 0x7E8u ? std::optional<std::uint32_t>(0x7E0u) : std::nullopt;
+        }, 500u, 500u, true, rxId, got, errText);
+        assert(st == IsoTpStatus::ProtocolError);
+    }
+
+    // 9. DVI-02 Case C: Truncated FF (< 8 bytes) must fail as ProtocolError
+    {
+        std::deque<CanFrame> rxBus = {
+            {0x7E8u, {0x10u, 0x08u, 1, 2, 3, 4, 5}, false, 1u},
+        };
+        IsoTpLink link;
+        link.sendFrame = [](const CanFrame &) { return true; };
+        link.recvFrame = [&](unsigned long, const std::function<bool(const CanFrame &)> &acc, bool &err) -> std::optional<CanFrame> {
+            err = false;
+            for (auto it = rxBus.begin(); it != rxBus.end(); ++it) {
+                if (acc(*it)) { CanFrame out = *it; rxBus.erase(it); return out; }
+            }
+            return std::nullopt;
+        };
+        std::uint32_t rxId = 0;
+        std::vector<std::uint8_t> got;
+        std::string errText;
+        const auto st = recvIsoTp(link, [](std::uint32_t rx) -> std::optional<std::uint32_t> {
+            return rx == 0x7E8u ? std::optional<std::uint32_t>(0x7E0u) : std::nullopt;
+        }, 500u, 500u, true, rxId, got, errText);
+        assert(st == IsoTpStatus::ProtocolError);
     }
 }
 

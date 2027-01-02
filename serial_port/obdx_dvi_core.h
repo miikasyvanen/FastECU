@@ -49,6 +49,7 @@ struct CanFrame {
     std::uint32_t id = 0;
     std::vector<std::uint8_t> data;
     bool extended = false;
+    std::uint64_t seq = 0;
 };
 
 inline std::uint8_t checksum(std::uint8_t command, const std::uint8_t *data, std::size_t len) {
@@ -338,7 +339,8 @@ inline IsoTpStatus recvIsoTp(const IsoTpLink &link,
                              bool padFrames,
                              std::uint32_t &rxIdOut,
                              std::vector<std::uint8_t> &payloadOut,
-                             std::string &errorOut) {
+                             std::string &errorOut,
+                             unsigned long overallTimeoutMs = 0ul) {
     payloadOut.clear();
     errorOut.clear();
     rxIdOut = 0u;
@@ -362,6 +364,7 @@ inline IsoTpStatus recvIsoTp(const IsoTpLink &link,
     }
 
     rxIdOut = first->id;
+    const std::uint64_t ffSeq = first->seq;
     const std::uint8_t pci = first->data[0] & 0xF0u;
     if (pci == 0x00u) {
         const std::size_t len = first->data[0] & 0x0Fu;
@@ -373,8 +376,8 @@ inline IsoTpStatus recvIsoTp(const IsoTpLink &link,
         return IsoTpStatus::Ok;
     }
 
-    // First Frame (0x10)
-    if (first->data.size() < 3u) {
+    // First Frame (0x10): must carry 2 PCI bytes + 6 initial payload bytes.
+    if (first->data.size() < 8u) {
         errorOut = "Truncated ISO-TP first frame";
         return IsoTpStatus::ProtocolError;
     }
@@ -402,13 +405,29 @@ inline IsoTpStatus recvIsoTp(const IsoTpLink &link,
         return IsoTpStatus::TransportError;
     }
 
+    const unsigned long totalBudgetMs = (overallTimeoutMs > 0ul)
+        ? overallTimeoutMs
+        : std::max(firstFrameTimeoutMs, cfTimeoutMs);
+    const auto overallDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(totalBudgetMs);
+
     std::uint8_t expectedSeq = 1u;
     while (payloadOut.size() < totalLen) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= overallDeadline) {
+            errorOut = "ISO-TP multi-frame reassembly deadline expired";
+            return IsoTpStatus::Timeout;
+        }
+        const auto remainingOverall = static_cast<unsigned long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(overallDeadline - now).count());
+        const unsigned long stepTimeout = std::min(cfTimeoutMs, std::max(1ul, remainingOverall));
+
         bool cfErr = false;
         const auto cf = link.recvFrame(
-            cfTimeoutMs,
-            [rxIdOut](const CanFrame &f) {
-                return f.id == rxIdOut && !f.data.empty() && (f.data[0] & 0xF0u) == 0x20u;
+            stepTimeout,
+            [rxIdOut, ffSeq](const CanFrame &f) {
+                if (f.id != rxIdOut || f.data.empty() || (f.data[0] & 0xF0u) != 0x20u) return false;
+                if (ffSeq != 0u && f.seq != 0u && f.seq <= ffSeq) return false;
+                return true;
             },
             cfErr);
         if (cfErr) {
@@ -424,9 +443,22 @@ inline IsoTpStatus recvIsoTp(const IsoTpLink &link,
             errorOut = "ISO-TP consecutive frame arrived out of order";
             return IsoTpStatus::ProtocolError;
         }
-        expectedSeq = static_cast<std::uint8_t>((expectedSeq + 1u) & 0x0Fu);
+        if (cf->data.size() <= 1u) {
+            errorOut = "Empty ISO-TP consecutive frame";
+            return IsoTpStatus::ProtocolError;
+        }
         const std::size_t avail = cf->data.size() - 1u;
-        const std::size_t need = std::min(avail, totalLen - payloadOut.size());
+        const std::size_t remaining = totalLen - payloadOut.size();
+        if (remaining > 7u && avail < 7u) {
+            errorOut = "Truncated non-final ISO-TP consecutive frame";
+            return IsoTpStatus::ProtocolError;
+        }
+        if (remaining <= 7u && avail < remaining) {
+            errorOut = "Truncated final ISO-TP consecutive frame";
+            return IsoTpStatus::ProtocolError;
+        }
+        expectedSeq = static_cast<std::uint8_t>((expectedSeq + 1u) & 0x0Fu);
+        const std::size_t need = std::min(avail, remaining);
         payloadOut.insert(payloadOut.end(), cf->data.begin() + 1,
                           cf->data.begin() + static_cast<std::ptrdiff_t>(1u + need));
     }

@@ -199,12 +199,13 @@ private:
     QString preferred_,tcuId_,reconnectTcuId_;
     int loadedTargets_=0;
     QSettings *preferences_=nullptr;
-    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_,*debugLogAction_;
+    QAction *connectAction_,*disconnectAction_,*autoConnect_,*autoWrite_,*exitAction_,*openAction_,*saveAction_,*batchPollingAction_,*lowLatencyDviAction_,*debugLogAction_;
     QMenu *recent_;
     // Batch Polling: combine several SSM addresses into one A8 request. The
     // persisted option key is "batchPolling"; a legacy "fastPoll" value from
     // earlier builds is honoured as a fallback (see app_settings::batchPolling).
     bool batchPolling_=true;
+    bool lowLatencyDvi_=true;
     ecu_logger::DebugLog debugLog_;
     bool debugLogEnabled_=false;
     int debugCycles_=0;
