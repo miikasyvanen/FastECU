@@ -48,6 +48,28 @@ struct Definition {
 };
 inline bool isCanTransport(const QString &transport) { return transport.compare(QStringLiteral("iso15765"),Qt::CaseInsensitive)==0; }
 inline bool isKlineTransport(const QString &transport) { return transport.compare(QStringLiteral("K-Line"),Qt::CaseInsensitive)==0; }
+// XML may narrow these capabilities, but cannot add a wire protocol.
+struct LoggerProtocolSupport {
+    const char *id;
+    bool kline,can,tcu,subuds;
+    bool accepts(bool useCan,bool transmission) const {
+        return (useCan?can:kline)&&(!transmission||tcu);
+    }
+};
+inline const LoggerProtocolSupport *loggerProtocolSupport(const QString &id) {
+    static const LoggerProtocolSupport protocols[]={
+        // ID          K-Line CAN  TCU   SUBUDS
+        {"SSM",        true, true, true, false},
+        {"OBD",        false,true, true, false},
+        {"SH725XX",    false,true, false,true},
+        {"RH850",      false,true, false,true},
+        {"MPC574XR",   false,true, false,true},
+        {"SUBUDS",     false,true, false,true}
+    };
+    for(const auto &protocol:protocols)
+        if(id==QLatin1String(protocol.id))return &protocol;
+    return nullptr;
+}
 inline bool xmlTransportMatches(const QString &id,bool can) {
     const QString key=id.toLower();
     return can ? key=="iso15765" : (key=="kline"||key=="k-line"||key=="serial"||key=="iso9141"||key=="ssm"||key=="ssm2");
@@ -253,9 +275,9 @@ inline QSet<QString> savedLoggerSelection(const QString &fileName,const QString 
 inline bool loadDefinitions(const QString &fileName,const QString &transport,QVector<Definition> &definitions,QString &error,QStringList &unsupported,bool tcu=false) {
     definitions.clear();error.clear();unsupported.clear();
     const bool can=isCanTransport(transport);
-    if(!can&&!isKlineTransport(transport)){error=QStringLiteral("Select ISO15765 CAN or K-Line (SSM2) logging transport.");return false;}
+    if(!can&&!isKlineTransport(transport)){error=QStringLiteral("Select CAN (ISO 15765) or K-Line (SSM2) logging transport.");return false;}
     QFile file(fileName);
-    if(fileName.isEmpty()||!file.open(QIODevice::ReadOnly)){error=QStringLiteral("Select a readable logger XML file in Settings > Files.");return false;}
+    if(fileName.isEmpty()||!file.open(QIODevice::ReadOnly)){error=QStringLiteral("Select a readable logger XML file in Settings > Logger.");return false;}
     if(file.size()>16*1024*1024){error=QStringLiteral("Logger XML exceeds 16 MiB.");return false;}
     QDomDocument doc;
     if(!static_cast<bool>(doc.setContent(&file))||doc.documentElement().tagName()!="logger") {error=QStringLiteral("Invalid logger XML (expected <logger> root).");return false;}
@@ -264,10 +286,11 @@ inline bool loadDefinitions(const QString &fileName,const QString &transport,QVe
     for(QDomElement pr=protocols.firstChildElement("protocol");!pr.isNull();pr=pr.nextSiblingElement("protocol")) {
         Definition d;d.id=pr.attribute("id").toUpper();d.can=can;
         d.source=fileName;d.diagnostics=pr;d.tcu=tcu;
-        d.subuds=d.id=="SH725XX"||d.id=="RH850"||d.id=="MPC574XR"||d.id=="SUBUDS";
-        if(d.subuds&&(tcu||!can||decimalAttribute(pr,"baud",500000)!=500000))continue;
-        if(d.id!="SSM"&&d.id!="OBD"&&!d.subuds){if(!d.id.isEmpty())unsupported.append(d.id);continue;}
-        if(d.id=="OBD"&&!can)continue;
+        const auto *support=loggerProtocolSupport(d.id);
+        if(!support){if(!d.id.isEmpty())unsupported.append(d.id);continue;}
+        if(!support->accepts(can,tcu))continue;
+        d.subuds=support->subuds;
+        if(d.subuds&&decimalAttribute(pr,"baud",500000)!=500000)continue;
         if(ids.contains(d.id)){error=QStringLiteral("Duplicate logger protocol: ")+d.id;definitions.clear();return false;}
         // Only use a module/transport described by the selected definition.
         // Standard legacy SSM definitions without a transport block are K-Line.

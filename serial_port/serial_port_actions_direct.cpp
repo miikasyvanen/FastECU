@@ -632,6 +632,15 @@ QString SerialPortActionsDirect::checked_open_error(const QString &stage, long s
     return message;
 }
 
+bool SerialPortActionsDirect::hasJ2534Route(const QString &selected) const
+{
+#ifdef Q_OS_WIN32
+    return installed_drivers.contains(serial_port_prefix_win + selected);
+#else
+    return selected.section(" - ", 1, 1) == "OpenPort 2.0";
+#endif
+}
+
 bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
 {
     error.clear();
@@ -653,12 +662,10 @@ bool SerialPortActionsDirect::open_serial_port_checked(QString &error)
     const QString selected = serial_port_list.first();
 #if defined Q_OS_WIN32
     serial_port = serial_port_prefix_win + selected;
-    const bool j2534Selected = installed_drivers.contains(serial_port);
 #else
     serial_port = serial_port_prefix_linux + selected.section(" - ", 0, 0);
-    const bool j2534Selected = selected.section(" - ", 1, 1) == "OpenPort 2.0";
 #endif
-    if (j2534Selected)
+    if (hasJ2534Route(selected))
     {
         J2534_is_denso_dsti = serial_port.contains("DST-i");
 #if defined Q_OS_WIN32

@@ -172,23 +172,22 @@ DebugLog::Ops debugLogQtOps(){
 EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QDialog(parent,Qt::Window),serial_(serial) {
     setObjectName("EcuLoggerWindow");setWindowTitle(tr("ECU Logger"));setModal(false);resize(1050,650);
     auto *layout=new QVBoxLayout(this);auto *tools=new QHBoxLayout;
-    protocol_=new LoggerCombo(this);protocol_->setObjectName("loggerProtocol");tools->addWidget(protocol_);
-    start_=new QPushButton(tr("Start"),this);stop_=new QPushButton(tr("Stop"),this);record_=new QPushButton(tr("Start file log"),this);reset_=new QPushButton(tr("Reset Data"),this);
+    protocol_=new LoggerCombo(this);protocol_->setObjectName("loggerProtocol");
+    start_=new QPushButton(tr("Start"),this);stop_=new QPushButton(tr("Stop"),this);record_=new QPushButton(tr("Start log file"),this);reset_=new QPushButton(tr("Reset Data"),this);
     start_->hide();stop_->hide();
-    record_->setText(tr("End file log"));
+    record_->setText(tr("End log file"));
     const int endWidth=record_->sizeHint().width();
-    record_->setText(tr("Start file log"));
+    record_->setText(tr("Start log file"));
     record_->setFixedWidth(qMax(endWidth,record_->sizeHint().width()));
-    tools->addWidget(record_);
-    layout->addLayout(tools);
-    auto *targets=new QHBoxLayout;
-    targets->addWidget(new QLabel(tr("Transport"),this));
-    transportSelector_=new QComboBox(this);
+    transportSelector_=new LoggerCombo(this);
+    transportSelector_->setAccessibleName(tr("Transport"));
+    protocol_->setAccessibleName(tr("Protocol"));
     transportSelector_->setObjectName("loggerTransport");
-    transportSelector_->addItem(tr("ISO15765 CAN"),"iso15765");
-    transportSelector_->addItem(tr("K-Line"),"K-Line");
+    transportSelector_->addItem(tr("CAN (ISO 15765)"),"iso15765");
+    transportSelector_->addItem(tr("K-Line (ISO 9141)"),"K-Line");
     transportSelector_->setCurrentIndex(-1);
-    targets->addWidget(transportSelector_);
+    tools->addWidget(transportSelector_);
+    tools->addWidget(protocol_);
     connect(transportSelector_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
         if(index<0||transportSelector_->itemData(index).toString().isEmpty()||ownsTransport()||reconnectPending_||!preferences_)return;
         setSource(xml_,transportSelector_->itemData(index).toString(),preferred_,port_,
@@ -199,10 +198,10 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     ecuTarget_->setObjectName("loggerEcuTarget");
     tcuTarget_->setObjectName("loggerTcuTarget");
     ecuTarget_->setChecked(true);
-    targets->addWidget(ecuTarget_);
-    targets->addWidget(tcuTarget_);
-    targets->addStretch();
-    layout->addLayout(targets);
+    tools->addWidget(ecuTarget_);
+    tools->addWidget(tcuTarget_);
+    tools->addWidget(record_);
+    layout->addLayout(tools);
     for(auto *box:{ecuTarget_,tcuTarget_}){
         connect(box,&QCheckBox::clicked,this,[this,box]{
             if(!ecuTarget_->isChecked()&&!tcuTarget_->isChecked()){
@@ -222,6 +221,8 @@ EcuLoggerWindow::EcuLoggerWindow(SerialPortActions *serial,QWidget *parent) : QD
     saveSession_->setToolTip(tr("Save all completed cycles since opening this window, including previous starts and stops. Temporary data is discarded on close."));
     adapter_=new LoggerCombo(this);adapter_->setObjectName("loggerAdapter");
     refreshAdapter_=new QPushButton(style()->standardIcon(QStyle::SP_BrowserReload),QString(),this);
+    adapter_->setAccessibleName(tr("Adapter"));
+    refreshAdapter_->setObjectName("loggerRefresh");
     refreshAdapter_->setToolTip(tr("Refresh adapters"));
     refreshAdapter_->setAccessibleName(refreshAdapter_->toolTip());
     tools->addWidget(saveSession_);tools->addStretch();tools->addWidget(adapter_);tools->addWidget(refreshAdapter_);
@@ -340,7 +341,15 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     for(const auto &file:additionalFiles)
         if(!file.isEmpty()&&!standard.contains(file,user_paths::pathCase()))standard.append(file);
     QStringList files=standard;
-    if(targets==1&&isCanTransport(transport))files.append(subudsFiles);
+    // Allow offline configuration without an adapter. The driver still checks
+    // the actual connection and filters when opening or reconnecting.
+    const bool remote=serial_&&!serial_->isDirectConnection();
+    const bool serialOnly=isCanTransport(transport)&&!port.isEmpty()&&serial_&&!serial_->hasJ2534Route(port);
+    if(remote||serialOnly)files.clear();
+    else if(isCanTransport(transport)||isKlineTransport(transport)){
+        if(loggerProtocolSupport("SUBUDS")->accepts(isCanTransport(transport),targets&2))
+            files.append(subudsFiles);
+    }
     files.removeDuplicates();
     QVector<QDateTime> modified;
     for(const auto &file:files)modified.append(QFileInfo(file).lastModified());
@@ -439,9 +448,11 @@ void EcuLoggerWindow::setSource(const QString &xml,const QString &transport,cons
     }
     populateParameters();
     if(debugLogEnabled_&&!(debugLog_.isOpen()||trace_.isOpen()))openDebugLog();
-    if(targets!=1&&definitions_.isEmpty())
+    if(remote)errors=QStringList{tr("Logger requires a local adapter.")};
+    else if(serialOnly)errors=QStringList{tr("CAN requires a J2534 adapter. Select K-Line for a serial interface.")};
+    else if(targets!=1&&definitions_.isEmpty())
         errors=QStringList{tr("No compatible TCU channels. Select an SSM or OBD XML with a TCU module in Settings > Logger.")};
-    else if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Logger. SUBUDS requires ISO15765 CAN."));
+    else if(files.isEmpty())errors.append(tr("Select a logger XML in Settings > Logger. SUBUDS requires CAN."));
     setStatus(errors.isEmpty()?tr("Disconnected. Choose parameters, then Connect to ECU."):errors.join(" | "));
 }
 void EcuLoggerWindow::logEvent(const QString &message)
@@ -603,7 +614,7 @@ void EcuLoggerWindow::logStart()
             .arg(id,p.id,match,bytes.join(",")));
     }
     consoleHeader_=console_->toPlainText().mid(sessionOffset_).trimmed();
-    if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start file log or Save full session."));
+    if(!autoRecord_->isChecked())logEvent(tr("File logging is off. Use Start log file or Save full session."));
 }
 
 void EcuLoggerWindow::logCanProblem(const QString &reason,const Bytes &payload)
@@ -798,7 +809,7 @@ void EcuLoggerWindow::updateControls(){
     start_->setText(retry?tr("Retry"):tr("Start"));
     start_->setEnabled((!owned_||retry)&&!busy_&&definition()!=nullptr);
     stop_->setEnabled(owned_&&!stopRequested_&&(!busy_||polling_||awaiting_));
-    record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End file log"):tr("Start file log"));reset_->setEnabled(!samples_.isEmpty());
+    record_->setEnabled(recording()||polling_);record_->setText(recording()?tr("End log file"):tr("Start log file"));reset_->setEnabled(!samples_.isEmpty());
     parameters_->setEnabled(!busy_&&!polling_&&!recording());updateSessionControls();emit stateChanged();
 }
 bool EcuLoggerWindow::beginExchange(const Bytes &request, std::uint8_t expected, int pid, QString &error,LoggerRoute route)

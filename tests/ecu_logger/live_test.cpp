@@ -145,7 +145,7 @@ int main(int argc,char **argv){
         auto *rows=w.findChild<QTableWidget*>("loggerParameters");
         button(w,"Select All")->click();
         button(w,"Start")->click();assert(w.polling());
-        button(w,"Start file log")->click();assert(w.recording());
+        button(w,"Start log file")->click();assert(w.recording());
         bus.scripted={QByteArray::fromHex("000007E87F0131")};
         wait([&]{return rows->item(0,0)->checkState()==Qt::Unchecked;});
         assert(rows->item(1,0)->checkState()==Qt::Checked&&w.recording()&&w.polling());
@@ -170,6 +170,14 @@ int main(int argc,char **argv){
         auto *transport=w.findChild<QComboBox*>("loggerTransport");
         auto *protocol=w.findChild<QComboBox*>("loggerProtocol");
         assert(transport&&protocol&&transport->count()==2);
+        assert(transport->itemText(0).startsWith("CAN")&&transport->itemText(1).startsWith("K-Line"));
+        for(const QString &id:QStringList{"SSM","OBD","SH725XX","RH850","MPC574XR","SUBUDS"}){
+            const auto *rule=ecu_logger::loggerProtocolSupport(id);
+            assert(rule);
+            for(bool can:{false,true})for(bool tcu:{false,true})
+                assert(rule->accepts(can,tcu)==(id=="SSM"||(can&&(id=="OBD"||!tcu))));
+        }
+        assert(!ecu_logger::loggerProtocolSupport("DS2"));
         auto refresh=[&](QString vehicle,QString configured){
             w.setSource(xml,w.transportForVehicle(vehicle,configured),"OBD","Mock",tmp.path(),tmp.filePath("logger.cfg"));
         };
@@ -439,12 +447,12 @@ int main(int argc,char **argv){
                 assert(text.contains("CAL ID: LF9B200U")&&text.contains("ECU ID: 92045C7007"));
                 assert(text.contains("CVN: 0123ABCD")&&text.contains("VIN: TESTABC1234567890"));
                 diagnostics(w,true);
-                button(w,"Start file log")->click();
+                button(w,"Start log file")->click();
                 const int start=adapter.batches;
                 wait([&]{return adapter.batches>=start+3;});
                 QThread::msleep(130);
                 wait([&]{return adapter.batches>=start+6;});
-                button(w,"End file log")->click();
+                button(w,"End log file")->click();
                 assert(w.polling()&&!w.recording());
                 assert(console->toPlainText().contains("End write log file"));
                 assert(console->toPlainText().contains("Save log file: "));
@@ -517,10 +525,15 @@ int main(int argc,char **argv){
         w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
         auto *busChoice=w.findChild<QComboBox*>("loggerTransport");
         auto *protocolChoice=w.findChild<QComboBox*>("loggerProtocol");
+        w.setSource(ssm.fileName(),"iso15765","SSM","Serial only",tmp.path(),tmp.filePath("logger.cfg"));
+        assert(protocolChoice->count()==0&&!action(w,"Connect for diagnostics only")->isEnabled());
         busChoice->setCurrentIndex(busChoice->findData("K-Line"));
         assert(protocolChoice->count()==1&&protocolChoice->currentText()=="SSM");
         assert(action(w,"Connect for diagnostics only")->isEnabled());
         busChoice->setCurrentIndex(busChoice->findData("iso15765"));
+        assert(!protocolChoice->count());
+        w.setSource(ssm.fileName(),"iso15765","SSM","Mock",tmp.path(),tmp.filePath("logger.cfg"));
+        assert(protocolChoice->count()==1);
         auto *console=w.findChild<QPlainTextEdit*>("loggerConsole");
         for(bool bad:{false,true}){
             adapter.badVin=bad;console->clear();const int before=adapter.reads;
@@ -740,15 +753,37 @@ int main(int argc,char **argv){
         app.processEvents();const auto size=w.size();w.close();
         w.resize(840,600);w.show();app.processEvents();assert(w.size()==size);
         auto *combo=w.findChild<QComboBox*>("loggerAdapter");
+        auto checkRow=[&]{
+            const QList<QWidget*> controls={w.findChild<QComboBox*>("loggerTransport"),
+                w.findChild<QComboBox*>("loggerProtocol"),w.findChild<QCheckBox*>("loggerEcuTarget"),
+                w.findChild<QCheckBox*>("loggerTcuTarget"),button(w,"Start log file"),
+                w.findChild<QPushButton*>("saveSession"),combo,w.findChild<QPushButton*>("loggerRefresh")};
+            int right=-1;
+            for(auto *control:controls){
+                assert(control&&control->isVisible()&&control->x()>right);
+                assert(qAbs(control->geometry().center().y()-combo->geometry().center().y())<=1);
+                right=control->geometry().right();
+            }
+            assert(right<w.width());
+        };
+        checkRow();
+        const auto oldName=combo->currentText();
+        auto *choice=w.findChild<QComboBox*>("loggerProtocol");
+        const auto oldProtocol=choice->currentText();
+        choice->setItemText(choice->currentIndex(),QString(120,'P'));
+        combo->setItemText(combo->currentIndex(),QString(160,'A'));
+        w.resize(720,510);app.processEvents();checkRow();
+        choice->setItemText(choice->currentIndex(),oldProtocol);
+        combo->setItemText(combo->currentIndex(),oldName);app.processEvents();
         assert(combo->count()==2);combo->activated(1);assert(ports.currentIndex()==1);
         combo->activated(0);
         button(w,"Start")->click();assert(!combo->isEnabled());
-        button(w,"Start file log")->click();
+        button(w,"Start log file")->click();
         auto *ids=w.findChild<QLabel*>("loggerIdentity");
         auto *recording=w.findChild<QLabel*>("loggerRecording");
         auto *metrics=w.findChild<QLabel*>("loggerMetrics");
         auto *proto=w.findChild<QComboBox*>("loggerProtocol");
-        auto *end=button(w,"End file log");
+        auto *end=button(w,"End log file");
         const int endWidth=end->width();
         assert(ids->text()=="CAL ID: LF9B200U");
         const auto color=recording->palette().color(QPalette::WindowText);
@@ -779,7 +814,7 @@ int main(int argc,char **argv){
         const int before=adapter.reads;wait([&]{return adapter.reads>=before+4;});
         button(w,"Stop")->click();wait([&]{return !w.ownsTransport();});
         assert(recording->isHidden()&&ids->text().isEmpty());
-        assert(button(w,"Start file log")->width()==endWidth);
+        assert(button(w,"Start log file")->width()==endWidth);
         auto files=QDir(temp.path()).entryList({"run_OBD_LF9B200U_*.csv"});assert(files.size()==1);
         QFile csv(temp.filePath(files.first()));assert(csv.open(QIODevice::ReadOnly));
         ecu_logger::LogReader reader;
@@ -892,7 +927,7 @@ int main(int argc,char **argv){
         assert(ecu->isChecked()&&!tcu->isChecked()&&params->rowCount()==1);
         tcu->click();assert(params->rowCount()==2);
         button(logger,"Start")->click();assert(logger.polling()&&bus.tcuFilter&&!ecu->isEnabled());
-        button(logger,"Start file log")->click();
+        button(logger,"Start log file")->click();
         wait([&]{return bus.tcuReads>=3;});
         if(protocol=="OBD"){
             auto *modules=logger.findChild<QComboBox*>("diagnosticModule");
@@ -902,7 +937,7 @@ int main(int argc,char **argv){
             auto *table=logger.findChild<QTableWidget*>("dtcTable");
             wait([&]{return table->rowCount()==2;});
             assert(table->item(0,0)->text()!=table->item(1,0)->text());
-            assert(logger.polling()&&button(logger,"End file log")->isEnabled());
+            assert(logger.polling()&&button(logger,"End log file")->isEnabled());
             modules->setCurrentIndex(modules->findData(1));
             button(logger,"Readiness / Freeze Frame")->click();
             wait([&]{return logger.findChild<QPlainTextEdit*>("diagnosticResults")->toPlainText().contains("P0171");});

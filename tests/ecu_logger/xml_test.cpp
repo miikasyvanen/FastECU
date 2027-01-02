@@ -100,6 +100,12 @@ int main(int argc,char **argv) {
     <protocol id="OTHER"/></protocols></logger>)xml";
     auto write=[&](const QByteArray &v){QFile f(fileName);assert(f.open(QIODevice::WriteOnly|QIODevice::Truncate));assert(f.write(v)==v.size());};
     QVector<Definition> definitions;QString error;QStringList unsupported;
+    write(R"xml(<logger><protocols><protocol id="OBD"><transports>
+    <transport id="iso9141"><module id="ecu" address="10" tester="F0"/></transport></transports>
+    <parameters><parameter id="O0F" name="IAT"><address>0x0F</address><conversions>
+    <conversion units="C" expr="x-40" storagetype="uint8"/></conversions></parameter></parameters>
+    </protocol></protocols></logger>)xml");
+    assert(!loadDefinitions(fileName,"K-Line",definitions,error,unsupported)&&definitions.isEmpty());
     write(fixture);
     assert(loadDefinitions(fileName,"iso15765",definitions,error,unsupported));
     assert(definitions.size()==2&&unsupported.contains("OTHER"));

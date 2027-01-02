@@ -35,7 +35,8 @@ assert 'pending_?5000:1200' in extract(window,'EcuLoggerWindow::Reply EcuLoggerW
 assert 'logger_owns_transport() ||' in extract(main,'bool MainWindow::protocol_change_blocked(')
 assert 'romraider_logger_definition_file' in extract(main,'void MainWindow::refresh_logger_source(')
 assert 'QFileDialog::getOpenFileName' in extract(settings,'void Settings::set_romraider_logger_file(')
-assert 'parseEcuParameter(e,variants,false,tcu)' in defs and 'd.id!="SSM"&&d.id!="OBD"' in defs
+assert 'parseEcuParameter(e,variants,false,tcu)' in defs and 'loggerProtocolSupport(d.id)' in defs
+assert 'if(!support->accepts(can,tcu))continue;' in defs and 'unsupported.append(d.id)' in defs
 assert 'ssmEcuId(init,d->can)' in window and 'savedLoggerSelection(profileFile_,ecuId_,d->id)' in window
 assert 'else startPolling();' in acq and 'configValues->logger_file' in extract(main,'void MainWindow::refresh_logger_source(')
 folders=extract(settings,'QVBoxLayout *Settings::create_folders_page(')

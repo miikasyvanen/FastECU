@@ -34,6 +34,10 @@ public:
     ~SerialPortActions();
 
     bool isDirectConnection(void);
+    bool hasJ2534Route(const QString &port)
+    {
+        return isDirectConnection() && serial_direct && serial_direct->hasJ2534Route(port);
+    }
     bool responsive_j2534_wait_enabled();
 
     // Only the owning diagnostic dialog opts in; restore the previous policy

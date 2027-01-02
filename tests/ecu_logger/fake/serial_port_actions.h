@@ -17,6 +17,7 @@ public:
     }
     struct RawIso15765Replies {explicit RawIso15765Replies(SerialPortActions &){}};
     bool isDirectConnection()const{return true;}
+    bool hasJ2534Route(const QString &port)const{return port!="Serial only";}
     bool is_serial_port_open()const{return open;}
     bool get_is_comm_busy()const{return false;}
     bool open_serial_port_checked(QString &){++opens;open=true;tcuFilter=false;return true;}
